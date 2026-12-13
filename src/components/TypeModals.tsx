@@ -1,0 +1,448 @@
+import React, { useMemo, useState } from 'react';
+import { Check, Plus, Replace, Search, Trash2, Type, X } from 'lucide-react';
+import { countTextMatches } from '../vector/typography';
+import { FontEntry, VectorObject } from '../vector/types';
+
+interface FindReplaceModalProps {
+  isOpen: boolean;
+  onClose: () => void;
+  objects: VectorObject[];
+  selectedIds: string[];
+  onSelectObjectId: (id: string) => void;
+  onReplaceAll: (
+    query: string,
+    replacement: string,
+    options: { matchCase: boolean; wholeWord: boolean; selectedOnly: boolean }
+  ) => number;
+}
+
+export const FindReplaceModal: React.FC<FindReplaceModalProps> = ({
+  isOpen,
+  onClose,
+  objects,
+  selectedIds,
+  onSelectObjectId,
+  onReplaceAll,
+}) => {
+  const [findQuery, setFindQuery] = useState('');
+  const [replaceQuery, setReplaceQuery] = useState('');
+  const [matchCase, setMatchCase] = useState(false);
+  const [wholeWord, setWholeWord] = useState(false);
+  const [selectedOnly, setSelectedOnly] = useState(false);
+  const [matchCursor, setMatchCursor] = useState(0);
+  const [statusMsg, setStatusMsg] = useState<string | null>(null);
+
+  const matchSummary = useMemo(
+    () =>
+      countTextMatches(objects, findQuery, {
+        matchCase,
+        wholeWord,
+        targetObjectIds: selectedOnly ? selectedIds : undefined,
+      }),
+    [objects, findQuery, matchCase, wholeWord, selectedOnly, selectedIds]
+  );
+
+  if (!isOpen) return null;
+
+  const handleFindNext = () => {
+    if (matchSummary.matchedObjectIds.length === 0) {
+      setStatusMsg('Tidak ada teks yang cocok.');
+      return;
+    }
+    const idx = matchCursor % matchSummary.matchedObjectIds.length;
+    const targetId = matchSummary.matchedObjectIds[idx];
+    onSelectObjectId(targetId);
+    setMatchCursor(idx + 1);
+    setStatusMsg(
+      `Menyorot objek teks ${idx + 1} dari ${matchSummary.matchedObjectIds.length} (${matchSummary.totalMatches} kecocokan).`
+    );
+  };
+
+  const handleReplaceAllClick = () => {
+    if (!findQuery) return;
+    const replaced = onReplaceAll(findQuery, replaceQuery, {
+      matchCase,
+      wholeWord,
+      selectedOnly,
+    });
+    if (replaced > 0) {
+      setStatusMsg(`Berhasil mengganti ${replaced} kemunculan teks.`);
+    } else {
+      setStatusMsg('Tidak ada teks yang cocok untuk diganti.');
+    }
+  };
+
+  return (
+    <div
+      className="fixed inset-0 bg-black/70 backdrop-blur-xs z-50 flex items-center justify-center p-4"
+      role="dialog"
+      aria-modal="true"
+      aria-label="Cari & Ganti Teks"
+    >
+      <div className="bg-[#1C1D21] border border-[#32353D] rounded-xl w-full max-w-md shadow-2xl overflow-hidden">
+        <div className="px-5 py-3.5 border-b border-[#32353D] flex items-center justify-between">
+          <div className="flex items-center gap-2">
+            <Search className="w-4 h-4 text-[#2F80ED]" />
+            <h2 className="text-sm font-semibold text-white">Cari & Ganti Teks (Ctrl+F)</h2>
+          </div>
+          <button
+            type="button"
+            aria-label="Tutup dialog Cari & Ganti Teks"
+            onClick={onClose}
+            className="p-1.5 rounded-md text-[#9CA3AF] hover:text-white hover:bg-[#2A2D34]"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+
+        <div className="p-5 space-y-4">
+          <div>
+            <label htmlFor="find-text-input" className="block text-[11px] font-medium text-[#9CA3AF] mb-1">
+              Cari Teks
+            </label>
+            <input
+              id="find-text-input"
+              type="text"
+              autoFocus
+              placeholder="Masukkan kata atau frasa..."
+              value={findQuery}
+              onChange={(e) => {
+                setFindQuery(e.target.value);
+                setMatchCursor(0);
+                setStatusMsg(null);
+              }}
+              className="w-full bg-[#141518] border border-[#32353D] rounded-lg px-3 py-2 text-xs text-white focus:border-[#2F80ED] focus:outline-none"
+            />
+          </div>
+
+          <div>
+            <label htmlFor="replace-text-input" className="block text-[11px] font-medium text-[#9CA3AF] mb-1">
+              Ganti Dengan
+            </label>
+            <input
+              id="replace-text-input"
+              type="text"
+              placeholder="Teks pengganti..."
+              value={replaceQuery}
+              onChange={(e) => setReplaceQuery(e.target.value)}
+              className="w-full bg-[#141518] border border-[#32353D] rounded-lg px-3 py-2 text-xs text-white focus:border-[#2F80ED] focus:outline-none"
+            />
+          </div>
+
+          <div className="space-y-1.5 pt-1">
+            <label className="flex items-center gap-2 text-xs text-[#E5E7EB] cursor-pointer">
+              <input
+                type="checkbox"
+                checked={matchCase}
+                onChange={(e) => setMatchCase(e.target.checked)}
+                className="accent-[#2F80ED]"
+              />
+              <span>Cocokkan Huruf Besar/Kecil (Match Case)</span>
+            </label>
+            <label className="flex items-center gap-2 text-xs text-[#E5E7EB] cursor-pointer">
+              <input
+                type="checkbox"
+                checked={wholeWord}
+                onChange={(e) => setWholeWord(e.target.checked)}
+                className="accent-[#2F80ED]"
+              />
+              <span>Kata Utuh Saja (Whole Word)</span>
+            </label>
+            <label className="flex items-center gap-2 text-xs text-[#E5E7EB] cursor-pointer">
+              <input
+                type="checkbox"
+                checked={selectedOnly}
+                disabled={selectedIds.length === 0}
+                onChange={(e) => setSelectedOnly(e.target.checked)}
+                className="accent-[#2F80ED] disabled:opacity-40"
+              />
+              <span className={selectedIds.length === 0 ? 'text-[#6B7280]' : ''}>
+                Hanya pada Objek Terpilih ({selectedIds.length})
+              </span>
+            </label>
+          </div>
+
+          <div className="flex items-center justify-between px-3 py-2 rounded-lg bg-[#141518] border border-[#32353D] text-[11px]">
+            <span className="text-[#9CA3AF]">Kecocokan ditemukan:</span>
+            <span className="font-mono-num text-white font-semibold">
+              {findQuery
+                ? `${matchSummary.totalMatches} di ${matchSummary.matchedObjectIds.length} objek`
+                : '0'}
+            </span>
+          </div>
+
+          {statusMsg && (
+            <p className="text-[11px] text-[#38BDF8] bg-[#2F80ED]/10 border border-[#2F80ED]/30 rounded px-2.5 py-1.5">
+              {statusMsg}
+            </p>
+          )}
+
+          <div className="flex items-center justify-end gap-2 pt-1">
+            <button
+              type="button"
+              onClick={handleFindNext}
+              disabled={!findQuery || matchSummary.matchedObjectIds.length === 0}
+              className="px-3 py-1.5 rounded-lg bg-[#25272C] hover:bg-[#32353D] disabled:opacity-40 text-xs text-[#E5E7EB]"
+            >
+              Temukan Berikutnya
+            </button>
+            <button
+              type="button"
+              onClick={handleReplaceAllClick}
+              disabled={!findQuery || matchSummary.totalMatches === 0}
+              className="px-3.5 py-1.5 rounded-lg bg-[#2F80ED] hover:bg-[#2563EB] disabled:opacity-40 text-xs font-medium text-white inline-flex items-center gap-1.5"
+            >
+              <Replace className="w-3.5 h-3.5" /> Ganti Semua
+            </button>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+};
+
+interface FontManagerModalProps {
+  isOpen: boolean;
+  onClose: () => void;
+  allFonts: FontEntry[];
+  hasTextSelection: boolean;
+  activeFontFamily?: string;
+  onAddFont: (font: Omit<FontEntry, 'id' | 'custom'>) => void;
+  onDeleteCustomFont: (id: string) => void;
+  onApplyFontToSelection: (family: string) => void;
+}
+
+export const FontManagerModal: React.FC<FontManagerModalProps> = ({
+  isOpen,
+  onClose,
+  allFonts,
+  hasTextSelection,
+  activeFontFamily,
+  onAddFont,
+  onDeleteCustomFont,
+  onApplyFontToSelection,
+}) => {
+  const [familyInput, setFamilyInput] = useState('');
+  const [categoryInput, setCategoryInput] = useState<FontEntry['category']>('Sans');
+  const [googleUrlInput, setGoogleUrlInput] = useState('');
+  const [searchFilter, setSearchFilter] = useState('');
+  const [previewSample, setPreviewSample] = useState('Nusantara Vektor 2026');
+
+  const filteredFonts = useMemo(() => {
+    const q = searchFilter.trim().toLowerCase();
+    if (!q) return allFonts;
+    return allFonts.filter(
+      (f) => f.family.toLowerCase().includes(q) || f.category.toLowerCase().includes(q)
+    );
+  }, [allFonts, searchFilter]);
+
+  if (!isOpen) return null;
+
+  const handleSubmitAdd = (e: React.FormEvent) => {
+    e.preventDefault();
+    const cleaned = familyInput.trim();
+    if (!cleaned) return;
+    const autoUrl =
+      googleUrlInput.trim() ||
+      `https://fonts.googleapis.com/css2?family=${encodeURIComponent(cleaned).replace(/%20/g, '+')}:ital,wght@0,400;0,600;0,700;1,400&display=swap`;
+    onAddFont({
+      family: cleaned,
+      category: categoryInput,
+      googleUrl: autoUrl,
+    });
+    setFamilyInput('');
+    setGoogleUrlInput('');
+  };
+
+  return (
+    <div
+      className="fixed inset-0 bg-black/70 backdrop-blur-xs z-50 flex items-center justify-center p-4"
+      role="dialog"
+      aria-modal="true"
+      aria-label="Manajemen & Pratinjau Font"
+    >
+      <div className="bg-[#1C1D21] border border-[#32353D] rounded-xl w-full max-w-2xl shadow-2xl overflow-hidden flex flex-col max-h-[88vh]">
+        <div className="px-5 py-3.5 border-b border-[#32353D] flex items-center justify-between shrink-0">
+          <div className="flex items-center gap-2">
+            <Type className="w-4 h-4 text-[#FF9A00]" />
+            <div>
+              <h2 className="text-sm font-semibold text-white">Manajemen & Pratinjau Font</h2>
+              <p className="text-[11px] text-[#9CA3AF]">
+                Kelola koleksi font studio, muat Google Fonts, dan lihat pratinjau langsung
+              </p>
+            </div>
+          </div>
+          <button
+            type="button"
+            aria-label="Tutup Manajemen Font"
+            onClick={onClose}
+            className="p-1.5 rounded-md text-[#9CA3AF] hover:text-white hover:bg-[#2A2D34]"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+
+        <div className="p-5 space-y-4 overflow-y-auto flex-1">
+          {/* Preview & Filter Controls */}
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+            <div>
+              <label htmlFor="font-search-input" className="block text-[10px] text-[#9CA3AF] mb-1">
+                Cari Font
+              </label>
+              <input
+                id="font-search-input"
+                type="text"
+                placeholder="Filter nama atau kategori (Sans, Serif...)"
+                value={searchFilter}
+                onChange={(e) => setSearchFilter(e.target.value)}
+                className="w-full bg-[#141518] border border-[#32353D] rounded px-2.5 py-1.5 text-xs text-white focus:border-[#2F80ED] focus:outline-none"
+              />
+            </div>
+            <div>
+              <label htmlFor="font-sample-input" className="block text-[10px] text-[#9CA3AF] mb-1">
+                Teks Pratinjau Langsung
+              </label>
+              <input
+                id="font-sample-input"
+                type="text"
+                value={previewSample}
+                onChange={(e) => setPreviewSample(e.target.value)}
+                className="w-full bg-[#141518] border border-[#32353D] rounded px-2.5 py-1.5 text-xs text-white focus:border-[#2F80ED] focus:outline-none"
+              />
+            </div>
+          </div>
+
+          {/* Font Library List with Live Preview */}
+          <div className="border border-[#32353D] rounded-lg divide-y divide-[#25272C] bg-[#141518] max-h-64 overflow-y-auto">
+            {filteredFonts.map((f) => {
+              const isActive = activeFontFamily === f.family;
+              return (
+                <div
+                  key={f.id}
+                  className={`px-3 py-2.5 flex items-center justify-between gap-3 hover:bg-[#1E2026] ${
+                    isActive ? 'bg-[#2F80ED]/10' : ''
+                  }`}
+                >
+                  <div className="min-w-0 flex-1">
+                    <div className="flex items-center gap-2">
+                      <span className="text-xs font-medium text-white truncate">{f.family}</span>
+                      <span className="text-[10px] px-1.5 py-0.5 rounded bg-[#25272C] text-[#9CA3AF]">
+                        {f.category}
+                      </span>
+                      {f.custom && (
+                        <span className="text-[10px] px-1.5 py-0.5 rounded bg-[#2F80ED]/20 text-[#60A5FA]">
+                          Kustom
+                        </span>
+                      )}
+                    </div>
+                    <p
+                      className="text-sm text-[#E5E7EB] truncate mt-0.5"
+                      style={{ fontFamily: f.family }}
+                    >
+                      {previewSample || 'Abcdef 123 — Desain Vektor'}
+                    </p>
+                  </div>
+
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    {hasTextSelection && (
+                      <button
+                        type="button"
+                        onClick={() => onApplyFontToSelection(f.family)}
+                        className={`px-2.5 py-1 rounded text-[11px] inline-flex items-center gap-1 ${
+                          isActive
+                            ? 'bg-[#2F80ED] text-white'
+                            : 'bg-[#25272C] hover:bg-[#32353D] text-[#E5E7EB]'
+                        }`}
+                      >
+                        {isActive && <Check className="w-3 h-3" />}
+                        {isActive ? 'Dipakai' : 'Terapkan'}
+                      </button>
+                    )}
+                    {f.custom && (
+                      <button
+                        type="button"
+                        aria-label={`Hapus font ${f.family}`}
+                        onClick={() => onDeleteCustomFont(f.id)}
+                        className="p-1.5 rounded text-[#9CA3AF] hover:text-red-400 hover:bg-[#25272C]"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    )}
+                  </div>
+                </div>
+              );
+            })}
+            {filteredFonts.length === 0 && (
+              <div className="p-4 text-center text-xs text-[#9CA3AF]">
+                Tidak ada font yang cocok dengan pencarian.
+              </div>
+            )}
+          </div>
+
+          {/* Add Google / Local Font Form */}
+          <form
+            onSubmit={handleSubmitAdd}
+            className="p-3.5 rounded-lg bg-[#141518] border border-[#32353D] space-y-2.5"
+          >
+            <span className="block text-[11px] font-semibold text-[#E5E7EB]">
+              Tambah Font Baru (Google Fonts / Sistem Lokal)
+            </span>
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+              <div className="sm:col-span-2">
+                <label htmlFor="add-font-family" className="block text-[10px] text-[#9CA3AF] mb-0.5">
+                  Nama Font Family
+                </label>
+                <input
+                  id="add-font-family"
+                  type="text"
+                  placeholder="Contoh: Poppins, Oswald, Merriweather"
+                  value={familyInput}
+                  onChange={(e) => setFamilyInput(e.target.value)}
+                  className="w-full bg-[#1C1D21] border border-[#32353D] rounded px-2.5 py-1.5 text-xs text-white focus:border-[#2F80ED] focus:outline-none"
+                />
+              </div>
+              <div>
+                <label htmlFor="add-font-cat" className="block text-[10px] text-[#9CA3AF] mb-0.5">
+                  Kategori
+                </label>
+                <select
+                  id="add-font-cat"
+                  value={categoryInput}
+                  onChange={(e) => setCategoryInput(e.target.value as FontEntry['category'])}
+                  className="w-full bg-[#1C1D21] border border-[#32353D] rounded px-2 py-1.5 text-xs text-[#E5E7EB]"
+                >
+                  <option value="Sans">Sans</option>
+                  <option value="Serif">Serif</option>
+                  <option value="Display">Display</option>
+                  <option value="Mono">Mono</option>
+                </select>
+              </div>
+            </div>
+            <div>
+              <label htmlFor="add-font-url" className="block text-[10px] text-[#9CA3AF] mb-0.5">
+                URL Stylesheet CSS (Opsional — otomatis pakai Google Fonts jika kosong)
+              </label>
+              <input
+                id="add-font-url"
+                type="url"
+                placeholder="https://fonts.googleapis.com/css2?family=..."
+                value={googleUrlInput}
+                onChange={(e) => setGoogleUrlInput(e.target.value)}
+                className="w-full bg-[#1C1D21] border border-[#32353D] rounded px-2.5 py-1.5 text-xs text-white focus:border-[#2F80ED] focus:outline-none"
+              />
+            </div>
+            <div className="flex justify-end">
+              <button
+                type="submit"
+                disabled={!familyInput.trim()}
+                className="px-3.5 py-1.5 rounded-lg bg-[#FF9A00] hover:bg-[#e58a00] disabled:opacity-40 text-xs font-semibold text-[#111827] inline-flex items-center gap-1.5"
+              >
+                <Plus className="w-3.5 h-3.5" /> Tambah ke Pustaka Font
+              </button>
+            </div>
+          </form>
+        </div>
+      </div>
+    </div>
+  );
+};

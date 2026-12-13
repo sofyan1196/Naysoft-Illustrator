@@ -1,0 +1,5052 @@
+import React, { useState } from 'react';
+import {
+  AlertTriangle,
+  AlignCenter,
+  AlignCenterHorizontal,
+  AlignCenterVertical,
+  AlignEndHorizontal,
+  AlignEndVertical,
+  AlignJustify,
+  AlignLeft,
+  AlignRight,
+  AlignStartHorizontal,
+  AlignStartVertical,
+  ArrowDown,
+  ArrowLeftRight,
+  ArrowUp,
+  ChevronDown,
+  ChevronsDown,
+  ChevronsUp,
+  Combine,
+  Copy,
+  Download,
+  Eraser,
+  Expand,
+  Eye,
+  EyeOff,
+  FlipHorizontal2,
+  FlipVertical2,
+  Frame,
+  Grid3X3,
+  Group,
+  Image as ImageIcon,
+  Italic,
+  Layers2,
+  Link2,
+  Lock,
+  Merge,
+  MoveHorizontal,
+  PaintBucket,
+  Paintbrush,
+  Pencil,
+  Plus,
+  Printer,
+  Scaling,
+  Scissors,
+  Search,
+  Sparkles,
+  Spline,
+  Stamp,
+  Strikethrough,
+  Trash2,
+  Type,
+  Underline,
+  Ungroup,
+  Unlink,
+  Unlock,
+  Upload,
+  Wand2,
+  Waves,
+} from 'lucide-react';
+import {
+  DEFAULT_GRAPHIC_STYLES,
+  DEFAULT_PATTERN_LIBRARY,
+  DEFAULT_SYMBOL_LIBRARY,
+} from '../vector/assets';
+import { computeEffectiveDpi } from '../vector/imageTrace';
+import {
+  DEFAULT_SWATCHES,
+  HarmonyMode,
+  applyTintToHex,
+  cmykIccToHex,
+  exportSwatchesToAse,
+  generateColorHarmony,
+  grayscalePctToHex,
+  hexToCmykIcc,
+  hexToGrayscalePct,
+  hexToHsb,
+  hexToRgb255,
+  hsbToHex,
+  isOutOfGamut,
+  normalizeHex,
+  parsePaletteFile,
+  rgb255ToHex,
+} from '../vector/colorManagement';
+import { DEFAULT_PRINT_SETTINGS } from '../vector/prepress';
+import {
+  getObjectBounds,
+  pathToSvgD,
+  round2,
+  scaleObjectToBounds,
+  translateObject,
+  uid,
+} from '../vector/geometry';
+import { LIQUIFY_MODES, WARP_PRESETS } from '../vector/distortion';
+import {
+  getEffectiveTextDecoration,
+  hasStrikethroughDecoration,
+  hasUnderlineDecoration,
+} from '../vector/typography';
+import {
+  AlignMode,
+  ArrangeMode,
+  Artboard,
+  ArtboardItem,
+  BlendMode,
+  BrushPreset,
+  BrushType,
+  ColorSwatch,
+  FontEntry,
+  FreeTransformMode,
+  GradientFill,
+  GraphicStyleItem,
+  IccProfileInfo,
+  LiquifyMode,
+  PathfinderOp,
+  PatternSwatch,
+  PrintSettings,
+  StrokeWidthPoint,
+  SymbolDefinition,
+  ToolId,
+  VectorLayer,
+  VectorObject,
+  VectorText,
+  WarpPresetId,
+} from '../vector/types';
+import {
+  removeWidthPoint,
+  WIDTH_PROFILE_PRESETS,
+  WidthProfilePresetDef,
+} from '../vector/variableStroke';
+
+interface InspectorPanelProps {
+  artboard: Artboard;
+  artboards: ArtboardItem[];
+  activeArtboardId: string;
+  onSelectArtboard: (id: string) => void;
+  onAddArtboard: () => void;
+  onDeleteArtboard: (id: string) => void;
+  onUpdateArtboards: (artboards: ArtboardItem[]) => void;
+  layers: VectorLayer[];
+  objects: VectorObject[];
+  selectedIds: string[];
+  activeLayerId: string;
+  activeTool: ToolId;
+  eraserSize: number;
+  onChangeEraserSize: (size: number) => void;
+  eraserShape: 'circle' | 'square';
+  onChangeEraserShape: (shape: 'circle' | 'square') => void;
+  activeColorTarget: 'fill' | 'stroke';
+  activeFill: string | null;
+  activeStroke: string | null;
+  selectedAnchor: { objectId: string; pointIdx: number } | null;
+  onToggleAnchorSmooth: (objectId: string, pointIdx: number) => void;
+  onDeleteAnchor: (objectId: string, pointIdx: number) => void;
+  onUpdateArtboard: (artboard: Artboard) => void;
+  onSelectIds: (ids: string[]) => void;
+  onSetActiveLayer: (id: string) => void;
+  onAddLayer: () => void;
+  onRenameLayer: (id: string, name: string) => void;
+  onToggleLayerVisible: (id: string) => void;
+  onToggleLayerLock: (id: string) => void;
+  onDeleteLayer: (id: string) => void;
+  onUpdateObjects: (next: VectorObject[]) => void;
+  onAlign: (mode: AlignMode, toArtboard?: boolean) => void;
+  onPathfinder: (op: PathfinderOp) => void;
+  onFlip: (axis: 'horizontal' | 'vertical') => void;
+  onGroup: () => void;
+  onUngroup: () => void;
+  onConvertToPath: () => void;
+  onArrange: (mode: ArrangeMode) => void;
+  onMakeClippingMask: () => void;
+  onReleaseClippingMask: () => void;
+  onOffsetPath: (offsetPx: number) => void;
+  onMakeCompoundPath: () => void;
+  onReleaseCompoundPath: () => void;
+  onOutlineStroke: () => void;
+  onExpandAppearance: () => void;
+  onSimplifyPath: () => void;
+  onJoinPaths: () => void;
+  onAverageAnchors: () => void;
+  onReversePath: () => void;
+  onToggleCloseOpenPath: () => void;
+  onCreateBlend: () => void;
+  onUpdateBlend: (
+    blendId: string,
+    opts: { mode: 'steps' | 'distance' | 'smooth'; steps: number; distancePx?: number; reverse?: boolean }
+  ) => void;
+  onReverseBlend: (blendId: string) => void;
+  onReleaseBlend: (blendId: string) => void;
+  onDuplicate: () => void;
+  onDelete: () => void;
+  onApplySwatch: (hex: string) => void;
+  onApplyGradientPreset: (grad: GradientFill) => void;
+  activeBrushPreset: BrushPreset;
+  allBrushPresets: BrushPreset[];
+  onChangeBrushPreset: (preset: BrushPreset) => void;
+  onSaveCustomBrush: (preset: BrushPreset) => void;
+  onDeleteCustomBrush: (id: string) => void;
+  onApplyBrushToSelected: (preset: BrushPreset) => void;
+  onDetachBrush: () => void;
+  customWidthProfiles: WidthProfilePresetDef[];
+  onApplyWidthProfilePreset: (presetId: string) => void;
+  onSaveCustomWidthProfile: (profile: StrokeWidthPoint[], baseStrokeWidth: number) => void;
+  onDeleteCustomWidthProfile: (id: string) => void;
+  onResetWidthProfile: () => void;
+  onMakeLivePaintGroup: () => void;
+  onExpandLivePaintGroup: (groupId?: string) => void;
+  freeTransformMode: FreeTransformMode;
+  onChangeFreeTransformMode: (mode: FreeTransformMode) => void;
+  onApplyPerspectivePreset: (preset: 'top' | 'bottom' | 'left' | 'right' | 'shearX' | 'shearY') => void;
+  liquifyMode: LiquifyMode;
+  onChangeLiquifyMode: (mode: LiquifyMode) => void;
+  liquifyRadius: number;
+  onChangeLiquifyRadius: (radius: number) => void;
+  liquifyIntensity: number;
+  onChangeLiquifyIntensity: (intensity: number) => void;
+  onApplyEnvelopeWarp: (preset: WarpPresetId, bend: number, hDistort: number, vDistort: number) => void;
+  onMakeEnvelopeMesh: (rows?: number, cols?: number) => void;
+  onExpandEnvelope: () => void;
+  onReleaseEnvelope: () => void;
+  selectedMeshNodeId: string | null;
+  onSelectMeshNode: (nodeId: string | null) => void;
+  onCreateGradientMesh: (rows: number, cols: number) => void;
+  onUpdateMeshNodeProp: (objectId: string, nodeId: string, patch: { color?: string; opacity?: number }) => void;
+  onExpandGradientMesh: () => void;
+  onClearGradientMesh: () => void;
+  allFonts: FontEntry[];
+  onConvertTextToOutlines: () => void;
+  onOpenFindReplace: () => void;
+  onOpenFontManager: () => void;
+  swatches?: ColorSwatch[];
+  printSettings?: PrintSettings;
+  customIccProfiles?: IccProfileInfo[];
+  onApplyColorSwatch?: (swatch: ColorSwatch) => void;
+  onAddColorSwatch?: (swatch: ColorSwatch) => void;
+  onUpdateColorSwatch?: (swatch: ColorSwatch) => void;
+  onDeleteColorSwatch?: (swatchId: string) => void;
+  onImportPaletteSwatches?: (imported: ColorSwatch[]) => void;
+  onOpenPrintSetup?: (tab?: 'setup' | 'color' | 'preflight') => void;
+  symbols?: SymbolDefinition[];
+  activeSymbolId?: string;
+  onSelectActiveSymbol?: (id: string) => void;
+  onCreateSymbolFromSelection?: () => void;
+  onPlaceSymbolOnCanvas?: (symbolId: string) => void;
+  onBreakSymbolLink?: () => void;
+  graphicStyles?: GraphicStyleItem[];
+  onApplyGraphicStyle?: (style: GraphicStyleItem) => void;
+  onSaveGraphicStyleFromSelection?: (name: string) => void;
+  patterns?: PatternSwatch[];
+  onApplyPatternFill?: (patternId: string | null) => void;
+  onOpenPatternMaker?: () => void;
+  onExpandPatternFill?: () => void;
+  onOpenImageTrace?: () => void;
+  onReplaceImageFile?: (objectId: string, file: File) => void;
+  onCreateImageMask?: (imageId: string) => void;
+}
+
+const SWATCH_GROUPS = [
+  {
+    name: 'Studio & Netral',
+    colors: ['#0F172A', '#1E293B', '#334155', '#64748B', '#94A3B8', '#CBD5E1', '#F8FAFC', '#FFFFFF'],
+  },
+  {
+    name: 'Aksen Kreatif',
+    colors: ['#2F80ED', '#38BDF8', '#0D9488', '#10B981', '#F59E0B', '#F97316', '#EF4444', '#EC4899'],
+  },
+  {
+    name: 'Print CMYK Aman',
+    colors: ['#00AEEF', '#EC008C', '#FFF200', '#231F20', '#1D4ED8', '#B91C1C', '#15803D', '#7E22CE'],
+  },
+];
+
+const GRADIENT_PRESETS: Array<{ name: string; gradient: GradientFill }> = [
+  {
+    name: 'Senja',
+    gradient: {
+      type: 'linear',
+      angle: 135,
+      stops: [
+        { offset: 0, color: '#FDE047' },
+        { offset: 50, color: '#F97316' },
+        { offset: 100, color: '#EF4444' },
+      ],
+    },
+  },
+  {
+    name: 'Samudra',
+    gradient: {
+      type: 'linear',
+      angle: 135,
+      stops: [
+        { offset: 0, color: '#38BDF8' },
+        { offset: 100, color: '#1D4ED8' },
+      ],
+    },
+  },
+  {
+    name: 'Zamrud',
+    gradient: {
+      type: 'linear',
+      angle: 135,
+      stops: [
+        { offset: 0, color: '#34D399' },
+        { offset: 100, color: '#0F766E' },
+      ],
+    },
+  },
+  {
+    name: 'Beri',
+    gradient: {
+      type: 'linear',
+      angle: 135,
+      stops: [
+        { offset: 0, color: '#F472B6' },
+        { offset: 100, color: '#7E22CE' },
+      ],
+    },
+  },
+  {
+    name: 'Krom',
+    gradient: {
+      type: 'radial',
+      angle: 0,
+      stops: [
+        { offset: 0, color: '#FFFFFF' },
+        { offset: 100, color: '#64748B' },
+      ],
+    },
+  },
+];
+
+const ARTBOARD_QUICK_PRESETS = [
+  { label: 'Poster 900×640', width: 900, height: 640 },
+  { label: 'IG 1080×1080', width: 1080, height: 1080 },
+  { label: 'A4 595×842', width: 595, height: 842 },
+  { label: 'HD 1280×720', width: 1280, height: 720 },
+];
+
+export const InspectorPanel: React.FC<InspectorPanelProps> = ({
+  artboard,
+  artboards,
+  activeArtboardId,
+  onSelectArtboard,
+  onAddArtboard,
+  onDeleteArtboard,
+  onUpdateArtboards,
+  layers,
+  objects,
+  selectedIds,
+  activeLayerId,
+  activeTool,
+  eraserSize,
+  onChangeEraserSize,
+  eraserShape,
+  onChangeEraserShape,
+  activeColorTarget,
+  activeFill,
+  activeStroke,
+  selectedAnchor,
+  onToggleAnchorSmooth,
+  onDeleteAnchor,
+  onUpdateArtboard,
+  onSelectIds,
+  onSetActiveLayer,
+  onAddLayer,
+  onRenameLayer,
+  onToggleLayerVisible,
+  onToggleLayerLock,
+  onDeleteLayer,
+  onUpdateObjects,
+  onAlign,
+  onPathfinder,
+  onFlip,
+  onGroup,
+  onUngroup,
+  onConvertToPath,
+  onArrange,
+  onMakeClippingMask,
+  onReleaseClippingMask,
+  onOffsetPath,
+  onMakeCompoundPath,
+  onReleaseCompoundPath,
+  onOutlineStroke,
+  onExpandAppearance,
+  onSimplifyPath,
+  onJoinPaths,
+  onAverageAnchors,
+  onReversePath,
+  onToggleCloseOpenPath,
+  onCreateBlend,
+  onUpdateBlend,
+  onReverseBlend,
+  onReleaseBlend,
+  onDuplicate,
+  onDelete,
+  onApplySwatch,
+  onApplyGradientPreset,
+  activeBrushPreset,
+  allBrushPresets,
+  onChangeBrushPreset,
+  onSaveCustomBrush,
+  onDeleteCustomBrush,
+  onApplyBrushToSelected,
+  onDetachBrush,
+  customWidthProfiles,
+  onApplyWidthProfilePreset,
+  onSaveCustomWidthProfile,
+  onDeleteCustomWidthProfile,
+  onResetWidthProfile,
+  onMakeLivePaintGroup,
+  onExpandLivePaintGroup,
+  freeTransformMode,
+  onChangeFreeTransformMode,
+  onApplyPerspectivePreset,
+  liquifyMode,
+  onChangeLiquifyMode,
+  liquifyRadius,
+  onChangeLiquifyRadius,
+  liquifyIntensity,
+  onChangeLiquifyIntensity,
+  onApplyEnvelopeWarp,
+  onMakeEnvelopeMesh,
+  onExpandEnvelope,
+  onReleaseEnvelope,
+  selectedMeshNodeId,
+  onSelectMeshNode,
+  onCreateGradientMesh,
+  onUpdateMeshNodeProp,
+  onExpandGradientMesh,
+  onClearGradientMesh,
+  allFonts,
+  onConvertTextToOutlines,
+  onOpenFindReplace,
+  onOpenFontManager,
+  swatches: swatchesProp,
+  printSettings: printSettingsProp,
+  customIccProfiles = [],
+  onApplyColorSwatch,
+  onAddColorSwatch,
+  onUpdateColorSwatch,
+  onDeleteColorSwatch,
+  onImportPaletteSwatches,
+  onOpenPrintSetup,
+  symbols: symbolsProp,
+  activeSymbolId: activeSymbolIdProp,
+  onSelectActiveSymbol,
+  onCreateSymbolFromSelection,
+  onPlaceSymbolOnCanvas,
+  onBreakSymbolLink,
+  graphicStyles: graphicStylesProp,
+  onApplyGraphicStyle,
+  onSaveGraphicStyleFromSelection,
+  patterns: patternsProp,
+  onApplyPatternFill,
+  onOpenPatternMaker,
+  onExpandPatternFill,
+  onOpenImageTrace,
+  onReplaceImageFile,
+  onCreateImageMask,
+}) => {
+  const [tab, setTab] = useState<'properties' | 'layers' | 'swatches' | 'assets'>('properties');
+  const [colorModel, setColorModel] = useState<'rgb' | 'cmyk' | 'hsb' | 'grayscale'>('cmyk');
+  const [harmonyMode, setHarmonyMode] = useState<HarmonyMode>('triadic');
+  const [editingSwatchId, setEditingSwatchId] = useState<string | null>(null);
+  const [editingSwatchHex, setEditingSwatchHex] = useState('#2F80ED');
+  const [editingSwatchName, setEditingSwatchName] = useState('');
+  const [newSpotName, setNewSpotName] = useState('');
+  const [newStyleName, setNewStyleName] = useState('');
+  const paletteFileRef = React.useRef<HTMLInputElement>(null);
+  const relinkFileRef = React.useRef<HTMLInputElement>(null);
+  const [renamingLayerId, setRenamingLayerId] = useState<string | null>(null);
+  const [layerNameDraft, setLayerNameDraft] = useState('');
+  const [alignToArtboard, setAlignToArtboard] = useState(true);
+  const [offsetPx, setOffsetPx] = useState(12);
+  const [fontMenuOpen, setFontMenuOpen] = useState(false);
+
+  const printSettings = printSettingsProp ?? DEFAULT_PRINT_SETTINGS;
+  const docSwatches = swatchesProp ?? DEFAULT_SWATCHES;
+  const docSymbols = symbolsProp ?? DEFAULT_SYMBOL_LIBRARY;
+  const activeSymbolId = activeSymbolIdProp ?? docSymbols[0]?.id ?? 'sym_star_badge';
+  const docGraphicStyles = graphicStylesProp ?? DEFAULT_GRAPHIC_STYLES;
+  const docPatterns = patternsProp ?? DEFAULT_PATTERN_LIBRARY;
+
+  const selectedObjs = objects.filter((o) => selectedIds.includes(o.id));
+  const primary = selectedObjs.length === 1 ? selectedObjs[0] : null;
+  const refObj = selectedObjs[0] ?? null;
+  const primaryBounds = primary ? getObjectBounds(primary) : null;
+  const nonTextSelectedCount = selectedObjs.filter(
+    (o) => o.type !== 'text' && o.type !== 'image' && o.type !== 'symbol'
+  ).length;
+  const hasGroup = selectedObjs.some((o) => Boolean(o.groupId));
+  const hasClipMask = selectedObjs.some((o) => Boolean(o.clipGroupId));
+  const hasCompound = selectedObjs.some((o) => o.type === 'path' && Boolean(o.holes && o.holes.length > 0));
+  const hasPathSelected = selectedObjs.some((o) => o.type === 'path');
+  const hasStrokeSelected = selectedObjs.some(
+    (o) =>
+      o.type !== 'text' &&
+      o.type !== 'image' &&
+      o.type !== 'symbol' &&
+      Boolean(o.stroke && o.strokeWidth > 0)
+  );
+  const hasBrushSelected = selectedObjs.some((o) => Boolean(o.brushMeta));
+  const activeBlendMeta = selectedObjs.find((o) => Boolean(o.blendMeta))?.blendMeta ?? null;
+  const activeLivePaintGroupId =
+    selectedObjs.find((o) => Boolean(o.livePaintMeta))?.livePaintMeta?.groupId ?? null;
+  const allWidthPresets = [...WIDTH_PROFILE_PRESETS, ...customWidthProfiles];
+  const activeAbItem = artboards.find((ab) => ab.id === activeArtboardId) ?? artboards[0];
+  const activeAnchorPath =
+    selectedAnchor && primary?.id === selectedAnchor.objectId && primary.type === 'path'
+      ? primary
+      : null;
+
+  const updateSelectedProp = (updater: (o: VectorObject) => VectorObject) => {
+    onUpdateObjects(objects.map((o) => (selectedIds.includes(o.id) ? updater(o) : o)));
+  };
+
+  const setFillType = (mode: 'solid' | 'linear' | 'radial') => {
+    if (mode === 'solid') {
+      updateSelectedProp((o) => ({
+        ...o,
+        gradient: null,
+        patternId: null,
+        fill: o.fill ?? o.gradient?.stops[0]?.color ?? '#2F80ED',
+      }));
+      return;
+    }
+    const baseStart = refObj?.gradient?.stops[0]?.color ?? refObj?.fill ?? '#2F80ED';
+    const baseEnd =
+      refObj?.gradient?.stops[refObj.gradient.stops.length - 1]?.color ?? '#F97316';
+    const nextGrad: GradientFill = {
+      type: mode,
+      angle: refObj?.gradient?.angle ?? 135,
+      stops: [
+        { offset: 0, color: baseStart },
+        { offset: 100, color: baseEnd },
+      ],
+    };
+    updateSelectedProp((o) => ({
+      ...o,
+      fill: baseStart,
+      gradient: nextGrad,
+      patternId: null,
+    }));
+  };
+
+  return (
+    <aside
+      aria-label="Panel Properti dan Layer"
+      className="w-72 bg-[#1C1D21] border-l border-[#32353D] flex flex-col shrink-0 select-none z-20 h-full overflow-hidden"
+    >
+      {/* Segmented Tabs */}
+      <div className="p-2 border-b border-[#32353D] shrink-0">
+        <div className="grid grid-cols-4 bg-[#141518] p-0.5 rounded-lg border border-[#2A2D34]">
+          <button
+            type="button"
+            onClick={() => setTab('properties')}
+            className={`py-1.5 text-[11px] font-medium rounded-md transition-colors ${
+              tab === 'properties' ? 'bg-[#2A2D34] text-white' : 'text-[#9CA3AF] hover:text-white'
+            }`}
+          >
+            Properti
+          </button>
+          <button
+            type="button"
+            onClick={() => setTab('layers')}
+            className={`py-1.5 text-[11px] font-medium rounded-md transition-colors ${
+              tab === 'layers' ? 'bg-[#2A2D34] text-white' : 'text-[#9CA3AF] hover:text-white'
+            }`}
+          >
+            Layer ({layers.length})
+          </button>
+          <button
+            type="button"
+            onClick={() => setTab('swatches')}
+            className={`py-1.5 text-[11px] font-medium rounded-md transition-colors ${
+              tab === 'swatches' ? 'bg-[#2A2D34] text-white' : 'text-[#9CA3AF] hover:text-white'
+            }`}
+          >
+            Warna
+          </button>
+          <button
+            type="button"
+            onClick={() => setTab('assets')}
+            className={`py-1.5 text-[11px] font-medium rounded-md transition-colors ${
+              tab === 'assets' ? 'bg-[#2A2D34] text-white' : 'text-[#9CA3AF] hover:text-white'
+            }`}
+          >
+            Aset
+          </button>
+        </div>
+      </div>
+
+      <div className="flex-1 overflow-y-auto p-3.5 space-y-5">
+        {tab === 'properties' && (
+          <>
+            {activeTool === 'symbolSprayer' && (
+              <div className="p-2.5 rounded-lg bg-[#141518] border border-[#FACC15]/40 space-y-2">
+                <div className="flex items-center justify-between">
+                  <span className="text-[11px] font-medium text-[#FACC15] flex items-center gap-1.5">
+                    <Stamp className="w-3.5 h-3.5" /> Symbol Sprayer
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setTab('assets')}
+                    className="text-[10px] text-[#60A5FA] hover:underline"
+                  >
+                    Buka Aset
+                  </button>
+                </div>
+                <select
+                  aria-label="Simbol Aktif untuk Semprot"
+                  value={activeSymbolId}
+                  onChange={(e) => onSelectActiveSymbol?.(e.target.value)}
+                  className="w-full bg-[#1C1D21] border border-[#32353D] rounded px-2 py-1 text-xs text-white"
+                >
+                  {docSymbols.map((s) => (
+                    <option key={s.id} value={s.id}>
+                      {s.name} ({s.category})
+                    </option>
+                  ))}
+                </select>
+                <p className="text-[10px] text-[#9CA3AF]">
+                  Klik atau seret di kanvas untuk menyemprotkan instance simbol secara acak.
+                </p>
+              </div>
+            )}
+
+            {activeTool === 'eraser' && (
+              <div className="p-2.5 rounded-lg bg-[#141518] border border-[#2F80ED]/40 space-y-2">
+                <div className="flex items-center justify-between">
+                  <span className="text-[11px] font-medium text-[#E5E7EB] flex items-center gap-1.5">
+                    <Eraser className="w-3.5 h-3.5 text-[#FF9A00]" /> Brush Eraser
+                  </span>
+                  <span className="text-[10px] font-mono-num text-[#9CA3AF]">{eraserSize} px</span>
+                </div>
+                <input
+                  aria-label="Ukuran Brush Eraser"
+                  type="range"
+                  min={4}
+                  max={60}
+                  value={eraserSize}
+                  onChange={(e) => onChangeEraserSize(Number(e.target.value))}
+                  className="w-full accent-[#2F80ED]"
+                />
+                <div className="grid grid-cols-2 gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => onChangeEraserShape('circle')}
+                    className={`py-1 rounded text-[10px] border ${
+                      eraserShape === 'circle'
+                        ? 'bg-[#2F80ED] border-[#2F80ED] text-white'
+                        : 'bg-[#25272C] border-[#32353D] text-[#9CA3AF]'
+                    }`}
+                  >
+                    Bulat
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => onChangeEraserShape('square')}
+                    className={`py-1 rounded text-[10px] border ${
+                      eraserShape === 'square'
+                        ? 'bg-[#2F80ED] border-[#2F80ED] text-white'
+                        : 'bg-[#25272C] border-[#32353D] text-[#9CA3AF]'
+                    }`}
+                  >
+                    Kotak
+                  </button>
+                </div>
+              </div>
+            )}
+
+            {activeTool === 'brush' && (
+              <div className="p-2.5 rounded-lg bg-[#141518] border border-[#2F80ED]/50 space-y-2.5">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-[11px] font-medium text-[#E5E7EB] flex items-center gap-1.5">
+                    <Paintbrush className="w-3.5 h-3.5 text-[#FF9A00]" /> Brush Engine
+                  </span>
+                  <div className="flex items-center gap-1">
+                    <button
+                      type="button"
+                      onClick={() => onSaveCustomBrush(activeBrushPreset)}
+                      className="px-1.5 py-0.5 rounded bg-[#25272C] hover:bg-[#32353D] text-[10px] text-[#E5E7EB]"
+                    >
+                      + Simpan
+                    </button>
+                    {activeBrushPreset.custom && (
+                      <button
+                        type="button"
+                        aria-label="Hapus Brush Kustom"
+                        onClick={() => onDeleteCustomBrush(activeBrushPreset.id)}
+                        className="p-0.5 rounded hover:bg-red-600/80 text-[#9CA3AF] hover:text-white"
+                      >
+                        <Trash2 className="w-3 h-3" />
+                      </button>
+                    )}
+                  </div>
+                </div>
+
+                <select
+                  aria-label="Preset Brush"
+                  value={activeBrushPreset.id}
+                  onChange={(e) => {
+                    const found = allBrushPresets.find((b) => b.id === e.target.value);
+                    if (found) onChangeBrushPreset(found);
+                  }}
+                  className="w-full bg-[#1C1D21] border border-[#32353D] rounded px-2 py-1 text-xs text-[#E5E7EB]"
+                >
+                  {allBrushPresets.map((bp) => (
+                    <option key={bp.id} value={bp.id}>
+                      {bp.name}
+                    </option>
+                  ))}
+                </select>
+
+                <div className="grid grid-cols-2 gap-1.5">
+                  <div>
+                    <label htmlFor="brush-type" className="block text-[10px] text-[#9CA3AF] mb-0.5">
+                      Jenis Brush
+                    </label>
+                    <select
+                      id="brush-type"
+                      value={activeBrushPreset.type}
+                      onChange={(e) =>
+                        onChangeBrushPreset({
+                          ...activeBrushPreset,
+                          type: e.target.value as BrushType,
+                        })
+                      }
+                      className="w-full bg-[#1C1D21] border border-[#32353D] rounded px-1.5 py-1 text-[11px] text-[#E5E7EB]"
+                    >
+                      <option value="basic">Basic</option>
+                      <option value="calligraphy">Calligraphy</option>
+                      <option value="art">Art Brush</option>
+                      <option value="pattern">Pattern</option>
+                      <option value="scatter">Scatter</option>
+                    </select>
+                  </div>
+                  <div>
+                    <label htmlFor="brush-size" className="block text-[10px] text-[#9CA3AF] mb-0.5">
+                      Ukuran ({activeBrushPreset.size}px)
+                    </label>
+                    <input
+                      id="brush-size"
+                      type="number"
+                      min={2}
+                      max={80}
+                      value={activeBrushPreset.size}
+                      onChange={(e) =>
+                        onChangeBrushPreset({
+                          ...activeBrushPreset,
+                          size: Math.max(2, Math.min(80, Number(e.target.value))),
+                        })
+                      }
+                      className="w-full bg-[#1C1D21] border border-[#32353D] rounded px-2 py-1 text-[11px] font-mono-num text-white"
+                    />
+                  </div>
+                </div>
+
+                {activeBrushPreset.type === 'pattern' && (
+                  <div>
+                    <label htmlFor="brush-motif" className="block text-[10px] text-[#9CA3AF] mb-0.5">
+                      Motif Pattern
+                    </label>
+                    <select
+                      id="brush-motif"
+                      value={activeBrushPreset.patternMotif ?? 'chevron'}
+                      onChange={(e) =>
+                        onChangeBrushPreset({
+                          ...activeBrushPreset,
+                          patternMotif: e.target.value as 'dots' | 'chevron' | 'diamond' | 'dash',
+                        })
+                      }
+                      className="w-full bg-[#1C1D21] border border-[#32353D] rounded px-2 py-1 text-[11px] text-[#E5E7EB]"
+                    >
+                      <option value="chevron">Chevron</option>
+                      <option value="diamond">Diamond</option>
+                      <option value="dots">Titik (Dots)</option>
+                      <option value="dash">Strip (Dash)</option>
+                    </select>
+                  </div>
+                )}
+
+                <div className="grid grid-cols-2 gap-1.5">
+                  <div>
+                    <label htmlFor="brush-angle" className="block text-[10px] text-[#9CA3AF] mb-0.5">
+                      Sudut ({activeBrushPreset.angle}°)
+                    </label>
+                    <input
+                      id="brush-angle"
+                      type="range"
+                      min={-90}
+                      max={90}
+                      value={activeBrushPreset.angle}
+                      onChange={(e) =>
+                        onChangeBrushPreset({
+                          ...activeBrushPreset,
+                          angle: Number(e.target.value),
+                        })
+                      }
+                      className="w-full accent-[#2F80ED]"
+                    />
+                  </div>
+                  <div>
+                    <label htmlFor="brush-round" className="block text-[10px] text-[#9CA3AF] mb-0.5">
+                      Kebulatan ({Math.round(activeBrushPreset.roundness * 100)}%)
+                    </label>
+                    <input
+                      id="brush-round"
+                      type="range"
+                      min={0.15}
+                      max={1}
+                      step={0.05}
+                      value={activeBrushPreset.roundness}
+                      onChange={(e) =>
+                        onChangeBrushPreset({
+                          ...activeBrushPreset,
+                          roundness: Number(e.target.value),
+                        })
+                      }
+                      className="w-full accent-[#2F80ED]"
+                    />
+                  </div>
+                </div>
+
+                {(activeBrushPreset.type === 'pattern' || activeBrushPreset.type === 'scatter') && (
+                  <div className="grid grid-cols-2 gap-1.5">
+                    <div>
+                      <label htmlFor="brush-spacing" className="block text-[10px] text-[#9CA3AF] mb-0.5">
+                        Jarak ({activeBrushPreset.spacing}px)
+                      </label>
+                      <input
+                        id="brush-spacing"
+                        type="range"
+                        min={6}
+                        max={60}
+                        value={activeBrushPreset.spacing}
+                        onChange={(e) =>
+                          onChangeBrushPreset({
+                            ...activeBrushPreset,
+                            spacing: Number(e.target.value),
+                          })
+                        }
+                        className="w-full accent-[#2F80ED]"
+                      />
+                    </div>
+                    <div>
+                      <label htmlFor="brush-scatter" className="block text-[10px] text-[#9CA3AF] mb-0.5">
+                        Sebaran ({activeBrushPreset.scatterJitter}px)
+                      </label>
+                      <input
+                        id="brush-scatter"
+                        type="range"
+                        min={0}
+                        max={40}
+                        value={activeBrushPreset.scatterJitter}
+                        onChange={(e) =>
+                          onChangeBrushPreset({
+                            ...activeBrushPreset,
+                            scatterJitter: Number(e.target.value),
+                          })
+                        }
+                        className="w-full accent-[#2F80ED]"
+                      />
+                    </div>
+                  </div>
+                )}
+
+                {nonTextSelectedCount > 0 && (
+                  <div className="grid grid-cols-2 gap-1.5 pt-1">
+                    <button
+                      type="button"
+                      onClick={() => onApplyBrushToSelected(activeBrushPreset)}
+                      className="px-2 py-1 rounded bg-[#2F80ED] hover:bg-[#2563EB] text-[10px] text-white"
+                    >
+                      Terapkan ke Objek
+                    </button>
+                    <button
+                      type="button"
+                      disabled={!hasBrushSelected}
+                      onClick={onDetachBrush}
+                      className="px-2 py-1 rounded bg-[#25272C] hover:bg-[#32353D] disabled:opacity-40 text-[10px] text-[#D1D5DB]"
+                    >
+                      Lepas Brush
+                    </button>
+                  </div>
+                )}
+              </div>
+            )}
+
+            {activeTool === 'width' && selectedObjs.length === 0 && (
+              <div className="p-2.5 rounded-lg bg-[#141518] border border-[#06B6D4]/40 space-y-1">
+                <span className="text-[11px] font-medium text-[#22D3EE] flex items-center gap-1.5">
+                  <MoveHorizontal className="w-3.5 h-3.5" /> Width Tool (Shift+W)
+                </span>
+                <p className="text-[10px] text-[#9CA3AF] leading-relaxed">
+                  Klik & seret titik pada garis untuk melebarkan atau meruncingkan stroke. Alt+Seret untuk asimetris, Alt+Klik titik untuk menghapus.
+                </p>
+              </div>
+            )}
+
+            {activeTool === 'livePaint' && (
+              <div className="p-2.5 rounded-lg bg-[#141518] border border-[#FF9A00]/40 space-y-2">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-[11px] font-medium text-[#FF9A00] flex items-center gap-1.5">
+                    <PaintBucket className="w-3.5 h-3.5" /> Live Paint Tool (Shift+L)
+                  </span>
+                  <span
+                    className="w-4 h-4 rounded border border-[#4B5563] shrink-0"
+                    title={`Fill Bucket: ${activeFill ?? 'Kosong'}`}
+                    style={{ backgroundColor: activeFill ?? 'transparent' }}
+                  />
+                </div>
+                <p className="text-[10px] text-[#9CA3AF] leading-relaxed">
+                  Klik area tertutup untuk mewarnai dengan Fill aktif. Alt+Klik area untuk mengosongkan warna.
+                </p>
+                <div className="flex items-center gap-1 flex-wrap">
+                  {['#EF4444', '#F97316', '#FACC15', '#10B981', '#38BDF8', '#2F80ED', '#A855F7', '#EC4899'].map((hex) => (
+                    <button
+                      key={hex}
+                      type="button"
+                      aria-label={`Live Paint Swatch ${hex}`}
+                      onClick={() => onApplySwatch(hex)}
+                      className={`w-5 h-5 rounded border transition-transform ${
+                        activeFill?.toUpperCase() === hex ? 'border-white scale-110' : 'border-[#32353D] hover:scale-105'
+                      }`}
+                      style={{ backgroundColor: hex }}
+                    />
+                  ))}
+                </div>
+                {nonTextSelectedCount >= 2 && !activeLivePaintGroupId && (
+                  <button
+                    type="button"
+                    onClick={onMakeLivePaintGroup}
+                    className="w-full py-1 rounded bg-[#2F80ED] hover:bg-[#2563EB] text-[10px] text-white font-medium"
+                  >
+                    Buat Live Paint Group
+                  </button>
+                )}
+              </div>
+            )}
+
+            {activeTool === 'freeTransform' && (
+              <div className="p-2.5 rounded-lg bg-[#141518] border border-[#FF9A00]/45 space-y-2">
+                <span className="text-[11px] font-medium text-[#FF9A00] flex items-center gap-1.5">
+                  <Scaling className="w-3.5 h-3.5" /> Free Transform & Perspektif (E)
+                </span>
+                <div className="grid grid-cols-2 gap-1">
+                  {([
+                    { id: 'free', label: 'Free' },
+                    { id: 'distort', label: 'Distort' },
+                    { id: 'perspective', label: 'Perspective' },
+                    { id: 'shear', label: 'Shear' },
+                  ] as const).map((m) => (
+                    <button
+                      key={m.id}
+                      type="button"
+                      onClick={() => onChangeFreeTransformMode(m.id)}
+                      className={`py-1 px-1 rounded text-[10px] border truncate ${
+                        freeTransformMode === m.id
+                          ? 'bg-[#2F80ED] border-[#2F80ED] text-white'
+                          : 'bg-[#25272C] border-[#32353D] text-[#D1D5DB]'
+                      }`}
+                    >
+                      {m.label}
+                    </button>
+                  ))}
+                </div>
+                <p className="text-[10px] text-[#9CA3AF] leading-relaxed">
+                  Seret 4 titik sudut atau sisi tengah sangkar transformasi (tahan Alt untuk Distort bebas).
+                </p>
+                {nonTextSelectedCount > 0 && (
+                  <div className="grid grid-cols-3 gap-1 pt-0.5">
+                    <button
+                      type="button"
+                      onClick={() => onApplyPerspectivePreset('top')}
+                      className="py-1 px-1.5 rounded bg-[#25272C] hover:bg-[#32353D] text-[10px] text-[#E5E7EB]"
+                    >
+                      Persp Atas
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => onApplyPerspectivePreset('left')}
+                      className="py-1 px-1.5 rounded bg-[#25272C] hover:bg-[#32353D] text-[10px] text-[#E5E7EB]"
+                    >
+                      Persp Kiri
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => onApplyPerspectivePreset('shearX')}
+                      className="py-1 px-1.5 rounded bg-[#25272C] hover:bg-[#32353D] text-[10px] text-[#E5E7EB]"
+                    >
+                      Shear X
+                    </button>
+                  </div>
+                )}
+              </div>
+            )}
+
+            {activeTool === 'liquify' && (
+              <div className="p-2.5 rounded-lg bg-[#141518] border border-[#FF9A00]/45 space-y-2">
+                <span className="text-[11px] font-medium text-[#FF9A00] flex items-center gap-1.5">
+                  <Waves className="w-3.5 h-3.5" /> Liquify Brush (Shift+R)
+                </span>
+                <div className="grid grid-cols-3 gap-1">
+                  {LIQUIFY_MODES.map((lm) => (
+                    <button
+                      key={lm.id}
+                      type="button"
+                      title={lm.hint}
+                      onClick={() => onChangeLiquifyMode(lm.id)}
+                      className={`py-1 px-1.5 rounded text-[10px] border truncate ${
+                        liquifyMode === lm.id
+                          ? 'bg-[#2F80ED] border-[#2F80ED] text-white'
+                          : 'bg-[#25272C] border-[#32353D] text-[#D1D5DB]'
+                      }`}
+                    >
+                      {lm.label}
+                    </button>
+                  ))}
+                </div>
+                <div className="grid grid-cols-2 gap-2">
+                  <div>
+                    <label htmlFor="liq-radius" className="block text-[10px] text-[#9CA3AF] mb-0.5">
+                      Ukuran ({liquifyRadius}px)
+                    </label>
+                    <input
+                      id="liq-radius"
+                      aria-label="Ukuran Kuas Liquify"
+                      type="range"
+                      min={16}
+                      max={140}
+                      value={liquifyRadius}
+                      onChange={(e) => onChangeLiquifyRadius(Number(e.target.value))}
+                      className="w-full accent-[#2F80ED]"
+                    />
+                  </div>
+                  <div>
+                    <label htmlFor="liq-intensity" className="block text-[10px] text-[#9CA3AF] mb-0.5">
+                      Intensitas ({liquifyIntensity}%)
+                    </label>
+                    <input
+                      id="liq-intensity"
+                      aria-label="Intensitas Kuas Liquify"
+                      type="range"
+                      min={10}
+                      max={100}
+                      value={liquifyIntensity}
+                      onChange={(e) => onChangeLiquifyIntensity(Number(e.target.value))}
+                      className="w-full accent-[#2F80ED]"
+                    />
+                  </div>
+                </div>
+              </div>
+            )}
+
+            {activeTool === 'gradientMesh' && (
+              <div className="p-2.5 rounded-lg bg-[#141518] border border-[#F97316]/45 space-y-2">
+                <span className="text-[11px] font-medium text-[#F97316] flex items-center gap-1.5">
+                  <Grid3X3 className="w-3.5 h-3.5" /> Gradient Mesh (Shift+U)
+                </span>
+                <p className="text-[10px] text-[#9CA3AF] leading-relaxed">
+                  Klik objek untuk membuat jaring gradasi, atau pilih preset kisi di bawah untuk objek terpilih.
+                </p>
+                {nonTextSelectedCount > 0 && (
+                  <div className="grid grid-cols-3 gap-1">
+                    <button
+                      type="button"
+                      onClick={() => onCreateGradientMesh(2, 2)}
+                      className="py-1 px-1.5 rounded bg-[#25272C] hover:bg-[#32353D] text-[10px] text-[#E5E7EB]"
+                    >
+                      Mesh 2×2
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => onCreateGradientMesh(3, 3)}
+                      className="py-1 px-1.5 rounded bg-[#2F80ED] hover:bg-[#2563EB] text-[10px] text-white"
+                    >
+                      Mesh 3×3
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => onCreateGradientMesh(4, 4)}
+                      className="py-1 px-1.5 rounded bg-[#25272C] hover:bg-[#32353D] text-[10px] text-[#E5E7EB]"
+                    >
+                      Mesh 4×4
+                    </button>
+                  </div>
+                )}
+              </div>
+            )}
+
+            {selectedObjs.length === 0 ? (
+              <div className="space-y-4">
+                {/* Multi-Artboard Switcher & Manager */}
+                <div className="space-y-2">
+                  <div className="flex items-center justify-between">
+                    <h3 className="text-xs font-semibold text-[#F3F4F6]">
+                      Artboards ({artboards.length})
+                    </h3>
+                    <button
+                      type="button"
+                      aria-label="Tambah Artboard"
+                      onClick={onAddArtboard}
+                      className="px-2 py-1 rounded bg-[#25272C] hover:bg-[#32353D] text-[10px] text-[#E5E7EB] flex items-center gap-1"
+                    >
+                      <Plus className="w-3 h-3" /> Tambah Artboard
+                    </button>
+                  </div>
+                  <div className="space-y-1 max-h-32 overflow-y-auto pr-0.5">
+                    {artboards.map((ab, idx) => {
+                      const isCurr = ab.id === (activeAbItem?.id ?? activeArtboardId);
+                      return (
+                        <div
+                          key={ab.id}
+                          className={`flex items-center justify-between gap-1 px-2 py-1.5 rounded border text-xs ${
+                            isCurr
+                              ? 'bg-[#2F80ED]/15 border-[#2F80ED] text-white'
+                              : 'bg-[#141518] border-[#32353D] text-[#9CA3AF] hover:text-white'
+                          }`}
+                        >
+                          <button
+                            type="button"
+                            onClick={() => onSelectArtboard(ab.id)}
+                            className="flex-1 min-w-0 text-left flex items-center justify-between gap-2"
+                          >
+                            <span className="truncate font-medium">
+                              {String(idx + 1).padStart(2, '0')} · {ab.name}
+                            </span>
+                            <span className="text-[10px] font-mono-num opacity-75 shrink-0">
+                              {ab.width}×{ab.height}
+                            </span>
+                          </button>
+                          {artboards.length > 1 && (
+                            <button
+                              type="button"
+                              aria-label={`Hapus ${ab.name}`}
+                              onClick={() => onDeleteArtboard(ab.id)}
+                              className="p-0.5 rounded hover:bg-red-600/80 text-[#9CA3AF] hover:text-white shrink-0"
+                            >
+                              <Trash2 className="w-3 h-3" />
+                            </button>
+                          )}
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                <div className="pt-2 border-t border-[#32353D] space-y-2.5">
+                  <div>
+                    <label htmlFor="ab-name" className="block text-[11px] text-[#9CA3AF] mb-1">
+                      Nama Artboard Aktif
+                    </label>
+                    <input
+                      id="ab-name"
+                      type="text"
+                      value={activeAbItem?.name ?? artboard.name}
+                      onChange={(e) => {
+                        const name = e.target.value;
+                        if (activeAbItem) {
+                          onUpdateArtboards(
+                            artboards.map((ab) => (ab.id === activeAbItem.id ? { ...ab, name } : ab))
+                          );
+                        } else {
+                          onUpdateArtboard({ ...artboard, name });
+                        }
+                      }}
+                      className="w-full bg-[#141518] border border-[#32353D] rounded px-2.5 py-1.5 text-xs text-white focus:border-[#2F80ED] focus:outline-none"
+                    />
+                  </div>
+
+                  {activeAbItem && (
+                    <div className="grid grid-cols-2 gap-2.5">
+                      <div>
+                        <label htmlFor="ab-x" className="block text-[11px] text-[#9CA3AF] mb-1">
+                          Posisi X
+                        </label>
+                        <input
+                          id="ab-x"
+                          type="number"
+                          value={round2(activeAbItem.x)}
+                          onChange={(e) => {
+                            const x = Number(e.target.value);
+                            onUpdateArtboards(
+                              artboards.map((ab) => (ab.id === activeAbItem.id ? { ...ab, x } : ab))
+                            );
+                          }}
+                          className="w-full bg-[#141518] border border-[#32353D] rounded px-2.5 py-1 text-xs font-mono-num text-white focus:border-[#2F80ED] focus:outline-none"
+                        />
+                      </div>
+                      <div>
+                        <label htmlFor="ab-y" className="block text-[11px] text-[#9CA3AF] mb-1">
+                          Posisi Y
+                        </label>
+                        <input
+                          id="ab-y"
+                          type="number"
+                          value={round2(activeAbItem.y)}
+                          onChange={(e) => {
+                            const y = Number(e.target.value);
+                            onUpdateArtboards(
+                              artboards.map((ab) => (ab.id === activeAbItem.id ? { ...ab, y } : ab))
+                            );
+                          }}
+                          className="w-full bg-[#141518] border border-[#32353D] rounded px-2.5 py-1 text-xs font-mono-num text-white focus:border-[#2F80ED] focus:outline-none"
+                        />
+                      </div>
+                    </div>
+                  )}
+
+                  <div className="grid grid-cols-2 gap-2.5">
+                    <div>
+                      <label htmlFor="ab-w" className="block text-[11px] text-[#9CA3AF] mb-1">
+                        Lebar (px)
+                      </label>
+                      <input
+                        id="ab-w"
+                        type="number"
+                        min={100}
+                        max={4000}
+                        value={artboard.width}
+                        onChange={(e) =>
+                          onUpdateArtboard({ ...artboard, width: Math.max(100, Number(e.target.value)) })
+                        }
+                        className="w-full bg-[#141518] border border-[#32353D] rounded px-2.5 py-1.5 text-xs font-mono-num text-white focus:border-[#2F80ED] focus:outline-none"
+                      />
+                    </div>
+                    <div>
+                      <label htmlFor="ab-h" className="block text-[11px] text-[#9CA3AF] mb-1">
+                        Tinggi (px)
+                      </label>
+                      <input
+                        id="ab-h"
+                        type="number"
+                        min={100}
+                        max={4000}
+                        value={artboard.height}
+                        onChange={(e) =>
+                          onUpdateArtboard({ ...artboard, height: Math.max(100, Number(e.target.value)) })
+                        }
+                        className="w-full bg-[#141518] border border-[#32353D] rounded px-2.5 py-1.5 text-xs font-mono-num text-white focus:border-[#2F80ED] focus:outline-none"
+                      />
+                    </div>
+                  </div>
+                </div>
+
+                <div>
+                  <label htmlFor="ab-bg" className="block text-[11px] text-[#9CA3AF] mb-1">
+                    Latar Belakang Artboard
+                  </label>
+                  <div className="flex items-center gap-2">
+                    <input
+                      id="ab-bg"
+                      type="color"
+                      value={artboard.background}
+                      onChange={(e) => onUpdateArtboard({ ...artboard, background: e.target.value })}
+                      className="w-8 h-8 rounded border border-[#32353D] bg-[#141518] p-0.5 cursor-pointer"
+                    />
+                    <span className="text-xs font-mono-num text-[#E5E7EB]">
+                      {artboard.background.toUpperCase()}
+                    </span>
+                  </div>
+                </div>
+
+                <div className="pt-2 border-t border-[#32353D] space-y-2">
+                  <div className="flex items-center justify-between">
+                    <span className="text-[11px] font-medium text-[#9CA3AF]">Ukuran Cepat</span>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        onUpdateArtboard({
+                          ...artboard,
+                          width: artboard.height,
+                          height: artboard.width,
+                        })
+                      }
+                      className="px-2 py-0.5 rounded bg-[#25272C] hover:bg-[#32353D] text-[10px] text-[#E5E7EB] flex items-center gap-1"
+                    >
+                      <ArrowLeftRight className="w-3 h-3" /> Tukar W/H
+                    </button>
+                  </div>
+                  <div className="grid grid-cols-2 gap-1.5">
+                    {ARTBOARD_QUICK_PRESETS.map((p) => (
+                      <button
+                        key={p.label}
+                        type="button"
+                        onClick={() =>
+                          onUpdateArtboard({ ...artboard, width: p.width, height: p.height })
+                        }
+                        className="px-2 py-1.5 rounded bg-[#25272C] hover:bg-[#32353D] border border-[#32353D] text-[10px] font-mono-num text-[#D1D5DB] text-left"
+                      >
+                        {p.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              </div>
+            ) : (
+              <div className="space-y-4">
+                <div className="flex items-center justify-between">
+                  <span className="text-xs font-semibold text-white truncate">
+                    {primary ? primary.name : `${selectedObjs.length} Objek Dipilih`}
+                  </span>
+                  <div className="flex items-center gap-1">
+                    <button
+                      type="button"
+                      aria-label="Duplikat Objek"
+                      title="Duplikat (Ctrl+D)"
+                      onClick={onDuplicate}
+                      className="p-1.5 rounded bg-[#25272C] hover:bg-[#32353D] text-[#D1D5DB]"
+                    >
+                      <Copy className="w-3.5 h-3.5" />
+                    </button>
+                    <button
+                      type="button"
+                      aria-label="Hapus Objek"
+                      title="Hapus (Del)"
+                      onClick={onDelete}
+                      className="p-1.5 rounded bg-[#25272C] hover:bg-red-600/80 text-[#D1D5DB] hover:text-white"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                </div>
+
+                {/* Align Tools with Reference Toggle */}
+                <div>
+                  <div className="flex items-center justify-between mb-1.5">
+                    <span className="text-[11px] font-medium text-[#9CA3AF]">Perataan (Align)</span>
+                    <button
+                      type="button"
+                      aria-label="Mode Referensi Perataan"
+                      onClick={() => setAlignToArtboard((v) => !v)}
+                      className="px-1.5 py-0.5 rounded bg-[#25272C] hover:bg-[#32353D] text-[10px] text-[#D1D5DB]"
+                    >
+                      {alignToArtboard || selectedObjs.length <= 1
+                        ? 'Ke Artboard'
+                        : 'Ke Seleksi'}
+                    </button>
+                  </div>
+                  <div className="grid grid-cols-6 gap-1 bg-[#141518] p-1 rounded-md border border-[#32353D]">
+                    <button
+                      type="button"
+                      aria-label="Rata Kiri"
+                      onClick={() => onAlign('left', alignToArtboard)}
+                      className="p-1.5 rounded hover:bg-[#2A2D34] text-[#D1D5DB] flex justify-center"
+                    >
+                      <AlignStartVertical className="w-3.5 h-3.5" />
+                    </button>
+                    <button
+                      type="button"
+                      aria-label="Rata Tengah Horizontal"
+                      onClick={() => onAlign('center', alignToArtboard)}
+                      className="p-1.5 rounded hover:bg-[#2A2D34] text-[#D1D5DB] flex justify-center"
+                    >
+                      <AlignCenterVertical className="w-3.5 h-3.5" />
+                    </button>
+                    <button
+                      type="button"
+                      aria-label="Rata Kanan"
+                      onClick={() => onAlign('right', alignToArtboard)}
+                      className="p-1.5 rounded hover:bg-[#2A2D34] text-[#D1D5DB] flex justify-center"
+                    >
+                      <AlignEndVertical className="w-3.5 h-3.5" />
+                    </button>
+                    <button
+                      type="button"
+                      aria-label="Rata Atas"
+                      onClick={() => onAlign('top', alignToArtboard)}
+                      className="p-1.5 rounded hover:bg-[#2A2D34] text-[#D1D5DB] flex justify-center"
+                    >
+                      <AlignStartHorizontal className="w-3.5 h-3.5" />
+                    </button>
+                    <button
+                      type="button"
+                      aria-label="Rata Tengah Vertikal"
+                      onClick={() => onAlign('middle', alignToArtboard)}
+                      className="p-1.5 rounded hover:bg-[#2A2D34] text-[#D1D5DB] flex justify-center"
+                    >
+                      <AlignCenterHorizontal className="w-3.5 h-3.5" />
+                    </button>
+                    <button
+                      type="button"
+                      aria-label="Rata Bawah"
+                      onClick={() => onAlign('bottom', alignToArtboard)}
+                      className="p-1.5 rounded hover:bg-[#2A2D34] text-[#D1D5DB] flex justify-center"
+                    >
+                      <AlignEndHorizontal className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                </div>
+
+                {/* Pathfinder Boolean Operations (Illustrator signature!) */}
+                <div className="pt-2 border-t border-[#32353D]">
+                  <div className="flex items-center justify-between mb-1.5">
+                    <span className="text-[11px] font-medium text-[#9CA3AF]">Pathfinder</span>
+                    {nonTextSelectedCount < 2 && (
+                      <span className="text-[10px] text-[#6B7280]">Pilih 2+ bentuk</span>
+                    )}
+                  </div>
+                  <div className="grid grid-cols-4 gap-1.5">
+                    <button
+                      type="button"
+                      disabled={nonTextSelectedCount < 2}
+                      aria-label="Pathfinder Unite"
+                      title="Unite — Gabungkan bentuk"
+                      onClick={() => onPathfinder('unite')}
+                      className="py-1.5 px-2 rounded bg-[#25272C] hover:bg-[#32353D] disabled:opacity-40 flex flex-col items-center gap-1 text-[10px] text-[#E5E7EB]"
+                    >
+                      <svg width="18" height="14" viewBox="0 0 18 14" fill="currentColor">
+                        <path d="M1 1h9v5h7v7H8V8H1V1z" />
+                      </svg>
+                      <span>Unite</span>
+                    </button>
+                    <button
+                      type="button"
+                      disabled={nonTextSelectedCount < 2}
+                      aria-label="Pathfinder Minus Front"
+                      title="Minus Front — Potong dengan bentuk depan"
+                      onClick={() => onPathfinder('minus')}
+                      className="py-1.5 px-2 rounded bg-[#25272C] hover:bg-[#32353D] disabled:opacity-40 flex flex-col items-center gap-1 text-[10px] text-[#E5E7EB]"
+                    >
+                      <svg width="18" height="14" viewBox="0 0 18 14" fill="none">
+                        <path d="M1 1h9v5H8v4H1V1z" fill="currentColor" />
+                        <rect x="8.5" y="5.5" width="8" height="7" stroke="currentColor" strokeDasharray="2 1.5" />
+                      </svg>
+                      <span>Minus</span>
+                    </button>
+                    <button
+                      type="button"
+                      disabled={nonTextSelectedCount < 2}
+                      aria-label="Pathfinder Intersect"
+                      title="Intersect — Ambil irisan"
+                      onClick={() => onPathfinder('intersect')}
+                      className="py-1.5 px-2 rounded bg-[#25272C] hover:bg-[#32353D] disabled:opacity-40 flex flex-col items-center gap-1 text-[10px] text-[#E5E7EB]"
+                    >
+                      <svg width="18" height="14" viewBox="0 0 18 14" fill="none">
+                        <rect x="1.5" y="1.5" width="8" height="7" stroke="currentColor" opacity="0.45" />
+                        <rect x="8.5" y="5.5" width="8" height="7" stroke="currentColor" opacity="0.45" />
+                        <rect x="8" y="5" width="2" height="4" fill="currentColor" />
+                      </svg>
+                      <span>Irisan</span>
+                    </button>
+                    <button
+                      type="button"
+                      disabled={nonTextSelectedCount < 2}
+                      aria-label="Pathfinder Exclude"
+                      title="Exclude — Lubangi bagian tumpang tindih"
+                      onClick={() => onPathfinder('exclude')}
+                      className="py-1.5 px-2 rounded bg-[#25272C] hover:bg-[#32353D] disabled:opacity-40 flex flex-col items-center gap-1 text-[10px] text-[#E5E7EB]"
+                    >
+                      <svg width="18" height="14" viewBox="0 0 18 14" fill="currentColor">
+                        <path fillRule="evenodd" d="M1 1h9v4h7v8H8V9H1V1zm7 4v4h2V5H8z" />
+                      </svg>
+                      <span>Exclude</span>
+                    </button>
+                  </div>
+                </div>
+
+                {/* Anchor Point Controls (Direct Selection) */}
+                {activeAnchorPath && selectedAnchor && (
+                  <div className="p-2.5 rounded-md bg-[#141518] border border-[#2F80ED]/50 space-y-2">
+                    <div className="flex items-center justify-between">
+                      <span className="text-[11px] font-medium text-[#60A5FA]">
+                        Titik Anchor #{selectedAnchor.pointIdx + 1}
+                      </span>
+                      <span className="text-[10px] font-mono-num text-[#9CA3AF]">
+                        {activeAnchorPath.points[selectedAnchor.pointIdx]?.handleOut ||
+                        activeAnchorPath.points[selectedAnchor.pointIdx]?.handleIn
+                          ? 'Kurva Halus'
+                          : 'Sudut Tajam'}
+                      </span>
+                    </div>
+                    <div className="grid grid-cols-2 gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => onToggleAnchorSmooth(activeAnchorPath.id, selectedAnchor.pointIdx)}
+                        className="px-2 py-1 rounded bg-[#25272C] hover:bg-[#32353D] text-[10px] text-[#E5E7EB]"
+                      >
+                        Sudut ↔ Halus
+                      </button>
+                      <button
+                        type="button"
+                        disabled={
+                          activeAnchorPath.points.length <= (activeAnchorPath.closed ? 3 : 2)
+                        }
+                        onClick={() => onDeleteAnchor(activeAnchorPath.id, selectedAnchor.pointIdx)}
+                        className="px-2 py-1 rounded bg-[#25272C] hover:bg-red-600/80 disabled:opacity-40 text-[10px] text-[#E5E7EB]"
+                      >
+                        Hapus Titik
+                      </button>
+                    </div>
+                  </div>
+                )}
+
+                {/* Transform */}
+                {primary && primaryBounds && (
+                  <div className="pt-2 border-t border-[#32353D]">
+                    <div className="flex items-center justify-between mb-2">
+                      <span className="text-[11px] font-medium text-[#9CA3AF]">Transformasi</span>
+                      <div className="flex items-center gap-1">
+                        <button
+                          type="button"
+                          aria-label="Balik Horizontal"
+                          title="Balik Horizontal (Flip H)"
+                          onClick={() => onFlip('horizontal')}
+                          className="p-1 rounded bg-[#25272C] hover:bg-[#32353D] text-[#D1D5DB]"
+                        >
+                          <FlipHorizontal2 className="w-3.5 h-3.5" />
+                        </button>
+                        <button
+                          type="button"
+                          aria-label="Balik Vertikal"
+                          title="Balik Vertikal (Flip V)"
+                          onClick={() => onFlip('vertical')}
+                          className="p-1 rounded bg-[#25272C] hover:bg-[#32353D] text-[#D1D5DB]"
+                        >
+                          <FlipVertical2 className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                    </div>
+                    <div className="grid grid-cols-2 gap-2">
+                      <div>
+                        <label htmlFor="prop-x" className="block text-[10px] text-[#9CA3AF] mb-0.5">
+                          X
+                        </label>
+                        <input
+                          id="prop-x"
+                          type="number"
+                          value={round2(primaryBounds.x)}
+                          onChange={(e) => {
+                            const dx = Number(e.target.value) - primaryBounds.x;
+                            updateSelectedProp((o) => translateObject(o, dx, 0));
+                          }}
+                          className="w-full bg-[#141518] border border-[#32353D] rounded px-2 py-1 text-xs font-mono-num text-white focus:border-[#2F80ED] focus:outline-none"
+                        />
+                      </div>
+                      <div>
+                        <label htmlFor="prop-y" className="block text-[10px] text-[#9CA3AF] mb-0.5">
+                          Y
+                        </label>
+                        <input
+                          id="prop-y"
+                          type="number"
+                          value={round2(primaryBounds.y)}
+                          onChange={(e) => {
+                            const dy = Number(e.target.value) - primaryBounds.y;
+                            updateSelectedProp((o) => translateObject(o, 0, dy));
+                          }}
+                          className="w-full bg-[#141518] border border-[#32353D] rounded px-2 py-1 text-xs font-mono-num text-white focus:border-[#2F80ED] focus:outline-none"
+                        />
+                      </div>
+                      <div>
+                        <label htmlFor="prop-w" className="block text-[10px] text-[#9CA3AF] mb-0.5">
+                          Lebar (W)
+                        </label>
+                        <input
+                          id="prop-w"
+                          type="number"
+                          min={2}
+                          value={round2(primaryBounds.width)}
+                          onChange={(e) => {
+                            const nw = Math.max(2, Number(e.target.value));
+                            updateSelectedProp((o) =>
+                              scaleObjectToBounds(o, { ...primaryBounds, width: nw })
+                            );
+                          }}
+                          className="w-full bg-[#141518] border border-[#32353D] rounded px-2 py-1 text-xs font-mono-num text-white focus:border-[#2F80ED] focus:outline-none"
+                        />
+                      </div>
+                      <div>
+                        <label htmlFor="prop-h" className="block text-[10px] text-[#9CA3AF] mb-0.5">
+                          Tinggi (H)
+                        </label>
+                        <input
+                          id="prop-h"
+                          type="number"
+                          min={2}
+                          value={round2(primaryBounds.height)}
+                          onChange={(e) => {
+                            const nh = Math.max(2, Number(e.target.value));
+                            updateSelectedProp((o) =>
+                              scaleObjectToBounds(o, { ...primaryBounds, height: nh })
+                            );
+                          }}
+                          className="w-full bg-[#141518] border border-[#32353D] rounded px-2 py-1 text-xs font-mono-num text-white focus:border-[#2F80ED] focus:outline-none"
+                        />
+                      </div>
+                      <div>
+                        <label htmlFor="prop-rot" className="block text-[10px] text-[#9CA3AF] mb-0.5">
+                          Rotasi (°)
+                        </label>
+                        <input
+                          id="prop-rot"
+                          type="number"
+                          value={round2(primary.rotation)}
+                          onChange={(e) =>
+                            updateSelectedProp((o) => ({ ...o, rotation: Number(e.target.value) }))
+                          }
+                          className="w-full bg-[#141518] border border-[#32353D] rounded px-2 py-1 text-xs font-mono-num text-white focus:border-[#2F80ED] focus:outline-none"
+                        />
+                      </div>
+                      <div>
+                        <label htmlFor="prop-op" className="block text-[10px] text-[#9CA3AF] mb-0.5">
+                          Opasitas (%)
+                        </label>
+                        <input
+                          id="prop-op"
+                          type="number"
+                          min={0}
+                          max={100}
+                          value={Math.round(primary.opacity * 100)}
+                          onChange={(e) =>
+                            updateSelectedProp((o) => ({
+                              ...o,
+                              opacity: Math.min(1, Math.max(0, Number(e.target.value) / 100)),
+                            }))
+                          }
+                          className="w-full bg-[#141518] border border-[#32353D] rounded px-2 py-1 text-xs font-mono-num text-white focus:border-[#2F80ED] focus:outline-none"
+                        />
+                      </div>
+                    </div>
+                  </div>
+                )}
+
+                {/* Appearance: Fill (Solid / Linear / Radial Gradient) & Stroke */}
+                <div className="pt-2 border-t border-[#32353D] space-y-3">
+                  <div className="flex items-center justify-between">
+                    <span className="text-[11px] font-medium text-[#9CA3AF]">Tampilan & Gradien</span>
+                    <div className="flex bg-[#141518] p-0.5 rounded border border-[#32353D] text-[10px]">
+                      <button
+                        type="button"
+                        onClick={() => setFillType('solid')}
+                        className={`px-1.5 py-0.5 rounded ${
+                          !refObj?.gradient ? 'bg-[#2A2D34] text-white' : 'text-[#9CA3AF]'
+                        }`}
+                      >
+                        Solid
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setFillType('linear')}
+                        className={`px-1.5 py-0.5 rounded ${
+                          refObj?.gradient?.type === 'linear' ? 'bg-[#2A2D34] text-white' : 'text-[#9CA3AF]'
+                        }`}
+                      >
+                        Linear
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setFillType('radial')}
+                        className={`px-1.5 py-0.5 rounded ${
+                          refObj?.gradient?.type === 'radial' ? 'bg-[#2A2D34] text-white' : 'text-[#9CA3AF]'
+                        }`}
+                      >
+                        Radial
+                      </button>
+                    </div>
+                  </div>
+
+                  {!refObj?.gradient ? (
+                    <div className="space-y-2">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-xs text-[#E5E7EB]">Fill</span>
+                        <div className="flex items-center gap-1.5">
+                          <input
+                            aria-label="Warna Fill Objek"
+                            type="color"
+                            value={refObj?.fill ?? '#3B82F6'}
+                            onChange={(e) => {
+                              const hex = e.target.value.toUpperCase();
+                              updateSelectedProp((o) => ({
+                                ...o,
+                                fill: hex,
+                                fillSwatchId: null,
+                                fillTint: 100,
+                                gradient: null,
+                              }));
+                            }}
+                            className="w-7 h-7 rounded border border-[#32353D] bg-[#141518] p-0.5 cursor-pointer"
+                          />
+                          <input
+                            aria-label="Kode Hex Fill"
+                            type="text"
+                            value={refObj?.fill ?? ''}
+                            placeholder="None"
+                            onChange={(e) => {
+                              const v = e.target.value.trim();
+                              if (/^#?[0-9a-fA-F]{6}$/.test(v)) {
+                                updateSelectedProp((o) => ({
+                                  ...o,
+                                  fill: normalizeHex(v),
+                                  fillSwatchId: null,
+                                  gradient: null,
+                                }));
+                              }
+                            }}
+                            className="w-16 bg-[#141518] border border-[#32353D] rounded px-1.5 py-1 text-[11px] font-mono-num text-[#D1D5DB]"
+                          />
+                          <button
+                            type="button"
+                            onClick={() =>
+                              updateSelectedProp((o) => ({
+                                ...o,
+                                fill: o.fill ? null : '#3B82F6',
+                                fillSwatchId: o.fill ? null : o.fillSwatchId,
+                                patternId: null,
+                              }))
+                            }
+                            className="px-2 py-1 rounded bg-[#25272C] hover:bg-[#32353D] text-[10px] text-[#D1D5DB]"
+                          >
+                            {refObj?.fill ? 'Hapus' : 'Isi'}
+                          </button>
+                        </div>
+                      </div>
+
+                      {refObj?.patternId && (
+                        <div className="flex items-center justify-between gap-2 bg-[#141518] border border-[#2F80ED]/40 rounded px-2 py-1.5 text-[10px]">
+                          <span className="text-[#93C5FD] truncate">
+                            Pola:{' '}
+                            {docPatterns.find((p) => p.id === refObj.patternId)?.name ?? refObj.patternId}
+                          </span>
+                          <div className="flex items-center gap-1 shrink-0">
+                            <button
+                              type="button"
+                              onClick={() => onExpandPatternFill?.()}
+                              className="px-1.5 py-0.5 rounded bg-[#25272C] hover:bg-[#32353D] text-[#E5E7EB]"
+                            >
+                              Expand
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => onApplyPatternFill?.(null)}
+                              className="px-1.5 py-0.5 rounded bg-[#25272C] hover:bg-red-600/80 text-[#E5E7EB]"
+                            >
+                              Lepas
+                            </button>
+                          </div>
+                        </div>
+                      )}
+
+                      {/* Advanced Color Model Sliders & ICC Gamut Check */}
+                      {(() => {
+                        const targetIsStroke = activeColorTarget === 'stroke' && Boolean(refObj?.stroke);
+                        const activeHexRaw = targetIsStroke
+                          ? refObj?.stroke ?? activeStroke
+                          : refObj?.fill ?? activeFill;
+                        if (!activeHexRaw) return null;
+                        const activeHex = normalizeHex(activeHexRaw);
+                        const linkedSwatchId = targetIsStroke ? refObj?.strokeSwatchId : refObj?.fillSwatchId;
+                        const linkedSwatch = linkedSwatchId
+                          ? docSwatches.find((s) => s.id === linkedSwatchId) ?? null
+                          : null;
+                        const activeTint = targetIsStroke ? refObj?.strokeTint ?? 100 : refObj?.fillTint ?? 100;
+                        const gamutWarn = isOutOfGamut(
+                          activeHex,
+                          printSettings.iccProfileId,
+                          printSettings.renderingIntent,
+                          customIccProfiles
+                        );
+                        const [r255, g255, b255] = hexToRgb255(activeHex);
+                        const [cPct, mPct, yPct, kPct] = hexToCmykIcc(
+                          activeHex,
+                          printSettings.iccProfileId,
+                          printSettings.renderingIntent,
+                          customIccProfiles
+                        );
+                        const [hDeg, sPct, brPct] = hexToHsb(activeHex);
+                        const grayPct = hexToGrayscalePct(activeHex);
+
+                        const applyEditedColor = (nextHex: string) => {
+                          if (selectedIds.length > 0) {
+                            updateSelectedProp((o) =>
+                              targetIsStroke
+                                ? { ...o, stroke: nextHex, strokeSwatchId: null, strokeWidth: Math.max(1, o.strokeWidth) }
+                                : { ...o, fill: nextHex, fillSwatchId: null, gradient: null }
+                            );
+                          } else {
+                            onApplySwatch(nextHex);
+                          }
+                        };
+
+                        return (
+                          <div className="bg-[#141518] border border-[#32353D] rounded-md p-2 space-y-2">
+                            <div className="flex items-center justify-between gap-1">
+                              <div className="flex items-center gap-0.5 text-[9px] bg-[#1C1D21] p-0.5 rounded border border-[#2A2D34]">
+                                {(['cmyk', 'rgb', 'hsb', 'grayscale'] as const).map((cm) => (
+                                  <button
+                                    key={cm}
+                                    type="button"
+                                    onClick={() => setColorModel(cm)}
+                                    className={`px-1.5 py-0.5 rounded uppercase ${
+                                      colorModel === cm ? 'bg-[#2F80ED] text-white' : 'text-[#9CA3AF]'
+                                    }`}
+                                  >
+                                    {cm === 'grayscale' ? 'Gray' : cm}
+                                  </button>
+                                ))}
+                              </div>
+                              {gamutWarn && (
+                                <button
+                                  type="button"
+                                  title="Warna di luar gamut cetak CMYK — klik untuk buka Manajemen Warna ICC"
+                                  onClick={() => onOpenPrintSetup?.('color')}
+                                  className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded bg-amber-500/15 border border-amber-500/40 text-[9px] text-amber-300"
+                                >
+                                  <AlertTriangle className="w-2.5 h-2.5" /> Gamut
+                                </button>
+                              )}
+                            </div>
+
+                            {linkedSwatch && (
+                              <div className="space-y-1 bg-[#1C1D21] p-1.5 rounded border border-[#2A2D34]">
+                                <div className="flex items-center justify-between text-[10px]">
+                                  <span className="text-[#60A5FA] truncate">
+                                    {linkedSwatch.type === 'spot' ? 'Spot: ' : 'Global: '}
+                                    {linkedSwatch.name}
+                                  </span>
+                                  <span className="font-mono-num text-[#E5E7EB]">{activeTint}%</span>
+                                </div>
+                                <input
+                                  aria-label="Tint Warna Swatch (%)"
+                                  type="range"
+                                  min={5}
+                                  max={100}
+                                  value={activeTint}
+                                  onChange={(e) => {
+                                    const tint = Number(e.target.value);
+                                    const tinted = applyTintToHex(linkedSwatch.hex, tint);
+                                    updateSelectedProp((o) =>
+                                      targetIsStroke
+                                        ? { ...o, stroke: tinted, strokeTint: tint }
+                                        : { ...o, fill: tinted, fillTint: tint }
+                                    );
+                                  }}
+                                  className="w-full accent-[#2F80ED]"
+                                />
+                              </div>
+                            )}
+
+                            {colorModel === 'cmyk' && (
+                              <div className="space-y-1 text-[10px]">
+                                {[
+                                  { lbl: 'C', val: cPct, col: '#00AEEF', idx: 0 },
+                                  { lbl: 'M', val: mPct, col: '#EC008C', idx: 1 },
+                                  { lbl: 'Y', val: yPct, col: '#EAB308', idx: 2 },
+                                  { lbl: 'K', val: kPct, col: '#9CA3AF', idx: 3 },
+                                ].map((ch) => (
+                                  <div key={ch.lbl} className="grid grid-cols-[14px_1fr_32px] items-center gap-1.5">
+                                    <span className="font-bold" style={{ color: ch.col }}>
+                                      {ch.lbl}
+                                    </span>
+                                    <input
+                                      aria-label={`Slider CMYK ${ch.lbl}`}
+                                      type="range"
+                                      min={0}
+                                      max={100}
+                                      value={ch.val}
+                                      onChange={(e) => {
+                                        const nextVals: [number, number, number, number] = [cPct, mPct, yPct, kPct];
+                                        nextVals[ch.idx] = Number(e.target.value);
+                                        applyEditedColor(
+                                          cmykIccToHex(
+                                            nextVals[0],
+                                            nextVals[1],
+                                            nextVals[2],
+                                            nextVals[3],
+                                            printSettings.iccProfileId,
+                                            printSettings.renderingIntent,
+                                            customIccProfiles
+                                          )
+                                        );
+                                      }}
+                                      className="w-full accent-[#2F80ED]"
+                                    />
+                                    <span className="font-mono-num text-right text-[#D1D5DB]">{ch.val}%</span>
+                                  </div>
+                                ))}
+                              </div>
+                            )}
+
+                            {colorModel === 'rgb' && (
+                              <div className="space-y-1 text-[10px]">
+                                {[
+                                  { lbl: 'R', val: r255, col: '#EF4444', idx: 0 },
+                                  { lbl: 'G', val: g255, col: '#22C55E', idx: 1 },
+                                  { lbl: 'B', val: b255, col: '#3B82F6', idx: 2 },
+                                ].map((ch) => (
+                                  <div key={ch.lbl} className="grid grid-cols-[14px_1fr_32px] items-center gap-1.5">
+                                    <span className="font-bold" style={{ color: ch.col }}>
+                                      {ch.lbl}
+                                    </span>
+                                    <input
+                                      aria-label={`Slider RGB ${ch.lbl}`}
+                                      type="range"
+                                      min={0}
+                                      max={255}
+                                      value={ch.val}
+                                      onChange={(e) => {
+                                        const nextRgb: [number, number, number] = [r255, g255, b255];
+                                        nextRgb[ch.idx] = Number(e.target.value);
+                                        applyEditedColor(rgb255ToHex(nextRgb[0], nextRgb[1], nextRgb[2]));
+                                      }}
+                                      className="w-full accent-[#2F80ED]"
+                                    />
+                                    <span className="font-mono-num text-right text-[#D1D5DB]">{ch.val}</span>
+                                  </div>
+                                ))}
+                              </div>
+                            )}
+
+                            {colorModel === 'hsb' && (
+                              <div className="space-y-1 text-[10px]">
+                                {[
+                                  { lbl: 'H', val: hDeg, max: 360, unit: '°', idx: 0 },
+                                  { lbl: 'S', val: sPct, max: 100, unit: '%', idx: 1 },
+                                  { lbl: 'B', val: brPct, max: 100, unit: '%', idx: 2 },
+                                ].map((ch) => (
+                                  <div key={ch.lbl} className="grid grid-cols-[14px_1fr_34px] items-center gap-1.5">
+                                    <span className="font-bold text-[#9CA3AF]">{ch.lbl}</span>
+                                    <input
+                                      aria-label={`Slider HSB ${ch.lbl}`}
+                                      type="range"
+                                      min={0}
+                                      max={ch.max}
+                                      value={ch.val}
+                                      onChange={(e) => {
+                                        const nextHsb: [number, number, number] = [hDeg, sPct, brPct];
+                                        nextHsb[ch.idx] = Number(e.target.value);
+                                        applyEditedColor(hsbToHex(nextHsb[0], nextHsb[1], nextHsb[2]));
+                                      }}
+                                      className="w-full accent-[#2F80ED]"
+                                    />
+                                    <span className="font-mono-num text-right text-[#D1D5DB]">
+                                      {ch.val}
+                                      {ch.unit}
+                                    </span>
+                                  </div>
+                                ))}
+                              </div>
+                            )}
+
+                            {colorModel === 'grayscale' && (
+                              <div className="grid grid-cols-[20px_1fr_34px] items-center gap-1.5 text-[10px]">
+                                <span className="font-bold text-[#D1D5DB]">K%</span>
+                                <input
+                                  aria-label="Slider Grayscale K"
+                                  type="range"
+                                  min={0}
+                                  max={100}
+                                  value={grayPct}
+                                  onChange={(e) => applyEditedColor(grayscalePctToHex(Number(e.target.value)))}
+                                  className="w-full accent-[#2F80ED]"
+                                />
+                                <span className="font-mono-num text-right text-[#D1D5DB]">{grayPct}%</span>
+                              </div>
+                            )}
+
+                            {refObj && (
+                              <div className="flex items-center justify-between gap-2 pt-1 border-t border-[#23252B] text-[10px] text-[#9CA3AF]">
+                                <label className="flex items-center gap-1 cursor-pointer">
+                                  <input
+                                    type="checkbox"
+                                    checked={Boolean(refObj.overprintFill)}
+                                    onChange={(e) =>
+                                      updateSelectedProp((o) => ({ ...o, overprintFill: e.target.checked }))
+                                    }
+                                    className="accent-[#FF9A00]"
+                                  />
+                                  <span>Overprint Fill</span>
+                                </label>
+                                <label className="flex items-center gap-1 cursor-pointer">
+                                  <input
+                                    type="checkbox"
+                                    checked={Boolean(refObj.overprintStroke)}
+                                    onChange={(e) =>
+                                      updateSelectedProp((o) => ({ ...o, overprintStroke: e.target.checked }))
+                                    }
+                                    className="accent-[#FF9A00]"
+                                  />
+                                  <span>Overprint Stroke</span>
+                                </label>
+                              </div>
+                            )}
+                          </div>
+                        );
+                      })()}
+                    </div>
+                  ) : (
+                    <div className="space-y-2 bg-[#141518] p-2.5 rounded-md border border-[#32353D]">
+                      <div className="flex items-center justify-between">
+                        <span className="text-[11px] text-[#9CA3AF]">
+                          Stop Gradien ({refObj.gradient.stops.length})
+                        </span>
+                        <button
+                          type="button"
+                          aria-label="Tambah Stop Gradien"
+                          onClick={() =>
+                            updateSelectedProp((o) => {
+                              if (!o.gradient) return o;
+                              const nextStops = [
+                                ...o.gradient.stops,
+                                { offset: 50, color: '#A855F7' },
+                              ].sort((a, b) => a.offset - b.offset);
+                              return { ...o, gradient: { ...o.gradient, stops: nextStops } };
+                            })
+                          }
+                          className="px-1.5 py-0.5 rounded bg-[#25272C] hover:bg-[#32353D] text-[10px] text-[#E5E7EB] flex items-center gap-0.5"
+                        >
+                          <Plus className="w-3 h-3" /> Stop
+                        </button>
+                      </div>
+
+                      <div className="space-y-1.5">
+                        {refObj.gradient.stops.map((st, sIdx) => (
+                          <div key={sIdx} className="flex items-center gap-1.5">
+                            <input
+                              aria-label={`Warna Stop ${sIdx + 1}`}
+                              type="color"
+                              value={st.color}
+                              onChange={(e) => {
+                                const col = e.target.value.toUpperCase();
+                                updateSelectedProp((o) => {
+                                  if (!o.gradient) return o;
+                                  const stops = o.gradient.stops.map((item, idx) =>
+                                    idx === sIdx ? { ...item, color: col } : item
+                                  );
+                                  return {
+                                    ...o,
+                                    fill: stops[0]?.color ?? o.fill,
+                                    gradient: { ...o.gradient, stops },
+                                  };
+                                });
+                              }}
+                              className="w-6 h-6 rounded border border-[#32353D] bg-[#1C1D21] p-0.5 cursor-pointer shrink-0"
+                            />
+                            <input
+                              aria-label={`Posisi Stop ${sIdx + 1} (%)`}
+                              type="number"
+                              min={0}
+                              max={100}
+                              value={st.offset}
+                              onChange={(e) => {
+                                const off = Math.min(100, Math.max(0, Number(e.target.value)));
+                                updateSelectedProp((o) => {
+                                  if (!o.gradient) return o;
+                                  const stops = o.gradient.stops
+                                    .map((item, idx) =>
+                                      idx === sIdx ? { ...item, offset: off } : item
+                                    )
+                                    .sort((a, b) => a.offset - b.offset);
+                                  return { ...o, gradient: { ...o.gradient, stops } };
+                                });
+                              }}
+                              className="w-14 bg-[#1C1D21] border border-[#32353D] rounded px-1.5 py-0.5 text-[11px] font-mono-num text-white"
+                            />
+                            <span className="text-[10px] text-[#9CA3AF]">%</span>
+                            {refObj.gradient!.stops.length > 2 && (
+                              <button
+                                type="button"
+                                aria-label={`Hapus Stop ${sIdx + 1}`}
+                                onClick={() =>
+                                  updateSelectedProp((o) => {
+                                    if (!o.gradient || o.gradient.stops.length <= 2) return o;
+                                    const stops = o.gradient.stops.filter((_, idx) => idx !== sIdx);
+                                    return {
+                                      ...o,
+                                      fill: stops[0]?.color ?? o.fill,
+                                      gradient: { ...o.gradient, stops },
+                                    };
+                                  })
+                                }
+                                className="ml-auto p-1 rounded hover:bg-red-600/80 text-[#9CA3AF] hover:text-white"
+                              >
+                                <Trash2 className="w-3 h-3" />
+                              </button>
+                            )}
+                          </div>
+                        ))}
+                      </div>
+
+                      {refObj.gradient.type === 'linear' && (
+                        <div>
+                          <label htmlFor="grad-angle" className="block text-[10px] text-[#9CA3AF] mb-0.5">
+                            Sudut Gradien ({refObj.gradient.angle}°)
+                          </label>
+                          <input
+                            id="grad-angle"
+                            type="range"
+                            min={0}
+                            max={360}
+                            value={refObj.gradient.angle}
+                            onChange={(e) => {
+                              const angle = Number(e.target.value);
+                              updateSelectedProp((o) =>
+                                o.gradient ? { ...o, gradient: { ...o.gradient, angle } } : o
+                              );
+                            }}
+                            className="w-full accent-[#2F80ED]"
+                          />
+                        </div>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() =>
+                          updateSelectedProp((o) => {
+                            if (!o.gradient) return o;
+                            const reversed = [...o.gradient.stops]
+                              .reverse()
+                              .map((s) => ({ ...s, offset: 100 - s.offset }));
+                            return {
+                              ...o,
+                              fill: reversed[0]?.color ?? o.fill,
+                              gradient: { ...o.gradient, stops: reversed },
+                            };
+                          })
+                        }
+                        className="w-full py-1 rounded bg-[#25272C] hover:bg-[#32353D] text-[10px] text-[#D1D5DB]"
+                      >
+                        Balik Arah Gradien
+                      </button>
+                    </div>
+                  )}
+
+                  {/* Blend Mode */}
+                  <div className="flex items-center justify-between gap-2">
+                    <label htmlFor="blend-mode" className="text-[11px] text-[#9CA3AF]">
+                      Blend Mode
+                    </label>
+                    <select
+                      id="blend-mode"
+                      value={refObj?.blendMode ?? 'normal'}
+                      onChange={(e) =>
+                        updateSelectedProp((o) => ({
+                          ...o,
+                          blendMode: e.target.value as BlendMode,
+                        }))
+                      }
+                      className="bg-[#141518] border border-[#32353D] rounded px-2 py-1 text-[11px] text-[#E5E7EB]"
+                    >
+                      <option value="normal">Normal</option>
+                      <option value="multiply">Multiply</option>
+                      <option value="screen">Screen</option>
+                      <option value="overlay">Overlay</option>
+                      <option value="darken">Darken</option>
+                      <option value="lighten">Lighten</option>
+                    </select>
+                  </div>
+
+                  {/* Stroke */}
+                  <div className="space-y-2">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-xs text-[#E5E7EB]">Stroke</span>
+                      <div className="flex items-center gap-1.5">
+                        <input
+                          aria-label="Warna Stroke Objek"
+                          type="color"
+                          value={refObj?.stroke ?? '#111827'}
+                          onChange={(e) =>
+                            updateSelectedProp((o) => ({
+                              ...o,
+                              stroke: e.target.value.toUpperCase(),
+                              strokeWidth: Math.max(1, o.strokeWidth),
+                            }))
+                          }
+                          className="w-7 h-7 rounded border border-[#32353D] bg-[#141518] p-0.5 cursor-pointer"
+                        />
+                        <input
+                          aria-label="Ketebalan Stroke"
+                          type="number"
+                          min={0}
+                          max={60}
+                          step={0.5}
+                          value={refObj?.stroke ? refObj.strokeWidth : 0}
+                          onChange={(e) => {
+                            const sw = Math.max(0, Number(e.target.value));
+                            updateSelectedProp((o) => ({
+                              ...o,
+                              stroke: sw > 0 ? o.stroke ?? '#111827' : null,
+                              strokeWidth: sw,
+                            }));
+                          }}
+                          className="w-14 bg-[#141518] border border-[#32353D] rounded px-1.5 py-1 text-xs font-mono-num text-white"
+                        />
+                        <span className="text-[10px] text-[#9CA3AF]">pt</span>
+                      </div>
+                    </div>
+
+                    {refObj?.stroke && (
+                      <div className="grid grid-cols-[70px_1fr_1fr] gap-1">
+                        <select
+                          aria-label="Pola Stroke"
+                          value={refObj.strokeDash ?? 'solid'}
+                          onChange={(e) =>
+                            updateSelectedProp((o) => ({
+                              ...o,
+                              strokeDash: e.target.value as 'solid' | 'dashed' | 'dotted',
+                            }))
+                          }
+                          className="bg-[#141518] border border-[#32353D] rounded px-1 py-1 text-[10px] text-[#E5E7EB]"
+                        >
+                          <option value="solid">Solid</option>
+                          <option value="dashed">Putus</option>
+                          <option value="dotted">Titik</option>
+                        </select>
+                        <select
+                          aria-label="Ujung Garis Stroke"
+                          value={refObj.strokeCap ?? 'round'}
+                          onChange={(e) =>
+                            updateSelectedProp((o) => ({
+                              ...o,
+                              strokeCap: e.target.value as 'butt' | 'round' | 'square',
+                            }))
+                          }
+                          className="bg-[#141518] border border-[#32353D] rounded px-1 py-1 text-[10px] text-[#E5E7EB]"
+                        >
+                          <option value="round">Cap: Round</option>
+                          <option value="butt">Cap: Butt</option>
+                          <option value="square">Cap: Square</option>
+                        </select>
+                        <select
+                          aria-label="Sudut Stroke"
+                          value={refObj.strokeJoin ?? 'round'}
+                          onChange={(e) =>
+                            updateSelectedProp((o) => ({
+                              ...o,
+                              strokeJoin: e.target.value as 'miter' | 'round' | 'bevel',
+                            }))
+                          }
+                          className="bg-[#141518] border border-[#32353D] rounded px-1 py-1 text-[10px] text-[#E5E7EB]"
+                        >
+                          <option value="round">Join: Round</option>
+                          <option value="miter">Join: Miter</option>
+                          <option value="bevel">Join: Bevel</option>
+                        </select>
+                      </div>
+                    )}
+
+                    {/* Variable Width Profile Card */}
+                    {refObj && refObj.type !== 'text' && refObj.stroke && refObj.strokeWidth > 0 && (
+                      <div className="bg-[#141518] p-2 rounded border border-[#32353D] space-y-1.5">
+                        <div className="flex items-center justify-between gap-1">
+                          <span className="text-[10px] font-medium text-[#22D3EE] flex items-center gap-1">
+                            <MoveHorizontal className="w-3 h-3" /> Profil Lebar (Width)
+                          </span>
+                          <div className="flex items-center gap-1">
+                            {refObj.widthProfile && refObj.widthProfile.length > 0 && (
+                              <>
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    onSaveCustomWidthProfile(refObj.widthProfile!, refObj.strokeWidth)
+                                  }
+                                  className="px-1.5 py-0.5 rounded bg-[#25272C] hover:bg-[#32353D] text-[9px] text-[#E5E7EB]"
+                                >
+                                  + Simpan
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={onResetWidthProfile}
+                                  className="px-1.5 py-0.5 rounded bg-[#25272C] hover:bg-red-600/80 text-[9px] text-[#D1D5DB] hover:text-white"
+                                >
+                                  Reset
+                                </button>
+                              </>
+                            )}
+                          </div>
+                        </div>
+
+                        <select
+                          aria-label="Preset Width Profile"
+                          value=""
+                          onChange={(e) => {
+                            if (e.target.value) {
+                              onApplyWidthProfilePreset(e.target.value);
+                            }
+                          }}
+                          className="w-full bg-[#1C1D21] border border-[#32353D] rounded px-1.5 py-1 text-[10px] text-[#E5E7EB]"
+                        >
+                          <option value="">
+                            {refObj.widthProfile && refObj.widthProfile.length > 0
+                              ? `Profil Aktif (${refObj.widthProfile.length} titik)`
+                              : 'Pilih Preset Width Profile...'}
+                          </option>
+                          {allWidthPresets.map((wp) => (
+                            <option key={wp.id} value={wp.id}>
+                              {wp.name}
+                            </option>
+                          ))}
+                        </select>
+
+                        {customWidthProfiles.length > 0 && (
+                          <div className="flex flex-wrap gap-1">
+                            {customWidthProfiles.map((cp) => (
+                              <span
+                                key={cp.id}
+                                className="inline-flex items-center gap-1 bg-[#1C1D21] border border-[#32353D] rounded px-1.5 py-0.5 text-[9px] text-[#D1D5DB]"
+                              >
+                                <button
+                                  type="button"
+                                  onClick={() => onApplyWidthProfilePreset(cp.id)}
+                                  className="hover:text-white"
+                                >
+                                  {cp.name}
+                                </button>
+                                <button
+                                  type="button"
+                                  aria-label={`Hapus profil ${cp.name}`}
+                                  onClick={() => onDeleteCustomWidthProfile(cp.id)}
+                                  className="text-[#9CA3AF] hover:text-red-400"
+                                >
+                                  ×
+                                </button>
+                              </span>
+                            ))}
+                          </div>
+                        )}
+
+                        {refObj.widthProfile && refObj.widthProfile.length > 0 && (
+                          <div className="space-y-1 max-h-24 overflow-y-auto pt-0.5">
+                            {refObj.widthProfile.map((pt, idx) => (
+                              <div
+                                key={pt.id}
+                                className="flex items-center justify-between gap-1 text-[10px] font-mono-num text-[#D1D5DB] bg-[#1C1D21] px-1.5 py-0.5 rounded"
+                              >
+                                <span>
+                                  #{idx + 1} · {Math.round(pt.t * 100)}%
+                                </span>
+                                <span>
+                                  {round2(pt.widthLeft)}/{round2(pt.widthRight)}px
+                                </span>
+                                <button
+                                  type="button"
+                                  aria-label={`Hapus titik width ${idx + 1}`}
+                                  onClick={() =>
+                                    updateSelectedProp((o) => ({
+                                      ...o,
+                                      widthProfile: removeWidthPoint(o.widthProfile, pt.id),
+                                    }))
+                                  }
+                                  className="text-[#9CA3AF] hover:text-red-400"
+                                >
+                                  <Trash2 className="w-2.5 h-2.5" />
+                                </button>
+                              </div>
+                            ))}
+                          </div>
+                        )}
+                      </div>
+                    )}
+
+                    {/* Quick Brush Stroke attachment when not in Brush tool */}
+                    {activeTool !== 'brush' && nonTextSelectedCount > 0 && (
+                      <div className="flex items-center justify-between gap-1.5 bg-[#141518] px-2 py-1.5 rounded border border-[#32353D]">
+                        <span className="text-[10px] text-[#9CA3AF] truncate">
+                          {refObj?.brushMeta ? `Brush: ${refObj.brushMeta.name}` : 'Brush Artistik'}
+                        </span>
+                        <div className="flex items-center gap-1 shrink-0">
+                          <button
+                            type="button"
+                            onClick={() => onApplyBrushToSelected(activeBrushPreset)}
+                            className="px-1.5 py-0.5 rounded bg-[#25272C] hover:bg-[#32353D] text-[10px] text-[#E5E7EB]"
+                          >
+                            {refObj?.brushMeta ? 'Perbarui' : 'Pakai Brush'}
+                          </button>
+                          {hasBrushSelected && (
+                            <button
+                              type="button"
+                              onClick={onDetachBrush}
+                              className="px-1.5 py-0.5 rounded bg-[#25272C] hover:bg-red-600/80 text-[10px] text-[#D1D5DB] hover:text-white"
+                            >
+                              Lepas
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                  {/* Effects: Drop Shadow & Gaussian Blur */}
+                  <div className="pt-2 border-t border-[#32353D] space-y-2">
+                    <div className="flex items-center justify-between">
+                      <span className="text-[11px] font-medium text-[#9CA3AF] flex items-center gap-1">
+                        <Sparkles className="w-3 h-3 text-[#FF9A00]" /> Efek (fx)
+                      </span>
+                      <button
+                        type="button"
+                        aria-label="Aktifkan Drop Shadow"
+                        onClick={() =>
+                          updateSelectedProp((o) => {
+                            const curr = o.effects?.dropShadow;
+                            const nextDs = curr
+                              ? { ...curr, enabled: !curr.enabled }
+                              : { enabled: true, dx: 4, dy: 6, blur: 6, color: '#000000', opacity: 0.45 };
+                            return { ...o, effects: { ...o.effects, dropShadow: nextDs } };
+                          })
+                        }
+                        className={`px-2 py-0.5 rounded text-[10px] border ${
+                          refObj?.effects?.dropShadow?.enabled
+                            ? 'bg-[#2F80ED]/20 border-[#2F80ED] text-white'
+                            : 'bg-[#25272C] border-[#32353D] text-[#9CA3AF]'
+                        }`}
+                      >
+                        {refObj?.effects?.dropShadow?.enabled ? 'Drop Shadow: ON' : '+ Drop Shadow'}
+                      </button>
+                    </div>
+
+                    {refObj?.effects?.dropShadow?.enabled && (
+                      <div className="grid grid-cols-4 gap-1.5 bg-[#141518] p-2 rounded border border-[#32353D]">
+                        <div>
+                          <label htmlFor="fx-dx" className="block text-[9px] text-[#9CA3AF]">
+                            X
+                          </label>
+                          <input
+                            id="fx-dx"
+                            type="number"
+                            value={refObj.effects.dropShadow.dx}
+                            onChange={(e) => {
+                              const dx = Number(e.target.value);
+                              updateSelectedProp((o) => ({
+                                ...o,
+                                effects: {
+                                  ...o.effects,
+                                  dropShadow: { ...(o.effects?.dropShadow ?? { enabled: true, dx: 4, dy: 6, blur: 6, color: '#000000', opacity: 0.45 }), dx },
+                                },
+                              }));
+                            }}
+                            className="w-full bg-[#1C1D21] border border-[#32353D] rounded px-1 py-0.5 text-[10px] font-mono-num text-white"
+                          />
+                        </div>
+                        <div>
+                          <label htmlFor="fx-dy" className="block text-[9px] text-[#9CA3AF]">
+                            Y
+                          </label>
+                          <input
+                            id="fx-dy"
+                            type="number"
+                            value={refObj.effects.dropShadow.dy}
+                            onChange={(e) => {
+                              const dy = Number(e.target.value);
+                              updateSelectedProp((o) => ({
+                                ...o,
+                                effects: {
+                                  ...o.effects,
+                                  dropShadow: { ...(o.effects?.dropShadow ?? { enabled: true, dx: 4, dy: 6, blur: 6, color: '#000000', opacity: 0.45 }), dy },
+                                },
+                              }));
+                            }}
+                            className="w-full bg-[#1C1D21] border border-[#32353D] rounded px-1 py-0.5 text-[10px] font-mono-num text-white"
+                          />
+                        </div>
+                        <div>
+                          <label htmlFor="fx-blur" className="block text-[9px] text-[#9CA3AF]">
+                            Blur
+                          </label>
+                          <input
+                            id="fx-blur"
+                            type="number"
+                            min={0}
+                            max={40}
+                            value={refObj.effects.dropShadow.blur}
+                            onChange={(e) => {
+                              const blur = Math.max(0, Number(e.target.value));
+                              updateSelectedProp((o) => ({
+                                ...o,
+                                effects: {
+                                  ...o.effects,
+                                  dropShadow: { ...(o.effects?.dropShadow ?? { enabled: true, dx: 4, dy: 6, blur: 6, color: '#000000', opacity: 0.45 }), blur },
+                                },
+                              }));
+                            }}
+                            className="w-full bg-[#1C1D21] border border-[#32353D] rounded px-1 py-0.5 text-[10px] font-mono-num text-white"
+                          />
+                        </div>
+                        <div>
+                          <label htmlFor="fx-col" className="block text-[9px] text-[#9CA3AF]">
+                            Warna
+                          </label>
+                          <input
+                            id="fx-col"
+                            type="color"
+                            value={refObj.effects.dropShadow.color}
+                            onChange={(e) => {
+                              const color = e.target.value;
+                              updateSelectedProp((o) => ({
+                                ...o,
+                                effects: {
+                                  ...o.effects,
+                                  dropShadow: { ...(o.effects?.dropShadow ?? { enabled: true, dx: 4, dy: 6, blur: 6, color: '#000000', opacity: 0.45 }), color },
+                                },
+                              }));
+                            }}
+                            className="w-full h-6 rounded border border-[#32353D] bg-[#1C1D21] p-0.5 cursor-pointer"
+                          />
+                        </div>
+                      </div>
+                    )}
+
+                    <div>
+                      <label htmlFor="fx-gaussian" className="block text-[10px] text-[#9CA3AF] mb-0.5">
+                        Gaussian Blur ({refObj?.effects?.blur ?? 0} px)
+                      </label>
+                      <input
+                        id="fx-gaussian"
+                        type="range"
+                        min={0}
+                        max={24}
+                        step={0.5}
+                        value={refObj?.effects?.blur ?? 0}
+                        onChange={(e) => {
+                          const blur = Number(e.target.value);
+                          updateSelectedProp((o) => ({
+                            ...o,
+                            effects: { ...o.effects, blur },
+                          }));
+                        }}
+                        className="w-full accent-[#2F80ED]"
+                      />
+                    </div>
+                  </div>
+                </div>
+
+                {primary?.type === 'rect' && (
+                  <div className="pt-2 border-t border-[#32353D]">
+                    <label htmlFor="prop-rx" className="block text-[11px] text-[#9CA3AF] mb-1">
+                      Radius Sudut ({primary.rx} px)
+                    </label>
+                    <input
+                      id="prop-rx"
+                      type="range"
+                      min={0}
+                      max={80}
+                      value={primary.rx}
+                      onChange={(e) =>
+                        updateSelectedProp((o) =>
+                          o.type === 'rect' ? { ...o, rx: Number(e.target.value) } : o
+                        )
+                      }
+                      className="w-full accent-[#2F80ED]"
+                    />
+                  </div>
+                )}
+
+                {primary?.type === 'polygon' && (
+                  <div className="pt-2 border-t border-[#32353D]">
+                    <label htmlFor="prop-sides" className="block text-[11px] text-[#9CA3AF] mb-1">
+                      Jumlah Sisi ({primary.sides})
+                    </label>
+                    <input
+                      id="prop-sides"
+                      type="range"
+                      min={3}
+                      max={16}
+                      value={primary.sides}
+                      onChange={(e) =>
+                        updateSelectedProp((o) =>
+                          o.type === 'polygon' ? { ...o, sides: Number(e.target.value) } : o
+                        )
+                      }
+                      className="w-full accent-[#2F80ED]"
+                    />
+                  </div>
+                )}
+
+                {primary?.type === 'image' && (() => {
+                  const effDpi = computeEffectiveDpi(primary);
+                  const isMissing = primary.embedMode === 'linked' && primary.linkStatus === 'missing';
+                  const crop = primary.cropRect ?? { x: 0, y: 0, width: 1, height: 1 };
+                  const updateCrop = (patch: Partial<{ x: number; y: number; width: number; height: number }>) => {
+                    const nx = Math.min(0.9, Math.max(0, patch.x ?? crop.x));
+                    const ny = Math.min(0.9, Math.max(0, patch.y ?? crop.y));
+                    const nw = Math.min(1 - nx, Math.max(0.1, patch.width ?? crop.width));
+                    const nh = Math.min(1 - ny, Math.max(0.1, patch.height ?? crop.height));
+                    updateSelectedProp((o) =>
+                      o.type === 'image' ? { ...o, cropRect: { x: round2(nx), y: round2(ny), width: round2(nw), height: round2(nh) } } : o
+                    );
+                  };
+                  return (
+                    <div className="pt-2 border-t border-[#32353D] space-y-2.5">
+                      <div className="flex items-center justify-between gap-1">
+                        <span className="text-[11px] font-medium text-[#38BDF8] flex items-center gap-1">
+                          <ImageIcon className="w-3.5 h-3.5" /> Info Gambar Raster
+                        </span>
+                        <span
+                          className={`text-[10px] px-1.5 py-0.5 rounded font-mono-num ${
+                            effDpi < 150
+                              ? 'bg-amber-500/20 text-amber-300'
+                              : 'bg-emerald-500/15 text-emerald-300'
+                          }`}
+                        >
+                          {effDpi} DPI
+                        </span>
+                      </div>
+
+                      <div className="bg-[#141518] border border-[#32353D] rounded p-2 text-[10px] space-y-1">
+                        <div className="flex justify-between text-[#9CA3AF]">
+                          <span>Resolusi Asli:</span>
+                          <span className="text-[#E5E7EB] font-mono-num">
+                            {primary.naturalWidth} × {primary.naturalHeight} px
+                          </span>
+                        </div>
+                        <div className="flex justify-between text-[#9CA3AF]">
+                          <span>Sumber:</span>
+                          <span className="text-[#E5E7EB] truncate max-w-[140px]">
+                            {primary.sourceFilename ?? primary.name}
+                          </span>
+                        </div>
+                        {effDpi < 150 && (
+                          <div className="text-amber-300 flex items-center gap-1 pt-0.5">
+                            <AlertTriangle className="w-3 h-3 shrink-0" />
+                            <span>Resolusi cetak rendah (&lt; 150 DPI)</span>
+                          </div>
+                        )}
+                      </div>
+
+                      {/* Embed vs Link + Relink */}
+                      <div className="space-y-1.5">
+                        <div className="grid grid-cols-2 gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() =>
+                              updateSelectedProp((o) =>
+                                o.type === 'image' ? { ...o, embedMode: 'embedded', linkStatus: 'ok' } : o
+                              )
+                            }
+                            className={`py-1 px-2 rounded text-[10px] border flex items-center justify-center gap-1 ${
+                              primary.embedMode === 'embedded'
+                                ? 'bg-[#2F80ED] border-[#2F80ED] text-white'
+                                : 'bg-[#141518] border-[#32353D] text-[#9CA3AF]'
+                            }`}
+                          >
+                            Embed
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              updateSelectedProp((o) =>
+                                o.type === 'image' ? { ...o, embedMode: 'linked' } : o
+                              )
+                            }
+                            className={`py-1 px-2 rounded text-[10px] border flex items-center justify-center gap-1 ${
+                              primary.embedMode === 'linked'
+                                ? 'bg-[#2F80ED] border-[#2F80ED] text-white'
+                                : 'bg-[#141518] border-[#32353D] text-[#9CA3AF]'
+                            }`}
+                          >
+                            <Link2 className="w-3 h-3" /> Linked
+                          </button>
+                        </div>
+
+                        <input
+                          ref={relinkFileRef}
+                          type="file"
+                          accept="image/png,image/jpeg,image/webp"
+                          className="hidden"
+                          onChange={(e) => {
+                            const f = e.target.files?.[0];
+                            if (f && onReplaceImageFile) {
+                              onReplaceImageFile(primary.id, f);
+                            }
+                            e.target.value = '';
+                          }}
+                        />
+
+                        <div className="grid grid-cols-2 gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() => relinkFileRef.current?.click()}
+                            className="py-1 px-2 rounded bg-[#25272C] hover:bg-[#32353D] text-[10px] text-[#E5E7EB]"
+                          >
+                            {isMissing ? 'Relink Gambar...' : 'Ganti Gambar...'}
+                          </button>
+                          {primary.embedMode === 'linked' && (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                updateSelectedProp((o) =>
+                                  o.type === 'image'
+                                    ? { ...o, linkStatus: isMissing ? 'ok' : 'missing' }
+                                    : o
+                                )
+                              }
+                              className={`py-1 px-2 rounded text-[10px] ${
+                                isMissing
+                                  ? 'bg-emerald-600/80 text-white'
+                                  : 'bg-[#25272C] hover:bg-amber-600/80 text-[#E5E7EB]'
+                              }`}
+                            >
+                              {isMissing ? 'Pulihkan Link' : 'Simulasi Hilang'}
+                            </button>
+                          )}
+                        </div>
+                      </div>
+
+                      {/* Crop Image */}
+                      <div className="bg-[#141518] border border-[#32353D] rounded p-2 space-y-1.5">
+                        <div className="flex items-center justify-between text-[10px]">
+                          <span className="text-[#D1D5DB] flex items-center gap-1">
+                            <Scissors className="w-3 h-3 text-[#FF9A00]" /> Crop Gambar
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => updateCrop({ x: 0, y: 0, width: 1, height: 1 })}
+                            className="text-[#60A5FA] hover:underline"
+                          >
+                            Reset
+                          </button>
+                        </div>
+                        <div className="grid grid-cols-2 gap-1.5 text-[9px] text-[#9CA3AF]">
+                          <label className="block">
+                            X ({Math.round(crop.x * 100)}%)
+                            <input
+                              aria-label="Crop X (%)"
+                              type="range"
+                              min={0}
+                              max={70}
+                              value={Math.round(crop.x * 100)}
+                              onChange={(e) => updateCrop({ x: Number(e.target.value) / 100 })}
+                              className="w-full accent-[#2F80ED]"
+                            />
+                          </label>
+                          <label className="block">
+                            Y ({Math.round(crop.y * 100)}%)
+                            <input
+                              aria-label="Crop Y (%)"
+                              type="range"
+                              min={0}
+                              max={70}
+                              value={Math.round(crop.y * 100)}
+                              onChange={(e) => updateCrop({ y: Number(e.target.value) / 100 })}
+                              className="w-full accent-[#2F80ED]"
+                            />
+                          </label>
+                          <label className="block">
+                            Lebar ({Math.round(crop.width * 100)}%)
+                            <input
+                              aria-label="Crop Lebar (%)"
+                              type="range"
+                              min={20}
+                              max={100}
+                              value={Math.round(crop.width * 100)}
+                              onChange={(e) => updateCrop({ width: Number(e.target.value) / 100 })}
+                              className="w-full accent-[#2F80ED]"
+                            />
+                          </label>
+                          <label className="block">
+                            Tinggi ({Math.round(crop.height * 100)}%)
+                            <input
+                              aria-label="Crop Tinggi (%)"
+                              type="range"
+                              min={20}
+                              max={100}
+                              value={Math.round(crop.height * 100)}
+                              onChange={(e) => updateCrop({ height: Number(e.target.value) / 100 })}
+                              className="w-full accent-[#2F80ED]"
+                            />
+                          </label>
+                        </div>
+                      </div>
+
+                      <div className="grid grid-cols-2 gap-1.5">
+                        {onCreateImageMask && (
+                          <button
+                            type="button"
+                            onClick={() => onCreateImageMask(primary.id)}
+                            className="py-1.5 px-2 rounded bg-[#25272C] hover:bg-[#32353D] text-[10px] text-[#E5E7EB]"
+                          >
+                            Image Mask (Elips)
+                          </button>
+                        )}
+                        {onOpenImageTrace && (
+                          <button
+                            type="button"
+                            disabled={isMissing}
+                            onClick={onOpenImageTrace}
+                            className="py-1.5 px-2 rounded bg-[#A855F7] hover:bg-[#9333EA] disabled:opacity-40 text-[10px] font-medium text-white flex items-center justify-center gap-1"
+                          >
+                            <Wand2 className="w-3 h-3" /> Image Trace...
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  );
+                })()}
+
+                {primary?.type === 'symbol' && (() => {
+                  const symDef = docSymbols.find((s) => s.id === primary.symbolId);
+                  return (
+                    <div className="pt-2 border-t border-[#32353D] space-y-2">
+                      <div className="flex items-center justify-between">
+                        <span className="text-[11px] font-medium text-[#FACC15] flex items-center gap-1">
+                          <Sparkles className="w-3.5 h-3.5" /> Instance Symbol
+                        </span>
+                        <span className="text-[10px] text-[#9CA3AF]">
+                          {symDef?.category ?? 'Simbol'}
+                        </span>
+                      </div>
+                      <div className="bg-[#141518] border border-[#32353D] rounded p-2 text-[11px] text-[#E5E7EB]">
+                        Master: <span className="font-medium text-white">{symDef?.name ?? primary.symbolId}</span>
+                      </div>
+                      {onBreakSymbolLink && (
+                        <button
+                          type="button"
+                          onClick={onBreakSymbolLink}
+                          className="w-full py-1.5 px-2.5 rounded bg-[#25272C] hover:bg-[#32353D] text-[11px] text-[#E5E7EB] flex items-center justify-center gap-1.5"
+                        >
+                          <Unlink className="w-3.5 h-3.5 text-[#FF9A00]" /> Putus Tautan Symbol (Expand)
+                        </button>
+                      )}
+                    </div>
+                  );
+                })()}
+
+                {primary?.type === 'text' && (
+                  <div className="pt-2 border-t border-[#32353D] space-y-2.5">
+                    <div className="flex items-center justify-between gap-1">
+                      <label htmlFor="prop-text" className="text-[11px] font-medium text-[#9CA3AF]">
+                        Tipografi (Character & Paragraph)
+                      </label>
+                      <span className="text-[10px] px-1.5 py-0.5 rounded bg-[#25272C] text-[#93C5FD] font-medium">
+                        {primary.typeMode === 'area'
+                          ? 'Area Type'
+                          : primary.typeMode === 'onPath'
+                            ? 'Type on Path'
+                            : primary.verticalText
+                              ? 'Vertikal'
+                              : 'Point Type'}
+                      </span>
+                    </div>
+
+                    <textarea
+                      id="prop-text"
+                      rows={2}
+                      value={primary.text}
+                      onChange={(e) =>
+                        updateSelectedProp((o) =>
+                          o.type === 'text'
+                            ? {
+                                ...o,
+                                text: e.target.value,
+                                name: e.target.value.split('\n')[0]?.slice(0, 24) || 'Teks',
+                              }
+                            : o
+                        )
+                      }
+                      className="w-full bg-[#141518] border border-[#32353D] rounded px-2.5 py-1.5 text-xs text-white focus:border-[#2F80ED] focus:outline-none resize-y"
+                    />
+
+                    {/* Type Mode & Vertical Orientation */}
+                    {primary.typeMode !== 'onPath' && (
+                      <div className="grid grid-cols-3 gap-1">
+                        <button
+                          type="button"
+                          onClick={() =>
+                            updateSelectedProp((o) =>
+                              o.type === 'text'
+                                ? { ...o, typeMode: 'point', verticalText: false }
+                                : o
+                            )
+                          }
+                          className={`px-1.5 py-1 rounded text-[10px] border ${
+                            (primary.typeMode ?? 'point') === 'point' && !primary.verticalText
+                              ? 'bg-[#2F80ED] border-[#2F80ED] text-white'
+                              : 'bg-[#141518] border-[#32353D] text-[#9CA3AF] hover:text-white'
+                          }`}
+                        >
+                          Point
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            updateSelectedProp((o) =>
+                              o.type === 'text'
+                                ? {
+                                    ...o,
+                                    typeMode: 'area',
+                                    verticalText: false,
+                                    boxWidth: o.boxWidth ?? 260,
+                                    boxHeight: o.boxHeight ?? 140,
+                                  }
+                                : o
+                            )
+                          }
+                          className={`px-1.5 py-1 rounded text-[10px] border ${
+                            primary.typeMode === 'area'
+                              ? 'bg-[#2F80ED] border-[#2F80ED] text-white'
+                              : 'bg-[#141518] border-[#32353D] text-[#9CA3AF] hover:text-white'
+                          }`}
+                        >
+                          Area Frame
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            updateSelectedProp((o) =>
+                              o.type === 'text'
+                                ? { ...o, typeMode: 'point', verticalText: !o.verticalText }
+                                : o
+                            )
+                          }
+                          className={`px-1.5 py-1 rounded text-[10px] border ${
+                            primary.verticalText
+                              ? 'bg-[#2F80ED] border-[#2F80ED] text-white'
+                              : 'bg-[#141518] border-[#32353D] text-[#9CA3AF] hover:text-white'
+                          }`}
+                        >
+                          Vertikal
+                        </button>
+                      </div>
+                    )}
+
+                    {/* Area Type Frame Dimensions */}
+                    {primary.typeMode === 'area' && (
+                      <div className="grid grid-cols-2 gap-2">
+                        <div>
+                          <label htmlFor="prop-boxw" className="block text-[10px] text-[#9CA3AF] mb-0.5">
+                            Lebar Kotak (px)
+                          </label>
+                          <input
+                            id="prop-boxw"
+                            type="number"
+                            min={40}
+                            max={2000}
+                            value={Math.round(primary.boxWidth ?? 260)}
+                            onChange={(e) =>
+                              updateSelectedProp((o) =>
+                                o.type === 'text'
+                                  ? { ...o, boxWidth: Math.max(40, Number(e.target.value)) }
+                                  : o
+                              )
+                            }
+                            className="w-full bg-[#141518] border border-[#32353D] rounded px-2 py-1 text-xs font-mono-num text-white"
+                          />
+                        </div>
+                        <div>
+                          <label htmlFor="prop-boxh" className="block text-[10px] text-[#9CA3AF] mb-0.5">
+                            Tinggi Kotak (px)
+                          </label>
+                          <input
+                            id="prop-boxh"
+                            type="number"
+                            min={30}
+                            max={2000}
+                            value={Math.round(primary.boxHeight ?? 140)}
+                            onChange={(e) =>
+                              updateSelectedProp((o) =>
+                                o.type === 'text'
+                                  ? { ...o, boxHeight: Math.max(30, Number(e.target.value)) }
+                                  : o
+                              )
+                            }
+                            className="w-full bg-[#141518] border border-[#32353D] rounded px-2 py-1 text-xs font-mono-num text-white"
+                          />
+                        </div>
+                      </div>
+                    )}
+
+                    {/* Font Family with Live Font Preview Dropdown + Font Manager Button */}
+                    <div className="space-y-1 relative">
+                      <div className="flex items-center justify-between">
+                        <span className="text-[10px] text-[#9CA3AF]">Keluarga Font & Pratinjau</span>
+                        <button
+                          type="button"
+                          onClick={onOpenFontManager}
+                          className="text-[10px] text-[#60A5FA] hover:text-[#93C5FD]"
+                        >
+                          + Kelola Font
+                        </button>
+                      </div>
+                      <button
+                        type="button"
+                        aria-label="Jenis Font"
+                        aria-expanded={fontMenuOpen}
+                        onClick={() => setFontMenuOpen((v) => !v)}
+                        className="w-full bg-[#141518] border border-[#32353D] hover:border-[#4B5563] rounded px-2.5 py-1.5 text-xs text-[#F3F4F6] flex items-center justify-between gap-2"
+                      >
+                        <span className="truncate" style={{ fontFamily: primary.fontFamily }}>
+                          {primary.fontFamily}
+                        </span>
+                        <ChevronDown className="w-3.5 h-3.5 text-[#9CA3AF] shrink-0" />
+                      </button>
+
+                      {fontMenuOpen && (
+                        <div className="absolute left-0 right-0 z-40 mt-1 max-h-52 overflow-y-auto bg-[#1C1D21] border border-[#3B3F4A] rounded-lg shadow-2xl divide-y divide-[#25272C]">
+                          {allFonts.map((fontItem) => (
+                            <button
+                              key={fontItem.id}
+                              type="button"
+                              onClick={() => {
+                                updateSelectedProp((o) =>
+                                  o.type === 'text' ? { ...o, fontFamily: fontItem.family } : o
+                                );
+                                setFontMenuOpen(false);
+                              }}
+                              className={`w-full text-left px-2.5 py-1.5 flex items-center justify-between gap-2 hover:bg-[#2F80ED]/20 ${
+                                primary.fontFamily === fontItem.family ? 'bg-[#2F80ED]/25' : ''
+                              }`}
+                            >
+                              <span
+                                className="text-xs text-white truncate"
+                                style={{ fontFamily: fontItem.family }}
+                              >
+                                {fontItem.family}
+                              </span>
+                              <span
+                                className="text-[11px] text-[#9CA3AF] shrink-0"
+                                style={{ fontFamily: fontItem.family }}
+                              >
+                                AaBb 123
+                              </span>
+                            </button>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+
+                    {/* Character Panel Grid */}
+                    <div className="grid grid-cols-2 gap-2">
+                      <div>
+                        <label htmlFor="prop-fs" className="block text-[10px] text-[#9CA3AF] mb-0.5">
+                          Ukuran (pt)
+                        </label>
+                        <input
+                          id="prop-fs"
+                          type="number"
+                          min={8}
+                          max={240}
+                          value={primary.fontSize}
+                          onChange={(e) =>
+                            updateSelectedProp((o) =>
+                              o.type === 'text'
+                                ? { ...o, fontSize: Math.max(8, Number(e.target.value)) }
+                                : o
+                            )
+                          }
+                          className="w-full bg-[#141518] border border-[#32353D] rounded px-2 py-1 text-xs font-mono-num text-white"
+                        />
+                      </div>
+                      <div>
+                        <label htmlFor="prop-fw" className="block text-[10px] text-[#9CA3AF] mb-0.5">
+                          Ketebalan
+                        </label>
+                        <select
+                          id="prop-fw"
+                          value={primary.fontWeight}
+                          onChange={(e) =>
+                            updateSelectedProp((o) =>
+                              o.type === 'text' ? { ...o, fontWeight: e.target.value } : o
+                            )
+                          }
+                          className="w-full bg-[#141518] border border-[#32353D] rounded px-2 py-1 text-xs text-[#E5E7EB]"
+                        >
+                          <option value="400">Regular</option>
+                          <option value="600">SemiBold</option>
+                          <option value="700">Bold</option>
+                          <option value="800">ExtraBold</option>
+                        </select>
+                      </div>
+                    </div>
+
+                    <div className="grid grid-cols-3 gap-1.5">
+                      <div>
+                        <label htmlFor="prop-ls" className="block text-[10px] text-[#9CA3AF] mb-0.5">
+                          Tracking
+                        </label>
+                        <input
+                          id="prop-ls"
+                          type="number"
+                          min={-6}
+                          max={40}
+                          step={0.5}
+                          value={primary.letterSpacing ?? 0}
+                          onChange={(e) =>
+                            updateSelectedProp((o) =>
+                              o.type === 'text' ? { ...o, letterSpacing: Number(e.target.value) } : o
+                            )
+                          }
+                          className="w-full bg-[#141518] border border-[#32353D] rounded px-1.5 py-1 text-xs font-mono-num text-white"
+                        />
+                      </div>
+                      <div>
+                        <label htmlFor="prop-kern" className="block text-[10px] text-[#9CA3AF] mb-0.5">
+                          Kerning
+                        </label>
+                        <input
+                          id="prop-kern"
+                          type="number"
+                          min={-10}
+                          max={20}
+                          step={0.5}
+                          value={primary.kerning ?? 0}
+                          onChange={(e) =>
+                            updateSelectedProp((o) =>
+                              o.type === 'text' ? { ...o, kerning: Number(e.target.value) } : o
+                            )
+                          }
+                          className="w-full bg-[#141518] border border-[#32353D] rounded px-1.5 py-1 text-xs font-mono-num text-white"
+                        />
+                      </div>
+                      <div>
+                        <label htmlFor="prop-lh" className="block text-[10px] text-[#9CA3AF] mb-0.5">
+                          Leading
+                        </label>
+                        <input
+                          id="prop-lh"
+                          type="number"
+                          min={0.7}
+                          max={3}
+                          step={0.05}
+                          value={primary.lineHeight ?? 1.25}
+                          onChange={(e) =>
+                            updateSelectedProp((o) =>
+                              o.type === 'text'
+                                ? { ...o, lineHeight: Math.max(0.7, Number(e.target.value)) }
+                                : o
+                            )
+                          }
+                          className="w-full bg-[#141518] border border-[#32353D] rounded px-1.5 py-1 text-xs font-mono-num text-white"
+                        />
+                      </div>
+                    </div>
+
+                    <div className="grid grid-cols-3 gap-1.5">
+                      <div>
+                        <label htmlFor="prop-sx" className="block text-[10px] text-[#9CA3AF] mb-0.5">
+                          Skala H (%)
+                        </label>
+                        <input
+                          id="prop-sx"
+                          type="number"
+                          min={25}
+                          max={300}
+                          step={5}
+                          value={primary.scaleX ?? 100}
+                          onChange={(e) =>
+                            updateSelectedProp((o) =>
+                              o.type === 'text'
+                                ? { ...o, scaleX: Math.max(25, Number(e.target.value)) }
+                                : o
+                            )
+                          }
+                          className="w-full bg-[#141518] border border-[#32353D] rounded px-1.5 py-1 text-xs font-mono-num text-white"
+                        />
+                      </div>
+                      <div>
+                        <label htmlFor="prop-sy" className="block text-[10px] text-[#9CA3AF] mb-0.5">
+                          Skala V (%)
+                        </label>
+                        <input
+                          id="prop-sy"
+                          type="number"
+                          min={25}
+                          max={300}
+                          step={5}
+                          value={primary.scaleY ?? 100}
+                          onChange={(e) =>
+                            updateSelectedProp((o) =>
+                              o.type === 'text'
+                                ? { ...o, scaleY: Math.max(25, Number(e.target.value)) }
+                                : o
+                            )
+                          }
+                          className="w-full bg-[#141518] border border-[#32353D] rounded px-1.5 py-1 text-xs font-mono-num text-white"
+                        />
+                      </div>
+                      <div>
+                        <label htmlFor="prop-bshift" className="block text-[10px] text-[#9CA3AF] mb-0.5">
+                          Baseline
+                        </label>
+                        <input
+                          id="prop-bshift"
+                          type="number"
+                          min={-60}
+                          max={60}
+                          step={1}
+                          value={primary.baselineShift ?? 0}
+                          onChange={(e) =>
+                            updateSelectedProp((o) =>
+                              o.type === 'text' ? { ...o, baselineShift: Number(e.target.value) } : o
+                            )
+                          }
+                          className="w-full bg-[#141518] border border-[#32353D] rounded px-1.5 py-1 text-xs font-mono-num text-white"
+                        />
+                      </div>
+                    </div>
+
+                    {/* Italic, Underline, Strikethrough + Paragraph Alignment */}
+                    <div className="flex items-center justify-between gap-1">
+                      <div className="flex bg-[#141518] p-0.5 rounded border border-[#32353D]">
+                        <button
+                          type="button"
+                          aria-label="Miring (Italic)"
+                          onClick={() =>
+                            updateSelectedProp((o) =>
+                              o.type === 'text'
+                                ? { ...o, fontStyle: o.fontStyle === 'italic' ? 'normal' : 'italic' }
+                                : o
+                            )
+                          }
+                          className={`p-1 rounded ${
+                            primary.fontStyle === 'italic'
+                              ? 'bg-[#2F80ED] text-white'
+                              : 'text-[#9CA3AF] hover:text-white'
+                          }`}
+                        >
+                          <Italic className="w-3.5 h-3.5" />
+                        </button>
+                        <button
+                          type="button"
+                          aria-label="Garis Bawah (Underline)"
+                          onClick={() =>
+                            updateSelectedProp((o) => {
+                              if (o.type !== 'text') return o;
+                              const nextUnderline = !hasUnderlineDecoration(o);
+                              const nextStrike = hasStrikethroughDecoration(o);
+                              const nextDec = getEffectiveTextDecoration({
+                                ...o,
+                                strikethrough: nextStrike,
+                                textDecoration: nextUnderline ? 'underline' : 'none',
+                              });
+                              return {
+                                ...o,
+                                textDecoration: nextDec as VectorText['textDecoration'],
+                              };
+                            })
+                          }
+                          className={`p-1 rounded ${
+                            hasUnderlineDecoration(primary)
+                              ? 'bg-[#2F80ED] text-white'
+                              : 'text-[#9CA3AF] hover:text-white'
+                          }`}
+                        >
+                          <Underline className="w-3.5 h-3.5" />
+                        </button>
+                        <button
+                          type="button"
+                          aria-label="Coret (Strikethrough)"
+                          onClick={() =>
+                            updateSelectedProp((o) => {
+                              if (o.type !== 'text') return o;
+                              const nextStrike = !hasStrikethroughDecoration(o);
+                              const nextUnderline = hasUnderlineDecoration(o);
+                              const nextDec = getEffectiveTextDecoration({
+                                ...o,
+                                strikethrough: nextStrike,
+                                textDecoration: nextUnderline ? 'underline' : 'none',
+                              });
+                              return {
+                                ...o,
+                                strikethrough: nextStrike,
+                                textDecoration: nextDec as VectorText['textDecoration'],
+                              };
+                            })
+                          }
+                          className={`p-1 rounded ${
+                            hasStrikethroughDecoration(primary)
+                              ? 'bg-[#2F80ED] text-white'
+                              : 'text-[#9CA3AF] hover:text-white'
+                          }`}
+                        >
+                          <Strikethrough className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+
+                      <div className="flex bg-[#141518] p-0.5 rounded border border-[#32353D]">
+                        <button
+                          type="button"
+                          aria-label="Rata Teks Kiri"
+                          onClick={() =>
+                            updateSelectedProp((o) =>
+                              o.type === 'text' ? { ...o, textAlign: 'left' } : o
+                            )
+                          }
+                          className={`p-1 rounded ${
+                            (primary.textAlign ?? 'left') === 'left'
+                              ? 'bg-[#2A2D34] text-white'
+                              : 'text-[#9CA3AF]'
+                          }`}
+                        >
+                          <AlignLeft className="w-3.5 h-3.5" />
+                        </button>
+                        <button
+                          type="button"
+                          aria-label="Rata Teks Tengah"
+                          onClick={() =>
+                            updateSelectedProp((o) =>
+                              o.type === 'text' ? { ...o, textAlign: 'center' } : o
+                            )
+                          }
+                          className={`p-1 rounded ${
+                            primary.textAlign === 'center'
+                              ? 'bg-[#2A2D34] text-white'
+                              : 'text-[#9CA3AF]'
+                          }`}
+                        >
+                          <AlignCenter className="w-3.5 h-3.5" />
+                        </button>
+                        <button
+                          type="button"
+                          aria-label="Rata Teks Kanan"
+                          onClick={() =>
+                            updateSelectedProp((o) =>
+                              o.type === 'text' ? { ...o, textAlign: 'right' } : o
+                            )
+                          }
+                          className={`p-1 rounded ${
+                            primary.textAlign === 'right'
+                              ? 'bg-[#2A2D34] text-white'
+                              : 'text-[#9CA3AF]'
+                          }`}
+                        >
+                          <AlignRight className="w-3.5 h-3.5" />
+                        </button>
+                        <button
+                          type="button"
+                          aria-label="Rata Penuh (Justify)"
+                          onClick={() =>
+                            updateSelectedProp((o) =>
+                              o.type === 'text' ? { ...o, textAlign: 'justify' } : o
+                            )
+                          }
+                          className={`p-1 rounded ${
+                            primary.textAlign === 'justify'
+                              ? 'bg-[#2A2D34] text-white'
+                              : 'text-[#9CA3AF]'
+                          }`}
+                        >
+                          <AlignJustify className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                    </div>
+
+                    {/* OpenType & Paragraph Spacing/Indent */}
+                    <div className="grid grid-cols-2 gap-2">
+                      <div>
+                        <label htmlFor="prop-ot-case" className="block text-[10px] text-[#9CA3AF] mb-0.5">
+                          OpenType Case
+                        </label>
+                        <select
+                          id="prop-ot-case"
+                          value={primary.openTypeCase ?? 'normal'}
+                          onChange={(e) =>
+                            updateSelectedProp((o) =>
+                              o.type === 'text'
+                                ? {
+                                    ...o,
+                                    openTypeCase: e.target.value as VectorText['openTypeCase'],
+                                  }
+                                : o
+                            )
+                          }
+                          className="w-full bg-[#141518] border border-[#32353D] rounded px-2 py-1 text-xs text-[#E5E7EB]"
+                        >
+                          <option value="normal">Normal</option>
+                          <option value="uppercase">ALL CAPS</option>
+                          <option value="lowercase">lowercase</option>
+                          <option value="small-caps">Small Caps</option>
+                        </select>
+                      </div>
+                      <div className="flex flex-col justify-end">
+                        <label className="flex items-center gap-1.5 px-2 py-1 rounded bg-[#141518] border border-[#32353D] text-[11px] text-[#E5E7EB] cursor-pointer">
+                          <input
+                            type="checkbox"
+                            checked={Boolean(primary.openTypeTabularNums)}
+                            onChange={(e) =>
+                              updateSelectedProp((o) =>
+                                o.type === 'text'
+                                  ? { ...o, openTypeTabularNums: e.target.checked }
+                                  : o
+                              )
+                            }
+                            className="accent-[#2F80ED]"
+                          />
+                          <span>Tabular 0–9</span>
+                        </label>
+                      </div>
+                    </div>
+
+                    {primary.typeMode === 'area' && (
+                      <div className="grid grid-cols-2 gap-2">
+                        <div>
+                          <label htmlFor="prop-parasp" className="block text-[10px] text-[#9CA3AF] mb-0.5">
+                            Spasi Paragraf
+                          </label>
+                          <input
+                            id="prop-parasp"
+                            type="number"
+                            min={0}
+                            max={80}
+                            step={2}
+                            value={primary.paragraphSpacing ?? 0}
+                            onChange={(e) =>
+                              updateSelectedProp((o) =>
+                                o.type === 'text'
+                                  ? { ...o, paragraphSpacing: Math.max(0, Number(e.target.value)) }
+                                  : o
+                              )
+                            }
+                            className="w-full bg-[#141518] border border-[#32353D] rounded px-2 py-1 text-xs font-mono-num text-white"
+                          />
+                        </div>
+                        <div>
+                          <label htmlFor="prop-indent" className="block text-[10px] text-[#9CA3AF] mb-0.5">
+                            Indent Awal
+                          </label>
+                          <input
+                            id="prop-indent"
+                            type="number"
+                            min={0}
+                            max={120}
+                            step={2}
+                            value={primary.firstLineIndent ?? 0}
+                            onChange={(e) =>
+                              updateSelectedProp((o) =>
+                                o.type === 'text'
+                                  ? { ...o, firstLineIndent: Math.max(0, Number(e.target.value)) }
+                                  : o
+                              )
+                            }
+                            className="w-full bg-[#141518] border border-[#32353D] rounded px-2 py-1 text-xs font-mono-num text-white"
+                          />
+                        </div>
+                      </div>
+                    )}
+
+                    {/* Type on Path Controls */}
+                    {primary.typeMode === 'onPath' && (
+                      <div className="p-2 rounded bg-[#141518] border border-[#32353D] space-y-2">
+                        <span className="block text-[10px] font-semibold text-[#93C5FD]">
+                          Pengaturan Type on Path
+                        </span>
+                        <div>
+                          <div className="flex justify-between text-[10px] text-[#9CA3AF] mb-0.5">
+                            <label htmlFor="prop-path-offset">Start Offset</label>
+                            <span className="font-mono-num text-white">
+                              {Math.round(primary.pathStartOffset ?? 0)}%
+                            </span>
+                          </div>
+                          <input
+                            id="prop-path-offset"
+                            type="range"
+                            min={0}
+                            max={90}
+                            value={primary.pathStartOffset ?? 0}
+                            onChange={(e) =>
+                              updateSelectedProp((o) =>
+                                o.type === 'text'
+                                  ? { ...o, pathStartOffset: Number(e.target.value) }
+                                  : o
+                              )
+                            }
+                            className="w-full accent-[#2F80ED]"
+                          />
+                        </div>
+                        <div className="grid grid-cols-2 gap-1.5">
+                          <div>
+                            <label htmlFor="prop-path-align" className="block text-[10px] text-[#9CA3AF] mb-0.5">
+                              Posisi Vertikal
+                            </label>
+                            <select
+                              id="prop-path-align"
+                              value={primary.pathAlign ?? 'baseline'}
+                              onChange={(e) =>
+                                updateSelectedProp((o) =>
+                                  o.type === 'text'
+                                    ? {
+                                        ...o,
+                                        pathAlign: e.target.value as VectorText['pathAlign'],
+                                      }
+                                    : o
+                                )
+                              }
+                              className="w-full bg-[#1C1D21] border border-[#32353D] rounded px-1.5 py-1 text-[11px] text-[#E5E7EB]"
+                            >
+                              <option value="baseline">Baseline</option>
+                              <option value="center">Center</option>
+                              <option value="ascender">Ascender</option>
+                              <option value="descender">Descender</option>
+                            </select>
+                          </div>
+                          <div className="flex flex-col justify-end">
+                            <button
+                              type="button"
+                              onClick={() =>
+                                updateSelectedProp((o) =>
+                                  o.type === 'text' ? { ...o, pathFlip: !o.pathFlip } : o
+                                )
+                              }
+                              className={`px-2 py-1 rounded text-[11px] border ${
+                                primary.pathFlip
+                                  ? 'bg-[#2F80ED] border-[#2F80ED] text-white'
+                                  : 'bg-[#1C1D21] border-[#32353D] text-[#E5E7EB]'
+                              }`}
+                            >
+                              Flip Sisi Path
+                            </button>
+                          </div>
+                        </div>
+                        <label className="flex items-center gap-2 text-[11px] text-[#E5E7EB] cursor-pointer">
+                          <input
+                            type="checkbox"
+                            checked={primary.showPathStroke ?? true}
+                            onChange={(e) =>
+                              updateSelectedProp((o) =>
+                                o.type === 'text' ? { ...o, showPathStroke: e.target.checked } : o
+                              )
+                            }
+                            className="accent-[#2F80ED]"
+                          />
+                          <span>Tampilkan Garis Kurva Panduan</span>
+                        </label>
+                      </div>
+                    )}
+
+                    {/* Convert Text to Outlines & Find/Replace Actions */}
+                    <div className="grid grid-cols-2 gap-1.5 pt-1">
+                      <button
+                        type="button"
+                        onClick={onConvertTextToOutlines}
+                        className="px-2 py-1.5 rounded bg-[#25272C] hover:bg-[#32353D] text-[10px] font-medium text-[#E5E7EB] inline-flex items-center justify-center gap-1"
+                        title="Konversi teks menjadi path kurva (Ctrl+Shift+O)"
+                      >
+                        <Type className="w-3 h-3 text-[#FF9A00]" /> Ubah ke Outlines
+                      </button>
+                      <button
+                        type="button"
+                        onClick={onOpenFindReplace}
+                        className="px-2 py-1.5 rounded bg-[#25272C] hover:bg-[#32353D] text-[10px] font-medium text-[#E5E7EB] inline-flex items-center justify-center gap-1"
+                        title="Cari & Ganti Teks (Ctrl+F)"
+                      >
+                        <Search className="w-3 h-3 text-[#60A5FA]" /> Cari & Ganti
+                      </button>
+                    </div>
+                  </div>
+                )}
+
+                {/* Arrange (4 levels), Group, Clipping Mask & Offset Path */}
+                <div className="pt-2 border-t border-[#32353D] space-y-2">
+                  <span className="block text-[11px] font-medium text-[#9CA3AF]">
+                    Susunan, Grup & Mask
+                  </span>
+                  <div className="grid grid-cols-4 gap-1">
+                    <button
+                      type="button"
+                      aria-label="Paling Depan"
+                      title="Bring to Front (Ctrl+Shift+])"
+                      onClick={() => onArrange('front')}
+                      className="px-1.5 py-1.5 rounded bg-[#25272C] hover:bg-[#32353D] text-[10px] text-[#E5E7EB] flex items-center justify-center gap-1"
+                    >
+                      <ChevronsUp className="w-3 h-3" /> Depan
+                    </button>
+                    <button
+                      type="button"
+                      aria-label="Majukan 1 Tingkat"
+                      title="Bring Forward (Ctrl+])"
+                      onClick={() => onArrange('forward')}
+                      className="px-1.5 py-1.5 rounded bg-[#25272C] hover:bg-[#32353D] text-[10px] text-[#E5E7EB] flex items-center justify-center gap-1"
+                    >
+                      <ArrowUp className="w-3 h-3" /> +1
+                    </button>
+                    <button
+                      type="button"
+                      aria-label="Mundurkan 1 Tingkat"
+                      title="Send Backward (Ctrl+[)"
+                      onClick={() => onArrange('backward')}
+                      className="px-1.5 py-1.5 rounded bg-[#25272C] hover:bg-[#32353D] text-[10px] text-[#E5E7EB] flex items-center justify-center gap-1"
+                    >
+                      <ArrowDown className="w-3 h-3" /> -1
+                    </button>
+                    <button
+                      type="button"
+                      aria-label="Paling Belakang"
+                      title="Send to Back (Ctrl+Shift+[)"
+                      onClick={() => onArrange('back')}
+                      className="px-1.5 py-1.5 rounded bg-[#25272C] hover:bg-[#32353D] text-[10px] text-[#E5E7EB] flex items-center justify-center gap-1"
+                    >
+                      <ChevronsDown className="w-3 h-3" /> Blkg
+                    </button>
+                  </div>
+
+                  {(selectedObjs.length >= 2 || hasGroup) && (
+                    <div className="grid grid-cols-2 gap-2">
+                      <button
+                        type="button"
+                        disabled={selectedObjs.length < 2}
+                        onClick={onGroup}
+                        className="px-2.5 py-1.5 rounded bg-[#25272C] hover:bg-[#32353D] disabled:opacity-40 text-xs text-[#E5E7EB] flex items-center justify-center gap-1.5"
+                      >
+                        <Group className="w-3.5 h-3.5" /> Group
+                      </button>
+                      <button
+                        type="button"
+                        disabled={!hasGroup}
+                        onClick={onUngroup}
+                        className="px-2.5 py-1.5 rounded bg-[#25272C] hover:bg-[#32353D] disabled:opacity-40 text-xs text-[#E5E7EB] flex items-center justify-center gap-1.5"
+                      >
+                        <Ungroup className="w-3.5 h-3.5" /> Ungroup
+                      </button>
+                    </div>
+                  )}
+
+                  {(selectedObjs.length >= 2 || hasClipMask) && (
+                    <div className="grid grid-cols-2 gap-2">
+                      <button
+                        type="button"
+                        disabled={selectedObjs.length < 2}
+                        onClick={onMakeClippingMask}
+                        title="Ctrl+7"
+                        className="px-2 py-1.5 rounded bg-[#25272C] hover:bg-[#32353D] disabled:opacity-40 text-[11px] text-[#E5E7EB] flex items-center justify-center gap-1"
+                      >
+                        <Frame className="w-3.5 h-3.5 text-[#38BDF8]" /> Clipping Mask
+                      </button>
+                      <button
+                        type="button"
+                        disabled={!hasClipMask}
+                        onClick={onReleaseClippingMask}
+                        title="Ctrl+Alt+7"
+                        className="px-2 py-1.5 rounded bg-[#25272C] hover:bg-[#32353D] disabled:opacity-40 text-[11px] text-[#E5E7EB] flex items-center justify-center gap-1"
+                      >
+                        Lepas Mask
+                      </button>
+                    </div>
+                  )}
+
+                  {nonTextSelectedCount > 0 && (
+                    <div className="flex items-center gap-1.5 bg-[#141518] p-1.5 rounded border border-[#32353D]">
+                      <input
+                        aria-label="Jarak Offset Path (px)"
+                        type="number"
+                        min={-100}
+                        max={200}
+                        value={offsetPx}
+                        onChange={(e) => setOffsetPx(Number(e.target.value))}
+                        className="w-16 bg-[#1C1D21] border border-[#32353D] rounded px-1.5 py-1 text-xs font-mono-num text-white"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => onOffsetPath(offsetPx)}
+                        className="flex-1 py-1 px-2 rounded bg-[#25272C] hover:bg-[#32353D] text-[11px] text-[#E5E7EB]"
+                      >
+                        Offset Path ({offsetPx >= 0 ? `+${offsetPx}` : offsetPx}px)
+                      </button>
+                    </div>
+                  )}
+
+                  {primary && primary.type === 'path' && primary.holes && primary.holes.length > 0 && (
+                    <div className="flex items-center justify-between bg-[#141518] p-2 rounded border border-[#32353D]">
+                      <span className="text-[11px] text-[#9CA3AF]">Fill Rule Compound</span>
+                      <div className="flex gap-1">
+                        <button
+                          type="button"
+                          onClick={() =>
+                            updateSelectedProp((o) =>
+                              o.type === 'path' ? { ...o, fillRule: 'evenodd' } : o
+                            )
+                          }
+                          className={`px-2 py-0.5 rounded text-[10px] ${
+                            (primary.fillRule ?? 'evenodd') === 'evenodd'
+                              ? 'bg-[#2F80ED] text-white'
+                              : 'bg-[#25272C] text-[#9CA3AF]'
+                          }`}
+                        >
+                          Even-Odd
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            updateSelectedProp((o) =>
+                              o.type === 'path' ? { ...o, fillRule: 'nonzero' } : o
+                            )
+                          }
+                          className={`px-2 py-0.5 rounded text-[10px] ${
+                            primary.fillRule === 'nonzero'
+                              ? 'bg-[#2F80ED] text-white'
+                              : 'bg-[#25272C] text-[#9CA3AF]'
+                          }`}
+                        >
+                          Non-Zero
+                        </button>
+                      </div>
+                    </div>
+                  )}
+
+                  {/* Live Blend Options Card */}
+                  {activeBlendMeta && (
+                    <div className="p-2.5 rounded-lg bg-[#141518] border border-[#2F80ED]/50 space-y-2">
+                      <div className="flex items-center justify-between">
+                        <span className="text-[11px] font-medium text-[#60A5FA] flex items-center gap-1.5">
+                          <Layers2 className="w-3.5 h-3.5" /> Live Blend
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => onReleaseBlend(activeBlendMeta.blendId)}
+                          className="px-1.5 py-0.5 rounded bg-[#25272C] hover:bg-red-600/80 text-[10px] text-[#D1D5DB] hover:text-white"
+                        >
+                          Lepas Blend
+                        </button>
+                      </div>
+                      <div className="grid grid-cols-2 gap-1.5">
+                        <select
+                          aria-label="Mode Blend"
+                          value={activeBlendMeta.mode}
+                          onChange={(e) =>
+                            onUpdateBlend(activeBlendMeta.blendId, {
+                              mode: e.target.value as 'steps' | 'distance' | 'smooth',
+                              steps: activeBlendMeta.steps,
+                              distancePx: activeBlendMeta.distancePx ?? 24,
+                              reverse: activeBlendMeta.reverse,
+                            })
+                          }
+                          className="bg-[#1C1D21] border border-[#32353D] rounded px-1.5 py-1 text-[10px] text-[#E5E7EB]"
+                        >
+                          <option value="steps">Specified Steps</option>
+                          <option value="distance">Specified Distance</option>
+                          <option value="smooth">Smooth Color</option>
+                        </select>
+                        {activeBlendMeta.mode === 'steps' && (
+                          <input
+                            aria-label="Jumlah Langkah Blend"
+                            type="number"
+                            min={1}
+                            max={100}
+                            value={activeBlendMeta.steps}
+                            onChange={(e) =>
+                              onUpdateBlend(activeBlendMeta.blendId, {
+                                mode: 'steps',
+                                steps: Math.max(1, Math.min(100, Number(e.target.value))),
+                                distancePx: activeBlendMeta.distancePx,
+                                reverse: activeBlendMeta.reverse,
+                              })
+                            }
+                            className="bg-[#1C1D21] border border-[#32353D] rounded px-2 py-1 text-[11px] font-mono-num text-white"
+                          />
+                        )}
+                        {activeBlendMeta.mode === 'distance' && (
+                          <input
+                            aria-label="Jarak Blend (px)"
+                            type="number"
+                            min={4}
+                            max={300}
+                            value={activeBlendMeta.distancePx ?? 24}
+                            onChange={(e) =>
+                              onUpdateBlend(activeBlendMeta.blendId, {
+                                mode: 'distance',
+                                steps: activeBlendMeta.steps,
+                                distancePx: Math.max(4, Number(e.target.value)),
+                                reverse: activeBlendMeta.reverse,
+                              })
+                            }
+                            className="bg-[#1C1D21] border border-[#32353D] rounded px-2 py-1 text-[11px] font-mono-num text-white"
+                          />
+                        )}
+                        {activeBlendMeta.mode === 'smooth' && (
+                          <div className="flex items-center justify-center text-[10px] text-[#9CA3AF]">
+                            Otomatis
+                          </div>
+                        )}
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => onReverseBlend(activeBlendMeta.blendId)}
+                        className="w-full py-1 rounded bg-[#25272C] hover:bg-[#32353D] text-[10px] text-[#E5E7EB]"
+                      >
+                        Balik Arah Blend
+                      </button>
+                    </div>
+                  )}
+
+                  {/* Live Paint Group Card */}
+                  {activeLivePaintGroupId && (
+                    <div className="p-2.5 rounded-lg bg-[#141518] border border-[#FF9A00]/50 space-y-2">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-[11px] font-medium text-[#FF9A00] flex items-center gap-1.5">
+                          <PaintBucket className="w-3.5 h-3.5" /> Live Paint Group
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => onExpandLivePaintGroup(activeLivePaintGroupId)}
+                          className="px-2 py-0.5 rounded bg-[#25272C] hover:bg-[#32353D] text-[10px] text-[#E5E7EB]"
+                        >
+                          Expand Live Paint
+                        </button>
+                      </div>
+                      <p className="text-[10px] text-[#9CA3AF]">
+                        Gunakan Live Paint Tool (Shift+L) untuk mewarnai area antar path secara terpisah.
+                      </p>
+                    </div>
+                  )}
+
+                  {/* Advanced Vector Engine Actions (Compound, Outline Stroke, Expand, Blend, Path Editing) */}
+                  <div className="pt-2 border-t border-[#32353D] space-y-2">
+                    <span className="block text-[11px] font-medium text-[#9CA3AF]">
+                      Path Engine & Compound
+                    </span>
+
+                    <div className="grid grid-cols-2 gap-1.5">
+                      <button
+                        type="button"
+                        disabled={!hasStrokeSelected}
+                        onClick={onOutlineStroke}
+                        title="Konversi garis stroke menjadi bentuk vektor tertutup"
+                        className="px-2 py-1.5 rounded bg-[#25272C] hover:bg-[#32353D] disabled:opacity-40 text-[10px] text-[#E5E7EB] flex items-center justify-center gap-1"
+                      >
+                        <Combine className="w-3 h-3 text-[#FF9A00]" /> Outline Stroke
+                      </button>
+                      <button
+                        type="button"
+                        onClick={onExpandAppearance}
+                        title="Ubah Blend, Brush, Width Profile, Live Paint, dan Efek menjadi path"
+                        className="px-2 py-1.5 rounded bg-[#25272C] hover:bg-[#32353D] text-[10px] text-[#E5E7EB] flex items-center justify-center gap-1"
+                      >
+                        <Expand className="w-3 h-3 text-[#38BDF8]" /> Expand
+                      </button>
+                    </div>
+
+                    {(nonTextSelectedCount >= 2 || hasCompound) && (
+                      <div className="grid grid-cols-2 gap-1.5">
+                        <button
+                          type="button"
+                          disabled={nonTextSelectedCount < 2}
+                          onClick={onMakeCompoundPath}
+                          title="Ctrl+8"
+                          className="px-2 py-1.5 rounded bg-[#25272C] hover:bg-[#32353D] disabled:opacity-40 text-[10px] text-[#E5E7EB] flex items-center justify-center gap-1"
+                        >
+                          <Merge className="w-3 h-3" /> Compound (Ctrl+8)
+                        </button>
+                        <button
+                          type="button"
+                          disabled={!hasCompound}
+                          onClick={onReleaseCompoundPath}
+                          title="Ctrl+Alt+8"
+                          className="px-2 py-1.5 rounded bg-[#25272C] hover:bg-[#32353D] disabled:opacity-40 text-[10px] text-[#E5E7EB]"
+                        >
+                          Lepas Compound
+                        </button>
+                      </div>
+                    )}
+
+                    {nonTextSelectedCount >= 2 && !activeBlendMeta && (
+                      <div className="grid grid-cols-2 gap-1.5">
+                        <button
+                          type="button"
+                          onClick={onCreateBlend}
+                          title="Ctrl+Alt+B"
+                          className="px-2 py-1.5 rounded bg-[#25272C] hover:bg-[#32353D] border border-[#3B3F4A] text-[10px] text-[#E5E7EB] flex items-center justify-center gap-1"
+                        >
+                          <Layers2 className="w-3 h-3 text-[#38BDF8]" /> Live Blend
+                        </button>
+                        {!activeLivePaintGroupId && (
+                          <button
+                            type="button"
+                            onClick={onMakeLivePaintGroup}
+                            title="Shift+L"
+                            className="px-2 py-1.5 rounded bg-[#25272C] hover:bg-[#32353D] border border-[#3B3F4A] text-[10px] text-[#E5E7EB] flex items-center justify-center gap-1"
+                          >
+                            <PaintBucket className="w-3 h-3 text-[#FF9A00]" /> Live Paint
+                          </button>
+                        )}
+                      </div>
+                    )}
+
+                    {hasPathSelected && (
+                      <div className="grid grid-cols-3 gap-1">
+                        <button
+                          type="button"
+                          onClick={onSimplifyPath}
+                          className="px-1.5 py-1 rounded bg-[#25272C] hover:bg-[#32353D] text-[10px] text-[#E5E7EB]"
+                        >
+                          Simplify
+                        </button>
+                        <button
+                          type="button"
+                          onClick={onJoinPaths}
+                          title="Ctrl+J"
+                          className="px-1.5 py-1 rounded bg-[#25272C] hover:bg-[#32353D] text-[10px] text-[#E5E7EB]"
+                        >
+                          Join
+                        </button>
+                        <button
+                          type="button"
+                          onClick={onReversePath}
+                          className="px-1.5 py-1 rounded bg-[#25272C] hover:bg-[#32353D] text-[10px] text-[#E5E7EB]"
+                        >
+                          Reverse
+                        </button>
+                        <button
+                          type="button"
+                          onClick={onToggleCloseOpenPath}
+                          className="col-span-2 px-1.5 py-1 rounded bg-[#25272C] hover:bg-[#32353D] text-[10px] text-[#E5E7EB]"
+                        >
+                          Tutup / Buka Path
+                        </button>
+                        <button
+                          type="button"
+                          onClick={onAverageAnchors}
+                          className="px-1.5 py-1 rounded bg-[#25272C] hover:bg-[#32353D] text-[10px] text-[#E5E7EB]"
+                        >
+                          Average
+                        </button>
+                      </div>
+                    )}
+                  </div>
+
+                  {/* Distorsi & Envelope Distort Card */}
+                  {nonTextSelectedCount > 0 && (
+                    <div className="pt-2 border-t border-[#32353D] space-y-2">
+                      <div className="flex items-center justify-between gap-1">
+                        <span className="text-[11px] font-medium text-[#A855F7] flex items-center gap-1">
+                          <Scaling className="w-3 h-3" /> Distorsi & Envelope
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => onMakeEnvelopeMesh(3, 3)}
+                          className="px-1.5 py-0.5 rounded bg-[#25272C] hover:bg-[#32353D] text-[10px] text-[#E5E7EB]"
+                        >
+                          Mesh Kisi 3×3
+                        </button>
+                      </div>
+
+                      <select
+                        aria-label="Preset Envelope Warp"
+                        value={primary?.envelope?.mode === 'warp' ? (primary.envelope.preset ?? 'arc') : ''}
+                        onChange={(e) => {
+                          if (!e.target.value) return;
+                          const preset = e.target.value as WarpPresetId;
+                          onApplyEnvelopeWarp(
+                            preset,
+                            primary?.envelope?.bend ?? 40,
+                            primary?.envelope?.hDistort ?? 0,
+                            primary?.envelope?.vDistort ?? 0
+                          );
+                        }}
+                        className="w-full bg-[#141518] border border-[#32353D] rounded px-2 py-1 text-[11px] text-[#E5E7EB]"
+                      >
+                        <option value="">Pilih Preset Envelope Warp...</option>
+                        {WARP_PRESETS.map((wp) => (
+                          <option key={wp.id} value={wp.id}>
+                            {wp.name}
+                          </option>
+                        ))}
+                      </select>
+
+                      {primary?.envelope && (
+                        <div className="p-2 rounded bg-[#141518] border border-[#A855F7]/40 space-y-2">
+                          {primary.envelope.mode === 'warp' && (
+                            <div className="space-y-1.5">
+                              <div>
+                                <label htmlFor="env-bend" className="block text-[10px] text-[#9CA3AF]">
+                                  Bend ({primary.envelope.bend}%)
+                                </label>
+                                <input
+                                  id="env-bend"
+                                  aria-label="Bend Envelope"
+                                  type="range"
+                                  min={-100}
+                                  max={100}
+                                  value={primary.envelope.bend}
+                                  onChange={(e) =>
+                                    onApplyEnvelopeWarp(
+                                      primary.envelope!.preset ?? 'arc',
+                                      Number(e.target.value),
+                                      primary.envelope!.hDistort,
+                                      primary.envelope!.vDistort
+                                    )
+                                  }
+                                  className="w-full accent-[#A855F7]"
+                                />
+                              </div>
+                              <div className="grid grid-cols-2 gap-1.5">
+                                <div>
+                                  <label htmlFor="env-h" className="block text-[10px] text-[#9CA3AF]">
+                                    H-Distort ({primary.envelope.hDistort}%)
+                                  </label>
+                                  <input
+                                    id="env-h"
+                                    aria-label="H-Distort Envelope"
+                                    type="range"
+                                    min={-100}
+                                    max={100}
+                                    value={primary.envelope.hDistort}
+                                    onChange={(e) =>
+                                      onApplyEnvelopeWarp(
+                                        primary.envelope!.preset ?? 'arc',
+                                        primary.envelope!.bend,
+                                        Number(e.target.value),
+                                        primary.envelope!.vDistort
+                                      )
+                                    }
+                                    className="w-full accent-[#A855F7]"
+                                  />
+                                </div>
+                                <div>
+                                  <label htmlFor="env-v" className="block text-[10px] text-[#9CA3AF]">
+                                    V-Distort ({primary.envelope.vDistort}%)
+                                  </label>
+                                  <input
+                                    id="env-v"
+                                    aria-label="V-Distort Envelope"
+                                    type="range"
+                                    min={-100}
+                                    max={100}
+                                    value={primary.envelope.vDistort}
+                                    onChange={(e) =>
+                                      onApplyEnvelopeWarp(
+                                        primary.envelope!.preset ?? 'arc',
+                                        primary.envelope!.bend,
+                                        primary.envelope!.hDistort,
+                                        Number(e.target.value)
+                                      )
+                                    }
+                                    className="w-full accent-[#A855F7]"
+                                  />
+                                </div>
+                              </div>
+                            </div>
+                          )}
+                          <div className="grid grid-cols-2 gap-1.5">
+                            <button
+                              type="button"
+                              onClick={onExpandEnvelope}
+                              className="py-1 px-2 rounded bg-[#2F80ED] hover:bg-[#2563EB] text-[10px] text-white"
+                            >
+                              Expand Envelope
+                            </button>
+                            <button
+                              type="button"
+                              onClick={onReleaseEnvelope}
+                              className="py-1 px-2 rounded bg-[#25272C] hover:bg-red-600/80 text-[10px] text-[#E5E7EB]"
+                            >
+                              Release
+                            </button>
+                          </div>
+                        </div>
+                      )}
+                    </div>
+                  )}
+
+                  {/* Gradient Mesh Node Editor Card */}
+                  {primary && primary.type !== 'text' && primary.type !== 'image' && primary.type !== 'symbol' && (
+                    <div className="pt-2 border-t border-[#32353D] space-y-2">
+                      <div className="flex items-center justify-between gap-1">
+                        <span className="text-[11px] font-medium text-[#F97316] flex items-center gap-1">
+                          <Grid3X3 className="w-3 h-3" /> Gradient Mesh
+                        </span>
+                        {primary.gradientMesh && (
+                          <span className="text-[10px] font-mono-num text-[#9CA3AF]">
+                            {primary.gradientMesh.rows}×{primary.gradientMesh.cols}
+                          </span>
+                        )}
+                      </div>
+
+                      {primary.gradientMesh ? (() => {
+                        const gm = primary.gradientMesh;
+                        const activeNode =
+                          gm.nodes.find((n) => n.id === selectedMeshNodeId) ?? gm.nodes[0];
+                        return (
+                          <div className="p-2 rounded bg-[#141518] border border-[#F97316]/45 space-y-2">
+                            <div
+                              className="grid gap-1"
+                              style={{ gridTemplateColumns: `repeat(${gm.cols}, minmax(0, 1fr))` }}
+                            >
+                              {gm.nodes.map((node) => (
+                                <button
+                                  key={node.id}
+                                  type="button"
+                                  aria-label={`Pilih Simpul ${node.id}`}
+                                  onClick={() => onSelectMeshNode(node.id)}
+                                  className={`h-5 rounded border transition-transform ${
+                                    activeNode?.id === node.id
+                                      ? 'border-white scale-105'
+                                      : 'border-[#32353D]'
+                                  }`}
+                                  style={{ backgroundColor: node.color, opacity: node.opacity }}
+                                />
+                              ))}
+                            </div>
+
+                            {activeNode && (
+                              <div className="space-y-1.5 pt-1 border-t border-[#32353D]">
+                                <div className="flex items-center justify-between gap-2">
+                                  <span className="text-[10px] text-[#9CA3AF]">
+                                    Simpul {activeNode.row + 1},{activeNode.col + 1}
+                                  </span>
+                                  <div className="flex items-center gap-1.5">
+                                    <input
+                                      aria-label={`Warna Simpul ${activeNode.color}`}
+                                      type="color"
+                                      value={activeNode.color}
+                                      onChange={(e) =>
+                                        onUpdateMeshNodeProp(primary.id, activeNode.id, {
+                                          color: e.target.value.toUpperCase(),
+                                        })
+                                      }
+                                      className="w-6 h-6 rounded border border-[#32353D] bg-[#1C1D21] p-0.5 cursor-pointer"
+                                    />
+                                    <span className="text-[10px] font-mono-num text-[#E5E7EB]">
+                                      {activeNode.color}
+                                    </span>
+                                  </div>
+                                </div>
+                                <div>
+                                  <label
+                                    htmlFor="mesh-node-op"
+                                    className="block text-[10px] text-[#9CA3AF]"
+                                  >
+                                    Opasitas Simpul ({Math.round(activeNode.opacity * 100)}%)
+                                  </label>
+                                  <input
+                                    id="mesh-node-op"
+                                    aria-label="Opasitas Simpul"
+                                    type="range"
+                                    min={0}
+                                    max={100}
+                                    value={Math.round(activeNode.opacity * 100)}
+                                    onChange={(e) =>
+                                      onUpdateMeshNodeProp(primary.id, activeNode.id, {
+                                        opacity: Number(e.target.value) / 100,
+                                      })
+                                    }
+                                    className="w-full accent-[#F97316]"
+                                  />
+                                </div>
+                              </div>
+                            )}
+
+                            <div className="grid grid-cols-2 gap-1.5">
+                              <button
+                                type="button"
+                                onClick={onExpandGradientMesh}
+                                className="py-1 px-2 rounded bg-[#2F80ED] hover:bg-[#2563EB] text-[10px] text-white"
+                              >
+                                Expand Mesh
+                              </button>
+                              <button
+                                type="button"
+                                onClick={onClearGradientMesh}
+                                className="py-1 px-2 rounded bg-[#25272C] hover:bg-red-600/80 text-[10px] text-[#E5E7EB]"
+                              >
+                                Hapus Mesh
+                              </button>
+                            </div>
+                          </div>
+                        );
+                      })() : (
+                        <button
+                          type="button"
+                          onClick={() => onCreateGradientMesh(3, 3)}
+                          className="w-full py-1.5 px-2.5 rounded bg-[#25272C] hover:bg-[#32353D] border border-[#3B3F4A] text-[11px] text-[#E5E7EB]"
+                        >
+                          Buat Gradient Mesh (3×3)
+                        </button>
+                      )}
+                    </div>
+                  )}
+
+                  {primary && primary.type !== 'path' && primary.type !== 'image' && primary.type !== 'symbol' && (
+                    <button
+                      type="button"
+                      onClick={onConvertToPath}
+                      className="w-full px-3 py-1.5 rounded bg-[#25272C] hover:bg-[#32353D] border border-[#3B3F4A] text-xs text-[#F3F4F6] flex items-center justify-center gap-1.5"
+                    >
+                      <Spline className="w-3.5 h-3.5 text-[#FF9A00]" />
+                      Konversi ke Path Bezier
+                    </button>
+                  )}
+                </div>
+              </div>
+            )}
+          </>
+        )}
+
+        {tab === 'layers' && (
+          <div className="space-y-3">
+            <div className="flex items-center justify-between">
+              <span className="text-xs font-semibold text-white">Daftar Layer</span>
+              <button
+                type="button"
+                onClick={onAddLayer}
+                className="px-2.5 py-1 rounded bg-[#25272C] hover:bg-[#32353D] text-xs text-[#F3F4F6] flex items-center gap-1"
+              >
+                <Plus className="w-3.5 h-3.5" /> Layer Baru
+              </button>
+            </div>
+
+            <div className="space-y-2">
+              {[...layers].reverse().map((layer) => {
+                const layerObjs = objects.filter((o) => o.layerId === layer.id);
+                const isActive = layer.id === activeLayerId;
+                return (
+                  <div
+                    key={layer.id}
+                    className={`rounded-lg border overflow-hidden ${
+                      isActive
+                        ? 'border-[#2F80ED] bg-[#23252B]'
+                        : 'border-[#32353D] bg-[#18191D]'
+                    }`}
+                  >
+                    <div className="px-2.5 py-2 flex items-center justify-between gap-1">
+                      {renamingLayerId === layer.id ? (
+                        <input
+                          aria-label="Nama Layer"
+                          value={layerNameDraft}
+                          onChange={(e) => setLayerNameDraft(e.target.value)}
+                          onBlur={() => {
+                            if (layerNameDraft.trim()) onRenameLayer(layer.id, layerNameDraft.trim());
+                            setRenamingLayerId(null);
+                          }}
+                          onKeyDown={(e) => {
+                            if (e.key === 'Enter') {
+                              if (layerNameDraft.trim()) onRenameLayer(layer.id, layerNameDraft.trim());
+                              setRenamingLayerId(null);
+                            }
+                            if (e.key === 'Escape') setRenamingLayerId(null);
+                          }}
+                          autoFocus
+                          className="bg-[#141518] border border-[#2F80ED] rounded px-1.5 py-0.5 text-xs text-white flex-1 min-w-0"
+                        />
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() => onSetActiveLayer(layer.id)}
+                          onDoubleClick={() => {
+                            setRenamingLayerId(layer.id);
+                            setLayerNameDraft(layer.name);
+                          }}
+                          title="Klik untuk aktifkan · Klik ganda untuk ganti nama"
+                          className="flex items-center gap-2 min-w-0 flex-1 text-left"
+                        >
+                          <span
+                            className="w-2.5 h-2.5 rounded-xs shrink-0"
+                            style={{ backgroundColor: layer.color }}
+                          />
+                          <span className="text-xs font-medium text-white truncate">{layer.name}</span>
+                          <span className="text-[10px] font-mono-num text-[#9CA3AF]">
+                            ({layerObjs.length})
+                          </span>
+                        </button>
+                      )}
+
+                      <div className="flex items-center gap-0.5 shrink-0">
+                        <button
+                          type="button"
+                          aria-label={`Tampilkan/Sembunyikan ${layer.name}`}
+                          onClick={() => onToggleLayerVisible(layer.id)}
+                          className="p-1 rounded hover:bg-[#2A2D34] text-[#9CA3AF] hover:text-white"
+                        >
+                          {layer.visible ? <Eye className="w-3.5 h-3.5" /> : <EyeOff className="w-3.5 h-3.5" />}
+                        </button>
+                        <button
+                          type="button"
+                          aria-label={`Kunci/Buka Kunci ${layer.name}`}
+                          onClick={() => onToggleLayerLock(layer.id)}
+                          className="p-1 rounded hover:bg-[#2A2D34] text-[#9CA3AF] hover:text-white"
+                        >
+                          {layer.locked ? (
+                            <Lock className="w-3.5 h-3.5 text-[#FF9A00]" />
+                          ) : (
+                            <Unlock className="w-3.5 h-3.5" />
+                          )}
+                        </button>
+                        {layers.length > 1 && (
+                          <button
+                            type="button"
+                            aria-label={`Hapus ${layer.name}`}
+                            onClick={() => onDeleteLayer(layer.id)}
+                            className="p-1 rounded hover:bg-red-600/80 text-[#9CA3AF] hover:text-white"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        )}
+                      </div>
+                    </div>
+
+                    {layerObjs.length > 0 && (
+                      <div className="border-t border-[#2A2D34] bg-[#141518]/60 divide-y divide-[#23252B]">
+                        {[...layerObjs].reverse().map((obj) => {
+                          const isSel = selectedIds.includes(obj.id);
+                          return (
+                            <div
+                              key={obj.id}
+                              className={`px-2.5 py-1 flex items-center justify-between gap-1 transition-colors ${
+                                isSel
+                                  ? 'bg-[#2F80ED]/20 text-white font-medium'
+                                  : 'text-[#9CA3AF] hover:bg-[#23252B] hover:text-white'
+                              }`}
+                            >
+                              <button
+                                type="button"
+                                onClick={() => onSelectIds([obj.id])}
+                                className="flex-1 min-w-0 text-left text-[11px] truncate"
+                              >
+                                {obj.isClipMask
+                                  ? 'Mask · '
+                                  : obj.clipGroupId
+                                  ? 'Clip · '
+                                  : obj.groupId
+                                  ? 'Grup · '
+                                  : ''}
+                                {obj.name}
+                              </button>
+                              <div className="flex items-center gap-0.5 shrink-0">
+                                <button
+                                  type="button"
+                                  aria-label={`Tampilkan/Sembunyikan objek ${obj.name}`}
+                                  onClick={() =>
+                                    onUpdateObjects(
+                                      objects.map((o) =>
+                                        o.id === obj.id ? { ...o, visible: !o.visible } : o
+                                      )
+                                    )
+                                  }
+                                  className="p-0.5 rounded hover:bg-[#2A2D34]"
+                                >
+                                  {obj.visible ? (
+                                    <Eye className="w-3 h-3 opacity-70" />
+                                  ) : (
+                                    <EyeOff className="w-3 h-3 text-amber-400" />
+                                  )}
+                                </button>
+                                <button
+                                  type="button"
+                                  aria-label={`Kunci/Buka kunci objek ${obj.name}`}
+                                  onClick={() =>
+                                    onUpdateObjects(
+                                      objects.map((o) =>
+                                        o.id === obj.id ? { ...o, locked: !o.locked } : o
+                                      )
+                                    )
+                                  }
+                                  className="p-0.5 rounded hover:bg-[#2A2D34]"
+                                >
+                                  {obj.locked ? (
+                                    <Lock className="w-3 h-3 text-[#FF9A00]" />
+                                  ) : (
+                                    <Unlock className="w-3 h-3 opacity-60" />
+                                  )}
+                                </button>
+                              </div>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        )}
+
+        {tab === 'swatches' && (
+          <div className="space-y-4">
+            <div className="flex items-center justify-between gap-1.5">
+              <div className="text-xs text-[#9CA3AF]">
+                Target:{' '}
+                <span className="text-white font-medium">
+                  {activeColorTarget === 'fill' ? 'Fill (Isi)' : 'Stroke (Garis)'}
+                </span>
+              </div>
+              <div className="flex items-center gap-1">
+                {onOpenPrintSetup && (
+                  <button
+                    type="button"
+                    onClick={() => onOpenPrintSetup('color')}
+                    className="px-2 py-1 rounded bg-[#25272C] hover:bg-[#32353D] text-[10px] text-[#60A5FA] flex items-center gap-1"
+                  >
+                    <Printer className="w-3 h-3" /> ICC &amp; Cetak
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => {
+                    const candidate =
+                      activeColorTarget === 'fill'
+                        ? refObj?.fill ?? activeFill
+                        : refObj?.stroke ?? activeStroke;
+                    if (!candidate || !onAddColorSwatch) return;
+                    const hex = normalizeHex(candidate);
+                    onAddColorSwatch({
+                      id: uid('sw_gl'),
+                      name: `Global ${hex}`,
+                      hex,
+                      cmyk: hexToCmykIcc(hex, printSettings.iccProfileId, printSettings.renderingIntent, customIccProfiles),
+                      type: 'global',
+                    });
+                  }}
+                  className="px-2 py-1 rounded bg-[#2F80ED] hover:bg-[#2563EB] text-[10px] text-white flex items-center gap-1"
+                >
+                  <Plus className="w-3 h-3" /> Global
+                </button>
+              </div>
+            </div>
+
+            {/* Color Harmony Generator */}
+            {(() => {
+              const baseHex = normalizeHex(
+                (activeColorTarget === 'fill' ? refObj?.fill ?? activeFill : refObj?.stroke ?? activeStroke) ??
+                  '#2F80ED'
+              );
+              const harmonyColors = generateColorHarmony(baseHex, harmonyMode);
+              return (
+                <div className="bg-[#141518] border border-[#32353D] rounded-lg p-2.5 space-y-2">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-[11px] font-medium text-[#E5E7EB]">Color Harmony</span>
+                    <select
+                      aria-label="Mode Harmoni Warna"
+                      value={harmonyMode}
+                      onChange={(e) => setHarmonyMode(e.target.value as HarmonyMode)}
+                      className="bg-[#1C1D21] border border-[#32353D] rounded px-1.5 py-0.5 text-[10px] text-[#E5E7EB]"
+                    >
+                      <option value="triadic">Triadic</option>
+                      <option value="complementary">Complementary</option>
+                      <option value="analogous">Analogous</option>
+                      <option value="split">Split-Comp</option>
+                      <option value="tetradic">Tetradic</option>
+                      <option value="monochromatic">Monochromatic</option>
+                    </select>
+                  </div>
+                  <div className="grid grid-cols-5 gap-1.5">
+                    {harmonyColors.map((hx, idx) => (
+                      <button
+                        key={`${hx}_${idx}`}
+                        type="button"
+                        aria-label={`Harmoni ${hx}`}
+                        title={`${hx} · Klik untuk terapkan`}
+                        onClick={() => onApplySwatch(hx)}
+                        className="h-7 rounded border border-[#32353D] hover:scale-105 transition-transform"
+                        style={{ backgroundColor: hx }}
+                      />
+                    ))}
+                  </div>
+                </div>
+              );
+            })()}
+
+            {/* Global Colors (Live-Linked Swatches) */}
+            <div className="space-y-1.5">
+              <div className="flex items-center justify-between">
+                <span className="text-[11px] font-medium text-[#D1D5DB]">Global Swatches (Live Sync)</span>
+                <span className="text-[9px] text-[#9CA3AF]">Edit 1 = Ubah Semua</span>
+              </div>
+              <div className="grid grid-cols-4 gap-2">
+                {docSwatches
+                  .filter((s) => s.type === 'global' || s.type === 'process')
+                  .map((sw) => (
+                    <div key={sw.id} className="relative group">
+                      <button
+                        type="button"
+                        aria-label={`Terapkan swatch ${sw.name}`}
+                        title={`${sw.name} (${sw.hex}) · CMYK ${sw.cmyk.join('/')}`}
+                        onClick={() =>
+                          onApplyColorSwatch ? onApplyColorSwatch(sw) : onApplySwatch(sw.hex)
+                        }
+                        className="w-full h-8 rounded border border-[#32353D] hover:scale-105 transition-transform relative overflow-hidden"
+                        style={{ backgroundColor: sw.hex }}
+                      >
+                        {sw.type === 'global' && (
+                          <span
+                            className="absolute bottom-0 right-0 w-0 h-0 border-l-[9px] border-l-transparent border-b-[9px] border-b-white/95"
+                            title="Global Color"
+                          />
+                        )}
+                      </button>
+                      {sw.type === 'global' && onUpdateColorSwatch && (
+                        <button
+                          type="button"
+                          aria-label={`Edit global swatch ${sw.name}`}
+                          onClick={() => {
+                            setEditingSwatchId(editingSwatchId === sw.id ? null : sw.id);
+                            setEditingSwatchHex(sw.hex);
+                            setEditingSwatchName(sw.name);
+                          }}
+                          className="absolute top-0.5 right-0.5 p-0.5 rounded bg-black/65 text-white opacity-0 group-hover:opacity-100 transition-opacity"
+                        >
+                          <Pencil className="w-2.5 h-2.5" />
+                        </button>
+                      )}
+                    </div>
+                  ))}
+              </div>
+            </div>
+
+            {/* Inline Global/Spot Swatch Editor */}
+            {editingSwatchId &&
+              onUpdateColorSwatch &&
+              (() => {
+                const targetSw = docSwatches.find((s) => s.id === editingSwatchId);
+                if (!targetSw) return null;
+                return (
+                  <div className="bg-[#141518] border border-[#2F80ED] rounded-lg p-2.5 space-y-2">
+                    <div className="flex items-center justify-between text-[11px] font-medium text-white">
+                      <span>Edit {targetSw.type === 'spot' ? 'Spot' : 'Global'} Swatch</span>
+                      <button
+                        type="button"
+                        onClick={() => setEditingSwatchId(null)}
+                        className="text-[10px] text-[#9CA3AF] hover:text-white"
+                      >
+                        Tutup
+                      </button>
+                    </div>
+                    <input
+                      aria-label="Nama Swatch"
+                      value={editingSwatchName}
+                      onChange={(e) => setEditingSwatchName(e.target.value)}
+                      className="w-full bg-[#1C1D21] border border-[#32353D] rounded px-2 py-1 text-[11px] text-white"
+                    />
+                    <div className="flex items-center gap-2">
+                      <input
+                        aria-label="Warna Edit Swatch"
+                        type="color"
+                        value={editingSwatchHex}
+                        onChange={(e) => {
+                          const nextHex = e.target.value.toUpperCase();
+                          setEditingSwatchHex(nextHex);
+                          onUpdateColorSwatch({
+                            ...targetSw,
+                            name: editingSwatchName.trim() || targetSw.name,
+                            hex: nextHex,
+                            cmyk: hexToCmykIcc(
+                              nextHex,
+                              printSettings.iccProfileId,
+                              printSettings.renderingIntent,
+                              customIccProfiles
+                            ),
+                          });
+                        }}
+                        className="w-8 h-7 rounded border border-[#32353D] bg-[#1C1D21] p-0.5 cursor-pointer"
+                      />
+                      <span className="text-[11px] font-mono-num text-[#D1D5DB] flex-1">
+                        {editingSwatchHex}
+                      </span>
+                      {onDeleteColorSwatch && (
+                        <button
+                          type="button"
+                          aria-label={`Hapus swatch ${targetSw.name}`}
+                          onClick={() => {
+                            onDeleteColorSwatch(targetSw.id);
+                            setEditingSwatchId(null);
+                          }}
+                          className="px-2 py-1 rounded bg-red-600/80 text-[10px] text-white"
+                        >
+                          Hapus
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                );
+              })()}
+
+            {/* Spot Colors Library */}
+            <div className="space-y-1.5">
+              <div className="flex items-center justify-between">
+                <span className="text-[11px] font-medium text-[#D1D5DB]">Spot Colors (Prepress Ink)</span>
+              </div>
+              <div className="space-y-1">
+                {docSwatches
+                  .filter((s) => s.type === 'spot')
+                  .map((sp) => (
+                    <div
+                      key={sp.id}
+                      className="flex items-center justify-between gap-2 bg-[#141518] border border-[#32353D] rounded px-2 py-1"
+                    >
+                      <button
+                        type="button"
+                        aria-label={`Terapkan spot ${sp.name}`}
+                        onClick={() =>
+                          onApplyColorSwatch ? onApplyColorSwatch(sp) : onApplySwatch(sp.hex)
+                        }
+                        className="flex items-center gap-2 min-w-0 flex-1 text-left"
+                      >
+                        <span
+                          className="w-4 h-4 rounded-xs border border-white/25 shrink-0 relative"
+                          style={{ backgroundColor: sp.hex }}
+                        >
+                          <span className="absolute bottom-0.5 right-0.5 w-1.5 h-1.5 rounded-full bg-white" />
+                        </span>
+                        <span className="text-[11px] text-[#E5E7EB] truncate">{sp.name}</span>
+                      </button>
+                      <span className="text-[9px] font-mono-num text-[#9CA3AF] shrink-0">
+                        {sp.cmyk.join('/')}
+                      </span>
+                      {onUpdateColorSwatch && (
+                        <button
+                          type="button"
+                          aria-label={`Edit spot ${sp.name}`}
+                          onClick={() => {
+                            setEditingSwatchId(editingSwatchId === sp.id ? null : sp.id);
+                            setEditingSwatchHex(sp.hex);
+                            setEditingSwatchName(sp.name);
+                          }}
+                          className="p-0.5 text-[#9CA3AF] hover:text-white"
+                        >
+                          <Pencil className="w-3 h-3" />
+                        </button>
+                      )}
+                    </div>
+                  ))}
+              </div>
+              {onAddColorSwatch && (
+                <div className="flex items-center gap-1 pt-0.5">
+                  <input
+                    aria-label="Nama Spot Color Baru"
+                    placeholder="Nama Spot baru..."
+                    value={newSpotName}
+                    onChange={(e) => setNewSpotName(e.target.value)}
+                    className="flex-1 min-w-0 bg-[#141518] border border-[#32353D] rounded px-2 py-1 text-[10px] text-white"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const candidate =
+                        normalizeHex(
+                          (activeColorTarget === 'fill'
+                            ? refObj?.fill ?? activeFill
+                            : refObj?.stroke ?? activeStroke) ?? '#EC008C'
+                        );
+                      const label = newSpotName.trim() || `Spot ${candidate}`;
+                      onAddColorSwatch({
+                        id: uid('sw_spot'),
+                        name: label,
+                        hex: candidate,
+                        cmyk: hexToCmykIcc(
+                          candidate,
+                          printSettings.iccProfileId,
+                          printSettings.renderingIntent,
+                          customIccProfiles
+                        ),
+                        type: 'spot',
+                        spotGroup: 'Custom Spot',
+                      });
+                      setNewSpotName('');
+                    }}
+                    className="px-2 py-1 rounded bg-[#25272C] hover:bg-[#32353D] text-[10px] text-[#E5E7EB] shrink-0"
+                  >
+                    + Spot
+                  </button>
+                </div>
+              )}
+            </div>
+
+            {/* Import / Export Palette (.ASE / .JSON) */}
+            <div className="bg-[#141518] border border-[#32353D] rounded-lg p-2 space-y-1.5">
+              <div className="text-[10px] font-medium text-[#9CA3AF]">
+                Impor &amp; Ekspor Palet (.ASE / .JSON)
+              </div>
+              <input
+                ref={paletteFileRef}
+                type="file"
+                accept=".ase,.json"
+                className="hidden"
+                onChange={async (e) => {
+                  const file = e.target.files?.[0];
+                  if (!file || !onImportPaletteSwatches) return;
+                  try {
+                    const bytes = new Uint8Array(await file.arrayBuffer());
+                    const parsed = parsePaletteFile(bytes, file.name);
+                    if (parsed.length > 0) onImportPaletteSwatches(parsed);
+                  } catch {
+                    // Invalid palette ignored gracefully
+                  }
+                  e.target.value = '';
+                }}
+              />
+              <div className="grid grid-cols-3 gap-1">
+                <button
+                  type="button"
+                  onClick={() => paletteFileRef.current?.click()}
+                  className="py-1 px-1.5 rounded bg-[#25272C] hover:bg-[#32353D] text-[10px] text-[#E5E7EB] flex items-center justify-center gap-1"
+                >
+                  <Upload className="w-3 h-3" /> Impor
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const bytes = exportSwatchesToAse(docSwatches);
+                    const blob = new Blob([bytes.buffer as ArrayBuffer], { type: 'application/octet-stream' });
+                    const url = URL.createObjectURL(blob);
+                    const a = document.createElement('a');
+                    a.href = url;
+                    a.download = 'vektorai-palette.ase';
+                    a.click();
+                    URL.revokeObjectURL(url);
+                  }}
+                  className="py-1 px-1.5 rounded bg-[#25272C] hover:bg-[#32353D] text-[10px] text-[#E5E7EB] flex items-center justify-center gap-1"
+                >
+                  <Download className="w-3 h-3" /> .ASE
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const json = JSON.stringify(docSwatches, null, 2);
+                    const blob = new Blob([json], { type: 'application/json' });
+                    const url = URL.createObjectURL(blob);
+                    const a = document.createElement('a');
+                    a.href = url;
+                    a.download = 'vektorai-palette.json';
+                    a.click();
+                    URL.revokeObjectURL(url);
+                  }}
+                  className="py-1 px-1.5 rounded bg-[#25272C] hover:bg-[#32353D] text-[10px] text-[#E5E7EB] flex items-center justify-center gap-1"
+                >
+                  <Download className="w-3 h-3" /> .JSON
+                </button>
+              </div>
+            </div>
+
+            {/* Gradient Presets */}
+            <div className="space-y-1.5">
+              <div className="text-[11px] font-medium text-[#D1D5DB]">Preset Gradien</div>
+              <div className="grid grid-cols-5 gap-1.5">
+                {GRADIENT_PRESETS.map((gp) => {
+                  const cssGrad =
+                    gp.gradient.type === 'radial'
+                      ? `radial-gradient(circle, ${gp.gradient.stops.map((s) => `${s.color} ${s.offset}%`).join(', ')})`
+                      : `linear-gradient(${gp.gradient.angle}deg, ${gp.gradient.stops.map((s) => `${s.color} ${s.offset}%`).join(', ')})`;
+                  return (
+                    <button
+                      key={gp.name}
+                      type="button"
+                      aria-label={`Gradien ${gp.name}`}
+                      title={`Terapkan Gradien ${gp.name}`}
+                      onClick={() => onApplyGradientPreset(gp.gradient)}
+                      className="h-8 rounded border border-[#32353D] hover:scale-105 transition-transform"
+                      style={{ background: cssGrad }}
+                    />
+                  );
+                })}
+              </div>
+            </div>
+
+            {SWATCH_GROUPS.map((group) => (
+              <div key={group.name} className="space-y-1.5">
+                <div className="text-[11px] font-medium text-[#D1D5DB]">{group.name}</div>
+                <div className="grid grid-cols-4 gap-2">
+                  {group.colors.map((hex) => (
+                    <button
+                      key={hex}
+                      type="button"
+                      aria-label={`Terapkan warna ${hex}`}
+                      title={hex}
+                      onClick={() => onApplySwatch(hex)}
+                      className="h-8 rounded border border-[#32353D] hover:scale-105 transition-transform"
+                      style={{ backgroundColor: hex }}
+                    />
+                  ))}
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
+
+        {tab === 'assets' && (
+          <div className="space-y-5">
+            {/* 1. Simbol & Symbol Sprayer */}
+            <div className="space-y-2">
+              <div className="flex items-center justify-between gap-1">
+                <span className="text-xs font-semibold text-white flex items-center gap-1.5">
+                  <Sparkles className="w-3.5 h-3.5 text-[#FACC15]" /> Pustaka Simbol ({docSymbols.length})
+                </span>
+                <button
+                  type="button"
+                  disabled={selectedObjs.length === 0}
+                  onClick={() => onCreateSymbolFromSelection?.()}
+                  className="px-2 py-0.5 rounded bg-[#2F80ED] hover:bg-[#2563EB] disabled:opacity-40 text-[10px] text-white"
+                >
+                  + Buat Simbol
+                </button>
+              </div>
+
+              <div className="grid grid-cols-3 gap-1.5">
+                {docSymbols.map((sym) => {
+                  const isAct = sym.id === activeSymbolId;
+                  return (
+                    <div
+                      key={sym.id}
+                      className={`rounded-lg border p-1.5 flex flex-col items-center gap-1 transition-colors ${
+                        isAct ? 'border-[#FACC15] bg-[#23252B]' : 'border-[#32353D] bg-[#141518]'
+                      }`}
+                    >
+                      <button
+                        type="button"
+                        aria-label={`Pilih simbol ${sym.name}`}
+                        title={`${sym.name} (${sym.category}) — Klik untuk pilih/tempatkan`}
+                        onClick={() => onSelectActiveSymbol?.(sym.id)}
+                        onDoubleClick={() => onPlaceSymbolOnCanvas?.(sym.id)}
+                        className="w-full h-11 rounded bg-white/95 flex items-center justify-center p-1 overflow-hidden"
+                      >
+                        <svg viewBox={`0 0 ${sym.viewBoxWidth} ${sym.viewBoxHeight}`} className="w-9 h-9">
+                          {sym.items.map((it) => {
+                            if (it.type === 'rect') {
+                              return (
+                                <rect
+                                  key={it.id}
+                                  x={it.x}
+                                  y={it.y}
+                                  width={it.width}
+                                  height={it.height}
+                                  rx={it.rx}
+                                  fill={it.fill ?? 'none'}
+                                  stroke={it.stroke ?? 'none'}
+                                  strokeWidth={it.strokeWidth}
+                                />
+                              );
+                            }
+                            if (it.type === 'ellipse') {
+                              return (
+                                <ellipse
+                                  key={it.id}
+                                  cx={it.cx}
+                                  cy={it.cy}
+                                  rx={it.rx}
+                                  ry={it.ry}
+                                  fill={it.fill ?? 'none'}
+                                  stroke={it.stroke ?? 'none'}
+                                  strokeWidth={it.strokeWidth}
+                                />
+                              );
+                            }
+                            if (it.type === 'polygon') {
+                              return (
+                                <circle
+                                  key={it.id}
+                                  cx={it.cx}
+                                  cy={it.cy}
+                                  r={it.radius * 0.85}
+                                  fill={it.fill ?? 'none'}
+                                  stroke={it.stroke ?? 'none'}
+                                  strokeWidth={it.strokeWidth}
+                                />
+                              );
+                            }
+                            if (it.type === 'path') {
+                              return (
+                                <path
+                                  key={it.id}
+                                  d={pathToSvgD(it)}
+                                  fill={it.fill ?? 'none'}
+                                  stroke={it.stroke ?? 'none'}
+                                  strokeWidth={it.strokeWidth}
+                                  strokeLinecap="round"
+                                />
+                              );
+                            }
+                            return null;
+                          })}
+                        </svg>
+                      </button>
+                      <span className="text-[9px] text-[#E5E7EB] truncate w-full text-center">
+                        {sym.name}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          onSelectActiveSymbol?.(sym.id);
+                          onPlaceSymbolOnCanvas?.(sym.id);
+                        }}
+                        className="w-full py-0.5 rounded bg-[#25272C] hover:bg-[#32353D] text-[9px] text-[#93C5FD]"
+                      >
+                        Tempatkan
+                      </button>
+                    </div>
+                  );
+                })}
+              </div>
+
+              {selectedObjs.some((o) => o.type === 'symbol') && (
+                <button
+                  type="button"
+                  onClick={() => onBreakSymbolLink?.()}
+                  className="w-full py-1.5 rounded bg-[#25272C] hover:bg-[#32353D] text-[10px] text-[#E5E7EB] flex items-center justify-center gap-1"
+                >
+                  <Unlink className="w-3 h-3 text-[#FF9A00]" /> Putus Tautan Symbol Terpilih
+                </button>
+              )}
+            </div>
+
+            {/* 2. Gaya Grafis (Graphic Styles) */}
+            <div className="pt-3 border-t border-[#32353D] space-y-2">
+              <div className="flex items-center justify-between">
+                <span className="text-xs font-semibold text-white">Gaya Grafis ({docGraphicStyles.length})</span>
+                <span className="text-[9px] text-[#9CA3AF]">1-Klik Terapkan</span>
+              </div>
+
+              <div className="grid grid-cols-3 gap-1.5">
+                {docGraphicStyles.map((gs) => {
+                  const bgStyle = gs.gradient
+                    ? gs.gradient.type === 'radial'
+                      ? `radial-gradient(circle, ${gs.gradient.stops.map((s) => `${s.color} ${s.offset}%`).join(', ')})`
+                      : `linear-gradient(${gs.gradient.angle}deg, ${gs.gradient.stops.map((s) => `${s.color} ${s.offset}%`).join(', ')})`
+                    : gs.fill ?? 'transparent';
+                  return (
+                    <button
+                      key={gs.id}
+                      type="button"
+                      aria-label={`Terapkan Gaya ${gs.name}`}
+                      onClick={() => onApplyGraphicStyle?.(gs)}
+                      className="p-1.5 rounded-lg border border-[#32353D] bg-[#141518] hover:border-[#2F80ED] flex flex-col items-center gap-1 transition-colors"
+                    >
+                      <div
+                        className="w-9 h-9 rounded-md"
+                        style={{
+                          background: bgStyle,
+                          border: gs.stroke ? `${Math.min(4, Math.max(1, gs.strokeWidth))}px solid ${gs.stroke}` : '1px dashed #4B5563',
+                          opacity: gs.opacity,
+                        }}
+                      />
+                      <span className="text-[9px] text-[#D1D5DB] truncate w-full text-center">
+                        {gs.name}
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+
+              <div className="flex items-center gap-1.5">
+                <input
+                  aria-label="Nama Gaya Grafis Baru"
+                  type="text"
+                  placeholder="Nama gaya baru..."
+                  value={newStyleName}
+                  onChange={(e) => setNewStyleName(e.target.value)}
+                  className="flex-1 min-w-0 bg-[#141518] border border-[#32353D] rounded px-2 py-1 text-[10px] text-white"
+                />
+                <button
+                  type="button"
+                  disabled={selectedObjs.length === 0}
+                  onClick={() => {
+                    onSaveGraphicStyleFromSelection?.(newStyleName);
+                    setNewStyleName('');
+                  }}
+                  className="px-2 py-1 rounded bg-[#25272C] hover:bg-[#32353D] disabled:opacity-40 text-[10px] text-white shrink-0"
+                >
+                  Simpan Gaya
+                </button>
+              </div>
+            </div>
+
+            {/* 3. Pola Seamless (Pattern Swatches & Pattern Maker) */}
+            <div className="pt-3 border-t border-[#32353D] space-y-2">
+              <div className="flex items-center justify-between gap-1">
+                <span className="text-xs font-semibold text-white">Pola Seamless ({docPatterns.length})</span>
+                <button
+                  type="button"
+                  disabled={selectedObjs.length === 0}
+                  onClick={() => onOpenPatternMaker?.()}
+                  className="px-2 py-0.5 rounded bg-[#25272C] hover:bg-[#32353D] disabled:opacity-40 text-[10px] text-[#FF9A00]"
+                >
+                  Pattern Maker...
+                </button>
+              </div>
+
+              <div className="grid grid-cols-2 gap-1.5">
+                {docPatterns.map((pat) => (
+                  <button
+                    key={pat.id}
+                    type="button"
+                    aria-label={`Terapkan Pola ${pat.name}`}
+                    onClick={() => onApplyPatternFill?.(pat.id)}
+                    className={`p-1.5 rounded-lg border text-left transition-colors ${
+                      refObj?.patternId === pat.id
+                        ? 'border-[#2F80ED] bg-[#23252B]'
+                        : 'border-[#32353D] bg-[#141518] hover:border-[#60A5FA]'
+                    }`}
+                  >
+                    <div className="h-10 rounded bg-white overflow-hidden border border-[#2A2D34] mb-1">
+                      <svg viewBox="0 0 120 44" className="w-full h-full">
+                        <defs>
+                          <pattern
+                            id={`insp_pat_${pat.id}`}
+                            patternUnits="userSpaceOnUse"
+                            width={pat.tileWidth}
+                            height={pat.tileHeight}
+                          >
+                            {pat.background && (
+                              <rect x={0} y={0} width={pat.tileWidth} height={pat.tileHeight} fill={pat.background} />
+                            )}
+                            {pat.items.map((it) => {
+                              if (it.type === 'rect') {
+                                return (
+                                  <rect
+                                    key={it.id}
+                                    x={it.x}
+                                    y={it.y}
+                                    width={it.width}
+                                    height={it.height}
+                                    fill={it.fill ?? 'none'}
+                                    stroke={it.stroke ?? 'none'}
+                                    strokeWidth={it.strokeWidth}
+                                  />
+                                );
+                              }
+                              if (it.type === 'ellipse') {
+                                return (
+                                  <ellipse
+                                    key={it.id}
+                                    cx={it.cx}
+                                    cy={it.cy}
+                                    rx={it.rx}
+                                    ry={it.ry}
+                                    fill={it.fill ?? 'none'}
+                                    stroke={it.stroke ?? 'none'}
+                                    strokeWidth={it.strokeWidth}
+                                  />
+                                );
+                              }
+                              if (it.type === 'path') {
+                                return (
+                                  <path
+                                    key={it.id}
+                                    d={pathToSvgD(it)}
+                                    fill={it.fill ?? 'none'}
+                                    stroke={it.stroke ?? 'none'}
+                                    strokeWidth={it.strokeWidth}
+                                  />
+                                );
+                              }
+                              return null;
+                            })}
+                          </pattern>
+                        </defs>
+                        <rect x={0} y={0} width={120} height={44} fill={`url(#insp_pat_${pat.id})`} />
+                      </svg>
+                    </div>
+                    <div className="text-[10px] text-[#E5E7EB] truncate">{pat.name}</div>
+                  </button>
+                ))}
+              </div>
+
+              {refObj?.patternId && (
+                <div className="grid grid-cols-2 gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => onApplyPatternFill?.(null)}
+                    className="py-1 px-2 rounded bg-[#25272C] hover:bg-red-600/80 text-[10px] text-[#E5E7EB]"
+                  >
+                    Hapus Fill Pola
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => onExpandPatternFill?.()}
+                    className="py-1 px-2 rounded bg-[#2F80ED] hover:bg-[#2563EB] text-[10px] text-white"
+                  >
+                    Expand ke Objek
+                  </button>
+                </div>
+              )}
+            </div>
+          </div>
+        )}
+      </div>
+    </aside>
+  );
+};

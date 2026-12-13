@@ -1,0 +1,6 @@
+{
+  "name": "VektorAI Studio",
+  "description": "Editor grafis vektor profesional bergaya Adobe Illustrator dengan dukungan buka & ekspor file .AI, .SVG, .EPS, dan .PDF.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

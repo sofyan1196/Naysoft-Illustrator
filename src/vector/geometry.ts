@@ -1,0 +1,1638 @@
+import {
+  AlignMode,
+  AnchorPoint,
+  ArrangeMode,
+  Artboard,
+  BoundingBox,
+  VectorObject,
+  VectorPath,
+} from './types';
+
+export function uid(prefix = 'obj'): string {
+  return `${prefix}_${Math.random().toString(36).slice(2, 9)}`;
+}
+
+export function round2(n: number): number {
+  return Math.round(n * 100) / 100;
+}
+
+export function clamp(val: number, min: number, max: number): number {
+  return Math.min(max, Math.max(min, val));
+}
+
+export function snapVal(val: number, gridSize: number, enabled: boolean): number {
+  if (!enabled || gridSize <= 0) return val;
+  return Math.round(val / gridSize) * gridSize;
+}
+
+export function rgb01ToHex(r: number, g: number, b: number): string {
+  const toByte = (v: number) =>
+    clamp(Math.round(v * 255), 0, 255)
+      .toString(16)
+      .padStart(2, '0');
+  return `#${toByte(r)}${toByte(g)}${toByte(b)}`.toUpperCase();
+}
+
+export function cmykToHex(c: number, m: number, y: number, k: number): string {
+  const r = (1 - clamp(c, 0, 1)) * (1 - clamp(k, 0, 1));
+  const g = (1 - clamp(m, 0, 1)) * (1 - clamp(k, 0, 1));
+  const b = (1 - clamp(y, 0, 1)) * (1 - clamp(k, 0, 1));
+  return rgb01ToHex(r, g, b);
+}
+
+export function hexToRgb01(hex: string): [number, number, number] {
+  const clean = hex.replace('#', '');
+  if (clean.length === 3) {
+    const r = parseInt(clean[0] + clean[0], 16) / 255;
+    const g = parseInt(clean[1] + clean[1], 16) / 255;
+    const b = parseInt(clean[2] + clean[2], 16) / 255;
+    return [r, g, b];
+  }
+  if (clean.length >= 6) {
+    const r = parseInt(clean.slice(0, 2), 16) / 255;
+    const g = parseInt(clean.slice(2, 4), 16) / 255;
+    const b = parseInt(clean.slice(4, 6), 16) / 255;
+    return [r, g, b];
+  }
+  return [0, 0, 0];
+}
+
+const NAMED_COLORS: Record<string, string> = {
+  black: '#000000',
+  white: '#FFFFFF',
+  red: '#EF4444',
+  green: '#22C55E',
+  blue: '#3B82F6',
+  yellow: '#EAB308',
+  orange: '#F97316',
+  purple: '#A855F7',
+  pink: '#EC4899',
+  cyan: '#06B6D4',
+  magenta: '#D946EF',
+  gray: '#6B7280',
+  grey: '#6B7280',
+  silver: '#D1D5DB',
+  navy: '#1E3A8A',
+  teal: '#14B8A6',
+  maroon: '#7F1D1D',
+  olive: '#65A30D',
+  lime: '#84CC16',
+  aqua: '#22D3EE',
+};
+
+export function normalizeColor(raw: string | null | undefined): string | null {
+  if (!raw) return null;
+  const trimmed = raw.trim().toLowerCase();
+  if (trimmed === 'none' || trimmed === 'transparent' || trimmed === '') return null;
+  if (trimmed.startsWith('url(')) return '#4B5563'; // gradient fallback
+  if (NAMED_COLORS[trimmed]) return NAMED_COLORS[trimmed];
+  if (trimmed.startsWith('#')) {
+    if (trimmed.length === 4) {
+      return `#${trimmed[1]}${trimmed[1]}${trimmed[2]}${trimmed[2]}${trimmed[3]}${trimmed[3]}`.toUpperCase();
+    }
+    if (trimmed.length >= 7) {
+      return trimmed.slice(0, 7).toUpperCase();
+    }
+    return trimmed.toUpperCase();
+  }
+  const rgbMatch = trimmed.match(/^rgba?\(\s*([\d.]+)\s*,\s*([\d.]+)\s*,\s*([\d.]+)/);
+  if (rgbMatch) {
+    const r = clamp(Math.round(Number(rgbMatch[1])), 0, 255).toString(16).padStart(2, '0');
+    const g = clamp(Math.round(Number(rgbMatch[2])), 0, 255).toString(16).padStart(2, '0');
+    const b = clamp(Math.round(Number(rgbMatch[3])), 0, 255).toString(16).padStart(2, '0');
+    return `#${r}${g}${b}`.toUpperCase();
+  }
+  return '#000000';
+}
+
+export function pointsToSvgPath(points: AnchorPoint[], closed: boolean): string {
+  if (points.length === 0) return '';
+  const parts: string[] = [`M ${round2(points[0].x)} ${round2(points[0].y)}`];
+
+  for (let i = 1; i < points.length; i++) {
+    const prev = points[i - 1];
+    const curr = points[i];
+    if (prev.handleOut || curr.handleIn) {
+      const c1x = prev.x + (prev.handleOut?.dx ?? 0);
+      const c1y = prev.y + (prev.handleOut?.dy ?? 0);
+      const c2x = curr.x + (curr.handleIn?.dx ?? 0);
+      const c2y = curr.y + (curr.handleIn?.dy ?? 0);
+      parts.push(`C ${round2(c1x)} ${round2(c1y)}, ${round2(c2x)} ${round2(c2y)}, ${round2(curr.x)} ${round2(curr.y)}`);
+    } else {
+      parts.push(`L ${round2(curr.x)} ${round2(curr.y)}`);
+    }
+  }
+
+  if (closed && points.length > 1) {
+    const last = points[points.length - 1];
+    const first = points[0];
+    if (last.handleOut || first.handleIn) {
+      const c1x = last.x + (last.handleOut?.dx ?? 0);
+      const c1y = last.y + (last.handleOut?.dy ?? 0);
+      const c2x = first.x + (first.handleIn?.dx ?? 0);
+      const c2y = first.y + (first.handleIn?.dy ?? 0);
+      parts.push(`C ${round2(c1x)} ${round2(c1y)}, ${round2(c2x)} ${round2(c2y)}, ${round2(first.x)} ${round2(first.y)}`);
+    }
+    parts.push('Z');
+  }
+
+  return parts.join(' ');
+}
+
+export function pathToSvgD(path: VectorPath): string {
+  const outer = pointsToSvgPath(path.points, path.closed);
+  if (!path.holes || path.holes.length === 0) return outer;
+  const holeStrings = path.holes
+    .filter((h) => h.length >= 2)
+    .map((h) => pointsToSvgPath(h, true));
+  return [outer, ...holeStrings].filter(Boolean).join(' ');
+}
+
+/**
+ * Parses an SVG path `d` string into one or more subpath point arrays.
+ * Supports M/m, L/l, H/h, V/v, C/c, S/s, Q/q, T/t, A/a, Z/z.
+ */
+export function svgPathToSubpaths(d: string): Array<{ points: AnchorPoint[]; closed: boolean }> {
+  const tokens = d.match(/[a-zA-Z]|[-+]?(?:\d*\.\d+|\d+\.?)(?:[eE][-+]?\d+)?/g);
+  if (!tokens) return [];
+
+  const subpaths: Array<{ points: AnchorPoint[]; closed: boolean }> = [];
+  let current: AnchorPoint[] = [];
+  let closed = false;
+
+  let cx = 0;
+  let cy = 0;
+  let startX = 0;
+  let startY = 0;
+  let lastCmd = '';
+  let lastCtrlX = 0;
+  let lastCtrlY = 0;
+
+  let i = 0;
+  const isCmd = (t: string) => /^[a-zA-Z]$/.test(t);
+  const nextNum = () => (i < tokens.length && !isCmd(tokens[i]) ? parseFloat(tokens[i++]) : 0);
+
+  const flushSubpath = () => {
+    if (current.length > 0) {
+      // Remove duplicate closing vertex if coincident with start
+      if (closed && current.length > 1) {
+        const first = current[0];
+        const last = current[current.length - 1];
+        if (Math.hypot(last.x - first.x, last.y - first.y) < 0.01) {
+          if (last.handleIn) {
+            first.handleIn = last.handleIn;
+          }
+          current.pop();
+        }
+      }
+      subpaths.push({ points: current, closed });
+    }
+    current = [];
+    closed = false;
+  };
+
+  while (i < tokens.length) {
+    let cmd = tokens[i];
+    if (isCmd(cmd)) {
+      i++;
+    } else {
+      cmd = lastCmd === 'M' ? 'L' : lastCmd === 'm' ? 'l' : lastCmd;
+    }
+
+    const rel = cmd === cmd.toLowerCase();
+    const upper = cmd.toUpperCase();
+
+    switch (upper) {
+      case 'M': {
+        flushSubpath();
+        const x = nextNum() + (rel ? cx : 0);
+        const y = nextNum() + (rel ? cy : 0);
+        cx = x;
+        cy = y;
+        startX = x;
+        startY = y;
+        current.push({ x, y });
+        lastCmd = cmd;
+        while (i < tokens.length && !isCmd(tokens[i])) {
+          const lx = nextNum() + (rel ? cx : 0);
+          const ly = nextNum() + (rel ? cy : 0);
+          cx = lx;
+          cy = ly;
+          current.push({ x: lx, y: ly });
+          lastCmd = rel ? 'l' : 'L';
+        }
+        break;
+      }
+      case 'L': {
+        while (i < tokens.length && !isCmd(tokens[i])) {
+          const x = nextNum() + (rel ? cx : 0);
+          const y = nextNum() + (rel ? cy : 0);
+          cx = x;
+          cy = y;
+          current.push({ x, y });
+        }
+        lastCmd = cmd;
+        break;
+      }
+      case 'H': {
+        while (i < tokens.length && !isCmd(tokens[i])) {
+          const x = nextNum() + (rel ? cx : 0);
+          cx = x;
+          current.push({ x, y: cy });
+        }
+        lastCmd = cmd;
+        break;
+      }
+      case 'V': {
+        while (i < tokens.length && !isCmd(tokens[i])) {
+          const y = nextNum() + (rel ? cy : 0);
+          cy = y;
+          current.push({ x: cx, y });
+        }
+        lastCmd = cmd;
+        break;
+      }
+      case 'C': {
+        while (i < tokens.length && !isCmd(tokens[i])) {
+          const x1 = nextNum() + (rel ? cx : 0);
+          const y1 = nextNum() + (rel ? cy : 0);
+          const x2 = nextNum() + (rel ? cx : 0);
+          const y2 = nextNum() + (rel ? cy : 0);
+          const x = nextNum() + (rel ? cx : 0);
+          const y = nextNum() + (rel ? cy : 0);
+          if (current.length > 0) {
+            const prev = current[current.length - 1];
+            prev.handleOut = { dx: x1 - prev.x, dy: y1 - prev.y };
+          }
+          current.push({
+            x,
+            y,
+            handleIn: { dx: x2 - x, dy: y2 - y },
+            smooth: true,
+          });
+          lastCtrlX = x2;
+          lastCtrlY = y2;
+          cx = x;
+          cy = y;
+        }
+        lastCmd = cmd;
+        break;
+      }
+      case 'S': {
+        while (i < tokens.length && !isCmd(tokens[i])) {
+          const x1 =
+            lastCmd.toUpperCase() === 'C' || lastCmd.toUpperCase() === 'S'
+              ? 2 * cx - lastCtrlX
+              : cx;
+          const y1 =
+            lastCmd.toUpperCase() === 'C' || lastCmd.toUpperCase() === 'S'
+              ? 2 * cy - lastCtrlY
+              : cy;
+          const x2 = nextNum() + (rel ? cx : 0);
+          const y2 = nextNum() + (rel ? cy : 0);
+          const x = nextNum() + (rel ? cx : 0);
+          const y = nextNum() + (rel ? cy : 0);
+          if (current.length > 0) {
+            const prev = current[current.length - 1];
+            prev.handleOut = { dx: x1 - prev.x, dy: y1 - prev.y };
+          }
+          current.push({
+            x,
+            y,
+            handleIn: { dx: x2 - x, dy: y2 - y },
+            smooth: true,
+          });
+          lastCtrlX = x2;
+          lastCtrlY = y2;
+          cx = x;
+          cy = y;
+          lastCmd = cmd;
+        }
+        break;
+      }
+      case 'Q': {
+        while (i < tokens.length && !isCmd(tokens[i])) {
+          const qx = nextNum() + (rel ? cx : 0);
+          const qy = nextNum() + (rel ? cy : 0);
+          const x = nextNum() + (rel ? cx : 0);
+          const y = nextNum() + (rel ? cy : 0);
+          // Degree-elevate quadratic to cubic Bezier
+          const c1x = cx + (2 / 3) * (qx - cx);
+          const c1y = cy + (2 / 3) * (qy - cy);
+          const c2x = x + (2 / 3) * (qx - x);
+          const c2y = y + (2 / 3) * (qy - y);
+          if (current.length > 0) {
+            const prev = current[current.length - 1];
+            prev.handleOut = { dx: c1x - prev.x, dy: c1y - prev.y };
+          }
+          current.push({
+            x,
+            y,
+            handleIn: { dx: c2x - x, dy: c2y - y },
+            smooth: true,
+          });
+          lastCtrlX = qx;
+          lastCtrlY = qy;
+          cx = x;
+          cy = y;
+        }
+        lastCmd = cmd;
+        break;
+      }
+      case 'T': {
+        while (i < tokens.length && !isCmd(tokens[i])) {
+          const qx =
+            lastCmd.toUpperCase() === 'Q' || lastCmd.toUpperCase() === 'T'
+              ? 2 * cx - lastCtrlX
+              : cx;
+          const qy =
+            lastCmd.toUpperCase() === 'Q' || lastCmd.toUpperCase() === 'T'
+              ? 2 * cy - lastCtrlY
+              : cy;
+          const x = nextNum() + (rel ? cx : 0);
+          const y = nextNum() + (rel ? cy : 0);
+          const c1x = cx + (2 / 3) * (qx - cx);
+          const c1y = cy + (2 / 3) * (qy - cy);
+          const c2x = x + (2 / 3) * (qx - x);
+          const c2y = y + (2 / 3) * (qy - y);
+          if (current.length > 0) {
+            const prev = current[current.length - 1];
+            prev.handleOut = { dx: c1x - prev.x, dy: c1y - prev.y };
+          }
+          current.push({
+            x,
+            y,
+            handleIn: { dx: c2x - x, dy: c2y - y },
+            smooth: true,
+          });
+          lastCtrlX = qx;
+          lastCtrlY = qy;
+          cx = x;
+          cy = y;
+          lastCmd = cmd;
+        }
+        break;
+      }
+      case 'A': {
+        // Approximate elliptical arc as smooth bezier/line segments
+        while (i < tokens.length && !isCmd(tokens[i])) {
+          const rx = Math.abs(nextNum());
+          const ry = Math.abs(nextNum());
+          const rot = (nextNum() * Math.PI) / 180;
+          const largeArc = nextNum() !== 0;
+          const sweep = nextNum() !== 0;
+          const x = nextNum() + (rel ? cx : 0);
+          const y = nextNum() + (rel ? cy : 0);
+
+          if (rx === 0 || ry === 0) {
+            current.push({ x, y });
+          } else {
+            const segments = approximateArcToCubic(cx, cy, rx, ry, rot, largeArc, sweep, x, y);
+            for (const seg of segments) {
+              if (current.length > 0) {
+                const prev = current[current.length - 1];
+                prev.handleOut = { dx: seg.c1x - prev.x, dy: seg.c1y - prev.y };
+              }
+              current.push({
+                x: seg.x,
+                y: seg.y,
+                handleIn: { dx: seg.c2x - seg.x, dy: seg.c2y - seg.y },
+                smooth: true,
+              });
+            }
+          }
+          cx = x;
+          cy = y;
+        }
+        lastCmd = cmd;
+        break;
+      }
+      case 'Z': {
+        closed = true;
+        cx = startX;
+        cy = startY;
+        lastCmd = cmd;
+        break;
+      }
+      default: {
+        // Skip unknown tokens safely
+        i++;
+        break;
+      }
+    }
+  }
+
+  flushSubpath();
+  return subpaths;
+}
+
+function approximateArcToCubic(
+  x1: number,
+  y1: number,
+  rxIn: number,
+  ryIn: number,
+  phi: number,
+  fA: boolean,
+  fS: boolean,
+  x2: number,
+  y2: number
+) {
+  const cosPhi = Math.cos(phi);
+  const sinPhi = Math.sin(phi);
+  const dx2 = (x1 - x2) / 2;
+  const dy2 = (y1 - y2) / 2;
+  const x1p = cosPhi * dx2 + sinPhi * dy2;
+  const y1p = -sinPhi * dx2 + cosPhi * dy2;
+
+  let rx = rxIn;
+  let ry = ryIn;
+  const lambda = (x1p * x1p) / (rx * rx) + (y1p * y1p) / (ry * ry);
+  if (lambda > 1) {
+    const s = Math.sqrt(lambda);
+    rx *= s;
+    ry *= s;
+  }
+
+  const rx2 = rx * rx;
+  const ry2 = ry * ry;
+  const num = Math.max(0, rx2 * ry2 - rx2 * y1p * y1p - ry2 * x1p * x1p);
+  const den = rx2 * y1p * y1p + ry2 * x1p * x1p || 1;
+  const factor = (fA === fS ? -1 : 1) * Math.sqrt(num / den);
+  const cxp = factor * ((rx * y1p) / ry);
+  const cyp = factor * (-(ry * x1p) / rx);
+
+  const cx = cosPhi * cxp - sinPhi * cyp + (x1 + x2) / 2;
+  const cy = sinPhi * cxp + cosPhi * cyp + (y1 + y2) / 2;
+
+  const angle = (ux: number, uy: number, vx: number, vy: number) => {
+    const dot = ux * vx + uy * vy;
+    const len = Math.sqrt((ux * ux + uy * uy) * (vx * vx + vy * vy)) || 1;
+    const sign = ux * vy - uy * vx < 0 ? -1 : 1;
+    return sign * Math.acos(clamp(dot / len, -1, 1));
+  };
+
+  const theta1 = angle(1, 0, (x1p - cxp) / rx, (y1p - cyp) / ry);
+  let dTheta = angle(
+    (x1p - cxp) / rx,
+    (y1p - cyp) / ry,
+    (-x1p - cxp) / rx,
+    (-y1p - cyp) / ry
+  );
+  if (!fS && dTheta > 0) dTheta -= Math.PI * 2;
+  if (fS && dTheta < 0) dTheta += Math.PI * 2;
+
+  const segCount = Math.max(1, Math.ceil(Math.abs(dTheta) / (Math.PI / 2)));
+  const delta = dTheta / segCount;
+  const t = (4 / 3) * Math.tan(delta / 4);
+
+  const out: Array<{ c1x: number; c1y: number; c2x: number; c2y: number; x: number; y: number }> = [];
+  for (let s = 0; s < segCount; s++) {
+    const a1 = theta1 + s * delta;
+    const a2 = a1 + delta;
+    const cos1 = Math.cos(a1);
+    const sin1 = Math.sin(a1);
+    const cos2 = Math.cos(a2);
+    const sin2 = Math.sin(a2);
+
+    const p1x = cos1 - t * sin1;
+    const p1y = sin1 + t * cos1;
+    const p2x = cos2 + t * sin2;
+    const p2y = sin2 - t * cos2;
+
+    const mapPt = (px: number, py: number) => ({
+      x: cx + cosPhi * rx * px - sinPhi * ry * py,
+      y: cy + sinPhi * rx * px + cosPhi * ry * py,
+    });
+
+    const c1 = mapPt(p1x, p1y);
+    const c2 = mapPt(p2x, p2y);
+    const end = mapPt(cos2, sin2);
+    out.push({ c1x: c1.x, c1y: c1.y, c2x: c2.x, c2y: c2.y, x: end.x, y: end.y });
+  }
+  return out;
+}
+
+export function getPolygonVertices(
+  cx: number,
+  cy: number,
+  radius: number,
+  sides: number,
+  isStar: boolean,
+  innerRadius?: number
+): AnchorPoint[] {
+  const pts: AnchorPoint[] = [];
+  const count = isStar ? sides * 2 : sides;
+  const rInner = innerRadius ?? radius * 0.45;
+  for (let i = 0; i < count; i++) {
+    const angle = (Math.PI * 2 * i) / count - Math.PI / 2;
+    const r = isStar && i % 2 === 1 ? rInner : radius;
+    pts.push({
+      x: cx + Math.cos(angle) * r,
+      y: cy + Math.sin(angle) * r,
+    });
+  }
+  return pts;
+}
+
+export function convertObjectToPath(obj: VectorObject): VectorPath {
+  const base = {
+    id: obj.id,
+    name: obj.name,
+    fill: obj.fill,
+    gradient: obj.gradient ?? null,
+    stroke: obj.stroke,
+    strokeWidth: obj.strokeWidth,
+    strokeDash: obj.strokeDash,
+    strokeCap: obj.strokeCap,
+    strokeJoin: obj.strokeJoin,
+    blendMode: obj.blendMode,
+    blendMeta: obj.blendMeta ?? null,
+    effects: obj.effects,
+    opacity: obj.opacity,
+    rotation: obj.rotation,
+    visible: obj.visible,
+    locked: obj.locked,
+    layerId: obj.layerId,
+    groupId: obj.groupId,
+    clipGroupId: obj.clipGroupId,
+    isClipMask: obj.isClipMask,
+    type: 'path' as const,
+  };
+
+  if (obj.type === 'path') return obj;
+  if (obj.type === 'rect') {
+    const { x, y, width, height, rx } = obj;
+    const r = Math.min(Math.max(0, rx), width / 2, height / 2);
+    if (r > 0.5) {
+      const k = 0.5522847498 * r;
+      return {
+        ...base,
+        closed: true,
+        points: [
+          { x: x + r, y, handleIn: { dx: -k, dy: 0 }, smooth: true },
+          { x: x + width - r, y, handleOut: { dx: k, dy: 0 }, smooth: true },
+          { x: x + width, y: y + r, handleIn: { dx: 0, dy: -k }, smooth: true },
+          { x: x + width, y: y + height - r, handleOut: { dx: 0, dy: k }, smooth: true },
+          { x: x + width - r, y: y + height, handleIn: { dx: k, dy: 0 }, smooth: true },
+          { x: x + r, y: y + height, handleOut: { dx: -k, dy: 0 }, smooth: true },
+          { x, y: y + height - r, handleIn: { dx: 0, dy: k }, smooth: true },
+          { x, y: y + r, handleOut: { dx: 0, dy: -k }, smooth: true },
+        ],
+      };
+    }
+    return {
+      ...base,
+      closed: true,
+      points: [
+        { x, y },
+        { x: x + width, y },
+        { x: x + width, y: y + height },
+        { x, y: y + height },
+      ],
+    };
+  }
+  if (obj.type === 'ellipse') {
+    const { cx, cy, rx, ry } = obj;
+    const k = 0.5522847498;
+    const kx = rx * k;
+    const ky = ry * k;
+    return {
+      ...base,
+      closed: true,
+      points: [
+        { x: cx, y: cy - ry, handleIn: { dx: -kx, dy: 0 }, handleOut: { dx: kx, dy: 0 }, smooth: true },
+        { x: cx + rx, y: cy, handleIn: { dx: 0, dy: -ky }, handleOut: { dx: 0, dy: ky }, smooth: true },
+        { x: cx, y: cy + ry, handleIn: { dx: kx, dy: 0 }, handleOut: { dx: -kx, dy: 0 }, smooth: true },
+        { x: cx - rx, y: cy, handleIn: { dx: 0, dy: ky }, handleOut: { dx: 0, dy: -ky }, smooth: true },
+      ],
+    };
+  }
+  if (obj.type === 'polygon') {
+    return {
+      ...base,
+      closed: true,
+      points: getPolygonVertices(obj.cx, obj.cy, obj.radius, obj.sides, obj.isStar, obj.innerRadius),
+    };
+  }
+  if (obj.type === 'image' || obj.type === 'symbol') {
+    const { x, y, width, height } = obj;
+    return {
+      ...base,
+      closed: true,
+      points: [
+        { x, y },
+        { x: x + width, y },
+        { x: x + width, y: y + height },
+        { x, y: y + height },
+      ],
+    };
+  }
+  // text fallback bounding box path
+  const approxW = obj.text.length * obj.fontSize * 0.55;
+  const approxH = obj.fontSize;
+  return {
+    ...base,
+    closed: true,
+    points: [
+      { x: obj.x, y: obj.y - approxH },
+      { x: obj.x + approxW, y: obj.y - approxH },
+      { x: obj.x + approxW, y: obj.y },
+      { x: obj.x, y: obj.y },
+    ],
+  };
+}
+
+export function getObjectBounds(obj: VectorObject): BoundingBox {
+  if (obj.type === 'rect' || obj.type === 'image' || obj.type === 'symbol') {
+    return { x: obj.x, y: obj.y, width: obj.width, height: obj.height };
+  }
+  if (obj.type === 'ellipse') {
+    return {
+      x: obj.cx - obj.rx,
+      y: obj.cy - obj.ry,
+      width: obj.rx * 2,
+      height: obj.ry * 2,
+    };
+  }
+  if (obj.type === 'polygon') {
+    const pts = getPolygonVertices(obj.cx, obj.cy, obj.radius, obj.sides, obj.isStar, obj.innerRadius);
+    return getPointsBounds(pts);
+  }
+  if (obj.type === 'text') {
+    if (obj.typeMode === 'area') {
+      return {
+        x: obj.x,
+        y: obj.y,
+        width: Math.max(40, obj.boxWidth ?? 240),
+        height: Math.max(30, obj.boxHeight ?? 120),
+      };
+    }
+    if (obj.typeMode === 'onPath' && obj.pathPoints && obj.pathPoints.length >= 2) {
+      const pb = getPointsBounds(obj.pathPoints);
+      const pad = obj.fontSize * 0.65;
+      return {
+        x: round2(pb.x - pad),
+        y: round2(pb.y - pad),
+        width: round2(pb.width + pad * 2),
+        height: round2(pb.height + pad * 2),
+      };
+    }
+    const sx = Math.max(0.25, (obj.scaleX ?? 100) / 100);
+    const sy = Math.max(0.25, (obj.scaleY ?? 100) / 100);
+    if (obj.verticalText) {
+      const chars = Math.max(1, obj.text.replace(/\n/g, '').length);
+      const w = Math.max(20, obj.fontSize * sx * 1.15);
+      const h = Math.max(obj.fontSize, chars * obj.fontSize * (obj.lineHeight ?? 1.2) * sy);
+      return { x: obj.x, y: obj.y - obj.fontSize * 0.9, width: round2(w), height: round2(h) };
+    }
+    const lines = obj.text.split('\n');
+    const maxChars = Math.max(1, ...lines.map((l) => l.length));
+    const w = Math.max(24, maxChars * obj.fontSize * 0.56 * sx);
+    const lh = obj.fontSize * (obj.lineHeight ?? 1.25) * sy;
+    const h = Math.max(obj.fontSize * 1.15 * sy, obj.fontSize * 1.15 * sy + (lines.length - 1) * lh);
+    let bx = obj.x;
+    if (obj.textAlign === 'center') bx = obj.x - w / 2;
+    else if (obj.textAlign === 'right') bx = obj.x - w;
+    return { x: round2(bx), y: round2(obj.y - obj.fontSize * 0.9 * sy), width: round2(w), height: round2(h) };
+  }
+  return getPointsBounds(obj.points);
+}
+
+export function getPointsBounds(points: AnchorPoint[]): BoundingBox {
+  if (points.length === 0) return { x: 0, y: 0, width: 0, height: 0 };
+  let minX = Infinity;
+  let minY = Infinity;
+  let maxX = -Infinity;
+  let maxY = -Infinity;
+  for (const pt of points) {
+    minX = Math.min(minX, pt.x);
+    minY = Math.min(minY, pt.y);
+    maxX = Math.max(maxX, pt.x);
+    maxY = Math.max(maxY, pt.y);
+    if (pt.handleIn) {
+      minX = Math.min(minX, pt.x + pt.handleIn.dx);
+      minY = Math.min(minY, pt.y + pt.handleIn.dy);
+      maxX = Math.max(maxX, pt.x + pt.handleIn.dx);
+      maxY = Math.max(maxY, pt.y + pt.handleIn.dy);
+    }
+    if (pt.handleOut) {
+      minX = Math.min(minX, pt.x + pt.handleOut.dx);
+      minY = Math.min(minY, pt.y + pt.handleOut.dy);
+      maxX = Math.max(maxX, pt.x + pt.handleOut.dx);
+      maxY = Math.max(maxY, pt.y + pt.handleOut.dy);
+    }
+  }
+  return {
+    x: minX,
+    y: minY,
+    width: Math.max(1, maxX - minX),
+    height: Math.max(1, maxY - minY),
+  };
+}
+
+export function getMultiBounds(objects: VectorObject[]): BoundingBox | null {
+  if (objects.length === 0) return null;
+  let minX = Infinity;
+  let minY = Infinity;
+  let maxX = -Infinity;
+  let maxY = -Infinity;
+  for (const o of objects) {
+    const b = getObjectBounds(o);
+    minX = Math.min(minX, b.x);
+    minY = Math.min(minY, b.y);
+    maxX = Math.max(maxX, b.x + b.width);
+    maxY = Math.max(maxY, b.y + b.height);
+  }
+  return { x: minX, y: minY, width: maxX - minX, height: maxY - minY };
+}
+
+function transformExtrasByAffine(
+  obj: VectorObject,
+  mapPt: (x: number, y: number) => { x: number; y: number }
+): Pick<VectorObject, 'gradientMesh' | 'envelope'> {
+  let gradientMesh = obj.gradientMesh ?? null;
+  if (gradientMesh) {
+    gradientMesh = {
+      ...gradientMesh,
+      nodes: gradientMesh.nodes.map((n) => {
+        const mp = mapPt(n.x, n.y);
+        return { ...n, x: round2(mp.x), y: round2(mp.y) };
+      }),
+    };
+  }
+  let envelope = obj.envelope ?? null;
+  if (envelope) {
+    envelope = {
+      ...envelope,
+      controlPoints: envelope.controlPoints.map((p) => {
+        const mp = mapPt(p.x, p.y);
+        return { x: round2(mp.x), y: round2(mp.y) };
+      }),
+      sourceBounds: envelope.sourceBounds
+        ? (() => {
+            const p0 = mapPt(envelope.sourceBounds!.x, envelope.sourceBounds!.y);
+            const p1 = mapPt(
+              envelope.sourceBounds!.x + envelope.sourceBounds!.width,
+              envelope.sourceBounds!.y + envelope.sourceBounds!.height
+            );
+            return {
+              x: round2(Math.min(p0.x, p1.x)),
+              y: round2(Math.min(p0.y, p1.y)),
+              width: round2(Math.abs(p1.x - p0.x)),
+              height: round2(Math.abs(p1.y - p0.y)),
+            };
+          })()
+        : undefined,
+      sourceObject: envelope.sourceObject
+        ? {
+            ...envelope.sourceObject,
+            ...(envelope.sourceObject.type === 'path'
+              ? {
+                  points: envelope.sourceObject.points.map((pt) => {
+                    const mp = mapPt(pt.x, pt.y);
+                    return { ...pt, x: round2(mp.x), y: round2(mp.y) };
+                  }),
+                }
+              : {}),
+          }
+        : undefined,
+    };
+  }
+  return { gradientMesh, envelope };
+}
+
+export function translateObject(obj: VectorObject, dx: number, dy: number): VectorObject {
+  const extras = transformExtrasByAffine(obj, (x, y) => ({ x: x + dx, y: y + dy }));
+  if (obj.type === 'rect' || obj.type === 'image' || obj.type === 'symbol') {
+    return { ...obj, ...extras, x: obj.x + dx, y: obj.y + dy };
+  }
+  if (obj.type === 'ellipse') {
+    return { ...obj, ...extras, cx: obj.cx + dx, cy: obj.cy + dy };
+  }
+  if (obj.type === 'polygon') {
+    return { ...obj, ...extras, cx: obj.cx + dx, cy: obj.cy + dy };
+  }
+  if (obj.type === 'text') {
+    return {
+      ...obj,
+      x: obj.x + dx,
+      y: obj.y + dy,
+      pathPoints: obj.pathPoints?.map((p) => ({ ...p, x: p.x + dx, y: p.y + dy })),
+    };
+  }
+  return {
+    ...obj,
+    ...extras,
+    points: obj.points.map((p) => ({ ...p, x: p.x + dx, y: p.y + dy })),
+    holes: obj.holes?.map((ring) => ring.map((p) => ({ ...p, x: p.x + dx, y: p.y + dy }))),
+  };
+}
+
+export function scaleObjectToBounds(obj: VectorObject, newBox: BoundingBox): VectorObject {
+  const oldBox = getObjectBounds(obj);
+  const sx = oldBox.width > 0.001 ? newBox.width / oldBox.width : 1;
+  const sy = oldBox.height > 0.001 ? newBox.height / oldBox.height : 1;
+  const extras = transformExtrasByAffine(obj, (x, y) => ({
+    x: newBox.x + (x - oldBox.x) * sx,
+    y: newBox.y + (y - oldBox.y) * sy,
+  }));
+
+  if (obj.type === 'rect' || obj.type === 'image' || obj.type === 'symbol') {
+    return {
+      ...obj,
+      ...extras,
+      x: newBox.x,
+      y: newBox.y,
+      width: Math.max(4, newBox.width),
+      height: Math.max(4, newBox.height),
+    };
+  }
+  if (obj.type === 'ellipse') {
+    return {
+      ...obj,
+      ...extras,
+      cx: newBox.x + newBox.width / 2,
+      cy: newBox.y + newBox.height / 2,
+      rx: Math.max(1, newBox.width / 2),
+      ry: Math.max(1, newBox.height / 2),
+    };
+  }
+  if (obj.type === 'polygon') {
+    const avgScale = (sx + sy) / 2;
+    return {
+      ...obj,
+      ...extras,
+      cx: newBox.x + newBox.width / 2,
+      cy: newBox.y + newBox.height / 2,
+      radius: Math.max(4, obj.radius * avgScale),
+      innerRadius: obj.innerRadius ? Math.max(2, obj.innerRadius * avgScale) : undefined,
+    };
+  }
+  if (obj.type === 'text') {
+    if (obj.typeMode === 'area') {
+      return {
+        ...obj,
+        x: round2(newBox.x),
+        y: round2(newBox.y),
+        boxWidth: Math.max(40, round2(newBox.width)),
+        boxHeight: Math.max(30, round2(newBox.height)),
+      };
+    }
+    if (obj.typeMode === 'onPath' && obj.pathPoints && obj.pathPoints.length >= 2) {
+      const pb = getPointsBounds(obj.pathPoints);
+      const pad = obj.fontSize * 0.65;
+      const targetPb = {
+        x: newBox.x + pad,
+        y: newBox.y + pad,
+        width: Math.max(8, newBox.width - pad * 2),
+        height: Math.max(8, newBox.height - pad * 2),
+      };
+      const psx = pb.width > 0.001 ? targetPb.width / pb.width : 1;
+      const psy = pb.height > 0.001 ? targetPb.height / pb.height : 1;
+      const scaledPts = obj.pathPoints.map((p) => ({
+        ...p,
+        x: round2(targetPb.x + (p.x - pb.x) * psx),
+        y: round2(targetPb.y + (p.y - pb.y) * psy),
+        handleIn: p.handleIn ? { dx: round2(p.handleIn.dx * psx), dy: round2(p.handleIn.dy * psy) } : undefined,
+        handleOut: p.handleOut ? { dx: round2(p.handleOut.dx * psx), dy: round2(p.handleOut.dy * psy) } : undefined,
+      }));
+      return {
+        ...obj,
+        x: scaledPts[0].x,
+        y: scaledPts[0].y,
+        pathPoints: scaledPts,
+      };
+    }
+    return {
+      ...obj,
+      x: newBox.x,
+      y: newBox.y + newBox.height * 0.85,
+      fontSize: Math.max(8, round2(obj.fontSize * sy)),
+    };
+  }
+  return {
+    ...obj,
+    ...extras,
+    points: obj.points.map((p) => ({
+      ...p,
+      x: newBox.x + (p.x - oldBox.x) * sx,
+      y: newBox.y + (p.y - oldBox.y) * sy,
+      handleIn: p.handleIn ? { dx: p.handleIn.dx * sx, dy: p.handleIn.dy * sy } : undefined,
+      handleOut: p.handleOut ? { dx: p.handleOut.dx * sx, dy: p.handleOut.dy * sy } : undefined,
+    })),
+    holes: obj.holes?.map((ring) =>
+      ring.map((p) => ({
+        ...p,
+        x: newBox.x + (p.x - oldBox.x) * sx,
+        y: newBox.y + (p.y - oldBox.y) * sy,
+        handleIn: p.handleIn ? { dx: p.handleIn.dx * sx, dy: p.handleIn.dy * sy } : undefined,
+        handleOut: p.handleOut ? { dx: p.handleOut.dx * sx, dy: p.handleOut.dy * sy } : undefined,
+      }))
+    ),
+  };
+}
+
+export function alignObjects(
+  objects: VectorObject[],
+  selectedIds: string[],
+  mode: AlignMode,
+  artboard: Artboard,
+  referenceBox?: BoundingBox
+): VectorObject[] {
+  if (selectedIds.length === 0) return objects;
+  const selected = objects.filter((o) => selectedIds.includes(o.id));
+  if (selected.length === 0) return objects;
+
+  const targetBox: BoundingBox =
+    referenceBox ??
+    (selected.length === 1
+      ? { x: 0, y: 0, width: artboard.width, height: artboard.height }
+      : (getMultiBounds(selected) ?? { x: 0, y: 0, width: artboard.width, height: artboard.height }));
+
+  return objects.map((obj) => {
+    if (!selectedIds.includes(obj.id)) return obj;
+    const b = getObjectBounds(obj);
+    let dx = 0;
+    let dy = 0;
+    switch (mode) {
+      case 'left':
+        dx = targetBox.x - b.x;
+        break;
+      case 'center':
+        dx = targetBox.x + targetBox.width / 2 - (b.x + b.width / 2);
+        break;
+      case 'right':
+        dx = targetBox.x + targetBox.width - (b.x + b.width);
+        break;
+      case 'top':
+        dy = targetBox.y - b.y;
+        break;
+      case 'middle':
+        dy = targetBox.y + targetBox.height / 2 - (b.y + b.height / 2);
+        break;
+      case 'bottom':
+        dy = targetBox.y + targetBox.height - (b.y + b.height);
+        break;
+    }
+    return translateObject(obj, dx, dy);
+  });
+}
+
+export function flipObjects(
+  objects: VectorObject[],
+  selectedIds: string[],
+  axis: 'horizontal' | 'vertical'
+): VectorObject[] {
+  const selected = objects.filter((o) => selectedIds.includes(o.id));
+  const box = getMultiBounds(selected);
+  if (!box) return objects;
+
+  const cx = box.x + box.width / 2;
+  const cy = box.y + box.height / 2;
+
+  return objects.map((obj) => {
+    if (!selectedIds.includes(obj.id)) return obj;
+    const mirrorX = (x: number) => round2(2 * cx - x);
+    const mirrorY = (y: number) => round2(2 * cy - y);
+    const extras = transformExtrasByAffine(obj, (x, y) => ({
+      x: axis === 'horizontal' ? mirrorX(x) : x,
+      y: axis === 'vertical' ? mirrorY(y) : y,
+    }));
+
+    if (obj.type === 'path') {
+      const flipPts = (pts: AnchorPoint[]) =>
+        pts.map((p) => ({
+          ...p,
+          x: axis === 'horizontal' ? mirrorX(p.x) : p.x,
+          y: axis === 'vertical' ? mirrorY(p.y) : p.y,
+          handleIn: p.handleIn
+            ? {
+                dx: axis === 'horizontal' ? round2(-p.handleIn.dx) : p.handleIn.dx,
+                dy: axis === 'vertical' ? round2(-p.handleIn.dy) : p.handleIn.dy,
+              }
+            : undefined,
+          handleOut: p.handleOut
+            ? {
+                dx: axis === 'horizontal' ? round2(-p.handleOut.dx) : p.handleOut.dx,
+                dy: axis === 'vertical' ? round2(-p.handleOut.dy) : p.handleOut.dy,
+              }
+            : undefined,
+        }));
+      return {
+        ...obj,
+        ...extras,
+        rotation: obj.rotation ? round2(-obj.rotation) : 0,
+        points: flipPts(obj.points),
+        holes: obj.holes?.map(flipPts),
+      };
+    }
+
+    if (obj.type === 'text' && obj.typeMode === 'onPath' && obj.pathPoints) {
+      const flippedPts = obj.pathPoints.map((p) => ({
+        ...p,
+        x: axis === 'horizontal' ? mirrorX(p.x) : p.x,
+        y: axis === 'vertical' ? mirrorY(p.y) : p.y,
+        handleIn: p.handleIn
+          ? {
+              dx: axis === 'horizontal' ? round2(-p.handleIn.dx) : p.handleIn.dx,
+              dy: axis === 'vertical' ? round2(-p.handleIn.dy) : p.handleIn.dy,
+            }
+          : undefined,
+        handleOut: p.handleOut
+          ? {
+              dx: axis === 'horizontal' ? round2(-p.handleOut.dx) : p.handleOut.dx,
+              dy: axis === 'vertical' ? round2(-p.handleOut.dy) : p.handleOut.dy,
+            }
+          : undefined,
+      }));
+      return {
+        ...obj,
+        x: flippedPts[0]?.x ?? obj.x,
+        y: flippedPts[0]?.y ?? obj.y,
+        pathPoints: flippedPts,
+        pathFlip: !obj.pathFlip,
+      };
+    }
+
+    const ob = getObjectBounds(obj);
+    const ox = ob.x + ob.width / 2;
+    const oy = ob.y + ob.height / 2;
+    const dx = axis === 'horizontal' ? mirrorX(ox) - ox : 0;
+    const dy = axis === 'vertical' ? mirrorY(oy) - oy : 0;
+    const moved = translateObject(obj, dx, dy);
+    return {
+      ...moved,
+      ...extras,
+      rotation: moved.rotation ? round2((360 - moved.rotation) % 360) : 0,
+    };
+  });
+}
+
+export function toggleAnchorSmooth(path: VectorPath, pointIdx: number): VectorPath {
+  const pts = path.points;
+  const target = pts[pointIdx];
+  if (!target) return path;
+
+  const hasHandles = Boolean(target.handleIn || target.handleOut);
+  if (hasHandles) {
+    return {
+      ...path,
+      points: pts.map((p, idx) =>
+        idx === pointIdx ? { x: p.x, y: p.y, smooth: false } : p
+      ),
+    };
+  }
+
+  const prev = pts[(pointIdx - 1 + pts.length) % pts.length];
+  const next = pts[(pointIdx + 1) % pts.length];
+  const tx = round2((next.x - prev.x) * 0.22);
+  const ty = round2((next.y - prev.y) * 0.22);
+  return {
+    ...path,
+    points: pts.map((p, idx) =>
+      idx === pointIdx
+        ? {
+            ...p,
+            smooth: true,
+            handleIn: idx > 0 || path.closed ? { dx: -tx, dy: -ty } : undefined,
+            handleOut: idx < pts.length - 1 || path.closed ? { dx: tx, dy: ty } : undefined,
+          }
+        : p
+    ),
+  };
+}
+
+export function deleteAnchorPoint(path: VectorPath, pointIdx: number): VectorPath {
+  const minPts = path.closed ? 3 : 2;
+  if (path.points.length <= minPts) return path;
+  return {
+    ...path,
+    points: path.points.filter((_, idx) => idx !== pointIdx),
+  };
+}
+
+export function insertAnchorPoint(path: VectorPath, segmentIdx: number): VectorPath {
+  const pts = path.points;
+  if (pts.length < 2) return path;
+  const aIdx = segmentIdx % pts.length;
+  const bIdx = (segmentIdx + 1) % pts.length;
+  if (!path.closed && bIdx === 0) return path;
+
+  const a = pts[aIdx];
+  const b = pts[bIdx];
+
+  const nextPts = pts.map((p) => ({ ...p }));
+  let midAnchor: AnchorPoint;
+
+  if (a.handleOut || b.handleIn) {
+    // De Casteljau split at t = 0.5
+    const p0 = { x: a.x, y: a.y };
+    const p1 = { x: a.x + (a.handleOut?.dx ?? 0), y: a.y + (a.handleOut?.dy ?? 0) };
+    const p2 = { x: b.x + (b.handleIn?.dx ?? 0), y: b.y + (b.handleIn?.dy ?? 0) };
+    const p3 = { x: b.x, y: b.y };
+
+    const q0 = { x: (p0.x + p1.x) / 2, y: (p0.y + p1.y) / 2 };
+    const q1 = { x: (p1.x + p2.x) / 2, y: (p1.y + p2.y) / 2 };
+    const q2 = { x: (p2.x + p3.x) / 2, y: (p2.y + p3.y) / 2 };
+
+    const r0 = { x: (q0.x + q1.x) / 2, y: (q0.y + q1.y) / 2 };
+    const r1 = { x: (q1.x + q2.x) / 2, y: (q1.y + q2.y) / 2 };
+    const m = { x: round2((r0.x + r1.x) / 2), y: round2((r0.y + r1.y) / 2) };
+
+    nextPts[aIdx].handleOut = { dx: round2(q0.x - p0.x), dy: round2(q0.y - p0.y) };
+    nextPts[bIdx].handleIn = { dx: round2(q2.x - p3.x), dy: round2(q2.y - p3.y) };
+    midAnchor = {
+      x: m.x,
+      y: m.y,
+      handleIn: { dx: round2(r0.x - m.x), dy: round2(r0.y - m.y) },
+      handleOut: { dx: round2(r1.x - m.x), dy: round2(r1.y - m.y) },
+      smooth: true,
+    };
+  } else {
+    midAnchor = {
+      x: round2((a.x + b.x) / 2),
+      y: round2((a.y + b.y) / 2),
+      smooth: false,
+    };
+  }
+
+  nextPts.splice(aIdx + 1, 0, midAnchor);
+  return { ...path, points: nextPts };
+}
+
+export function arrangeObjects(
+  objects: VectorObject[],
+  selectedIds: string[],
+  mode: ArrangeMode
+): VectorObject[] {
+  if (selectedIds.length === 0) return objects;
+  const selSet = new Set(selectedIds);
+  if (mode === 'front') {
+    const nonSel = objects.filter((o) => !selSet.has(o.id));
+    const sel = objects.filter((o) => selSet.has(o.id));
+    return [...nonSel, ...sel];
+  }
+  if (mode === 'back') {
+    const nonSel = objects.filter((o) => !selSet.has(o.id));
+    const sel = objects.filter((o) => selSet.has(o.id));
+    return [...sel, ...nonSel];
+  }
+  const next = [...objects];
+  if (mode === 'forward') {
+    for (let i = next.length - 2; i >= 0; i--) {
+      if (selSet.has(next[i].id) && !selSet.has(next[i + 1].id)) {
+        const tmp = next[i];
+        next[i] = next[i + 1];
+        next[i + 1] = tmp;
+      }
+    }
+    return next;
+  }
+  // backward
+  for (let i = 1; i < next.length; i++) {
+    if (selSet.has(next[i].id) && !selSet.has(next[i - 1].id)) {
+      const tmp = next[i];
+      next[i] = next[i - 1];
+      next[i - 1] = tmp;
+    }
+  }
+  return next;
+}
+
+export function splitPathAtSegment(path: VectorPath, segmentIdx: number): VectorPath[] {
+  const withMid = insertAnchorPoint(path, segmentIdx);
+  if (withMid.points.length <= path.points.length) return [path];
+
+  const splitIdx = (segmentIdx % path.points.length) + 1;
+  const pts = withMid.points;
+
+  if (path.closed) {
+    // Open the closed path starting & ending at the newly cut point
+    const splitPt = pts[splitIdx];
+    const startPt: AnchorPoint = {
+      x: splitPt.x,
+      y: splitPt.y,
+      handleOut: splitPt.handleOut,
+      smooth: false,
+    };
+    const endPt: AnchorPoint = {
+      x: splitPt.x,
+      y: splitPt.y,
+      handleIn: splitPt.handleIn,
+      smooth: false,
+    };
+    const reordered: AnchorPoint[] = [
+      startPt,
+      ...pts.slice(splitIdx + 1),
+      ...pts.slice(0, splitIdx),
+      endPt,
+    ];
+    return [
+      {
+        ...path,
+        closed: false,
+        holes: undefined,
+        points: reordered,
+      },
+    ];
+  }
+
+  // Open path: split into two separate open paths
+  const splitPt = pts[splitIdx];
+  const leftPts: AnchorPoint[] = [
+    ...pts.slice(0, splitIdx),
+    { x: splitPt.x, y: splitPt.y, handleIn: splitPt.handleIn, smooth: false },
+  ];
+  const rightPts: AnchorPoint[] = [
+    { x: splitPt.x, y: splitPt.y, handleOut: splitPt.handleOut, smooth: false },
+    ...pts.slice(splitIdx + 1),
+  ];
+
+  const first: VectorPath = {
+    ...path,
+    name: `${path.name} (Bagian 1)`,
+    points: leftPts,
+    closed: false,
+  };
+  const second: VectorPath = {
+    ...path,
+    id: uid('cut'),
+    name: `${path.name} (Bagian 2)`,
+    points: rightPts,
+    closed: false,
+  };
+  return [first, second];
+}
+
+export function createOffsetPath(obj: VectorObject, offsetPx: number): VectorPath | null {
+  if (offsetPx === 0) return null;
+  if (obj.type === 'rect') {
+    const nextW = Math.max(4, obj.width + offsetPx * 2);
+    const nextH = Math.max(4, obj.height + offsetPx * 2);
+    const nextRx = Math.max(0, obj.rx > 0 ? obj.rx + offsetPx : offsetPx > 0 ? 0 : 0);
+    return convertObjectToPath({
+      ...obj,
+      id: uid('offset'),
+      name: `${obj.name} (Offset ${offsetPx > 0 ? '+' : ''}${offsetPx})`,
+      x: round2(obj.x - offsetPx),
+      y: round2(obj.y - offsetPx),
+      width: round2(nextW),
+      height: round2(nextH),
+      rx: round2(nextRx),
+    });
+  }
+  if (obj.type === 'ellipse') {
+    return convertObjectToPath({
+      ...obj,
+      id: uid('offset'),
+      name: `${obj.name} (Offset ${offsetPx > 0 ? '+' : ''}${offsetPx})`,
+      rx: round2(Math.max(2, obj.rx + offsetPx)),
+      ry: round2(Math.max(2, obj.ry + offsetPx)),
+    });
+  }
+
+  const pathObj = convertObjectToPath(obj);
+  const pts = pathObj.points;
+  if (pts.length < 3) return null;
+
+  // Signed shoelace area to ensure outward normal regardless of CW/CCW winding
+  let signedArea = 0;
+  for (let i = 0; i < pts.length; i++) {
+    const a = pts[i];
+    const b = pts[(i + 1) % pts.length];
+    signedArea += a.x * b.y - b.x * a.y;
+  }
+  // In screen coordinates (+y down), signedArea > 0 means clockwise; outward normal is (+dy, -dx)
+  const dir = signedArea >= 0 ? 1 : -1;
+
+  const offsetPts: AnchorPoint[] = pts.map((curr, i) => {
+    const prev = pts[(i - 1 + pts.length) % pts.length];
+    const next = pts[(i + 1) % pts.length];
+
+    const e1x = curr.x - prev.x;
+    const e1y = curr.y - prev.y;
+    const l1 = Math.hypot(e1x, e1y) || 1;
+    const n1x = (dir * e1y) / l1;
+    const n1y = (-dir * e1x) / l1;
+
+    const e2x = next.x - curr.x;
+    const e2y = next.y - curr.y;
+    const l2 = Math.hypot(e2x, e2y) || 1;
+    const n2x = (dir * e2y) / l2;
+    const n2y = (-dir * e2x) / l2;
+
+    const bx = n1x + n2x;
+    const by = n1y + n2y;
+    const bLen = Math.hypot(bx, by);
+    if (bLen < 0.001) {
+      return {
+        ...curr,
+        x: round2(curr.x + n1x * offsetPx),
+        y: round2(curr.y + n1y * offsetPx),
+      };
+    }
+    const nx = bx / bLen;
+    const ny = by / bLen;
+    const dot = clamp(nx * n1x + ny * n1y, 0.35, 1);
+    const miterScale = offsetPx / dot;
+
+    return {
+      ...curr,
+      x: round2(curr.x + nx * miterScale),
+      y: round2(curr.y + ny * miterScale),
+    };
+  });
+
+  return {
+    ...pathObj,
+    id: uid('offset'),
+    name: `${obj.name} (Offset ${offsetPx > 0 ? '+' : ''}${offsetPx})`,
+    points: offsetPts,
+  };
+}
+
+function perpendicularDistance(
+  p: { x: number; y: number },
+  a: { x: number; y: number },
+  b: { x: number; y: number }
+): number {
+  const dx = b.x - a.x;
+  const dy = b.y - a.y;
+  const lenSq = dx * dx + dy * dy;
+  if (lenSq === 0) return Math.hypot(p.x - a.x, p.y - a.y);
+  return Math.abs(dy * p.x - dx * p.y + b.x * a.y - b.y * a.x) / Math.sqrt(lenSq);
+}
+
+function rdpAnchorSimplify(pts: AnchorPoint[], eps: number): AnchorPoint[] {
+  if (pts.length <= 2) return pts;
+  let maxDist = 0;
+  let maxIdx = 0;
+  const end = pts.length - 1;
+  for (let i = 1; i < end; i++) {
+    const d = perpendicularDistance(pts[i], pts[0], pts[end]);
+    if (d > maxDist) {
+      maxDist = d;
+      maxIdx = i;
+    }
+  }
+  if (maxDist > eps) {
+    const left = rdpAnchorSimplify(pts.slice(0, maxIdx + 1), eps);
+    const right = rdpAnchorSimplify(pts.slice(maxIdx), eps);
+    return [...left.slice(0, -1), ...right];
+  }
+  return [pts[0], pts[end]];
+}
+
+export function simplifyPath(path: VectorPath, tolerance = 4): VectorPath {
+  const minPts = path.closed ? 3 : 2;
+  if (path.points.length <= minPts) return path;
+
+  const workPts = path.closed ? [...path.points, path.points[0]] : path.points;
+  let simplified = rdpAnchorSimplify(workPts, Math.max(0.5, tolerance));
+  if (path.closed && simplified.length > 1) {
+    simplified = simplified.slice(0, -1);
+  }
+  if (simplified.length < minPts) {
+    simplified = path.points.slice(0, minPts);
+  }
+
+  const tension = 0.2;
+  const refit: AnchorPoint[] = simplified.map((pt, i) => {
+    const n = simplified.length;
+    if (!path.closed && (i === 0 || i === n - 1)) {
+      return { x: round2(pt.x), y: round2(pt.y), smooth: false };
+    }
+    const prev = simplified[(i - 1 + n) % n];
+    const next = simplified[(i + 1) % n];
+    const tx = round2((next.x - prev.x) * tension);
+    const ty = round2((next.y - prev.y) * tension);
+    return {
+      x: round2(pt.x),
+      y: round2(pt.y),
+      smooth: true,
+      handleIn: { dx: -tx, dy: -ty },
+      handleOut: { dx: tx, dy: ty },
+    };
+  });
+
+  return {
+    ...path,
+    points: refit,
+  };
+}
+
+export function reversePathDirection(path: VectorPath): VectorPath {
+  const reverseRing = (ring: AnchorPoint[]): AnchorPoint[] =>
+    [...ring].reverse().map((p) => ({
+      ...p,
+      handleIn: p.handleOut ? { ...p.handleOut } : undefined,
+      handleOut: p.handleIn ? { ...p.handleIn } : undefined,
+    }));
+
+  return {
+    ...path,
+    points: reverseRing(path.points),
+    holes: path.holes?.map(reverseRing),
+  };
+}
+
+export function closePath(path: VectorPath): VectorPath {
+  if (path.closed) return path;
+  if (path.points.length < 2) return path;
+  const pts = [...path.points];
+  const first = pts[0];
+  const last = pts[pts.length - 1];
+  if (pts.length > 2 && Math.hypot(last.x - first.x, last.y - first.y) < 1) {
+    pts[0] = {
+      ...first,
+      handleIn: last.handleIn ?? first.handleIn,
+    };
+    pts.pop();
+  }
+  return {
+    ...path,
+    points: pts,
+    closed: true,
+  };
+}
+
+export function openPath(path: VectorPath): VectorPath {
+  if (!path.closed) return path;
+  return {
+    ...path,
+    closed: false,
+    holes: undefined,
+  };
+}
+
+export function averageAnchorPoints(
+  path: VectorPath,
+  pointIndices?: number[],
+  axis: 'both' | 'horizontal' | 'vertical' = 'both'
+): VectorPath {
+  const indices =
+    pointIndices && pointIndices.length > 0
+      ? pointIndices.filter((i) => i >= 0 && i < path.points.length)
+      : path.points.map((_, i) => i);
+
+  if (indices.length < 2) return path;
+  const avgX = round2(indices.reduce((sum, idx) => sum + path.points[idx].x, 0) / indices.length);
+  const avgY = round2(indices.reduce((sum, idx) => sum + path.points[idx].y, 0) / indices.length);
+  const idxSet = new Set(indices);
+
+  return {
+    ...path,
+    points: path.points.map((p, i) =>
+      idxSet.has(i)
+        ? {
+            ...p,
+            x: axis === 'vertical' ? p.x : avgX,
+            y: axis === 'horizontal' ? p.y : avgY,
+          }
+        : p
+    ),
+  };
+}
+
+export function joinSelectedPaths(
+  objects: VectorObject[],
+  selectedIds: string[]
+): { objects: VectorObject[]; newSelectedIds: string[] } {
+  const selectedPaths = objects.filter(
+    (o): o is VectorPath => selectedIds.includes(o.id) && o.type === 'path'
+  );
+  if (selectedPaths.length === 0) {
+    return { objects, newSelectedIds: selectedIds };
+  }
+
+  // Single open path: close it
+  if (selectedPaths.length === 1) {
+    const single = selectedPaths[0];
+    if (single.closed) return { objects, newSelectedIds: selectedIds };
+    const closed = closePath(single);
+    return {
+      objects: objects.map((o) => (o.id === single.id ? closed : o)),
+      newSelectedIds: [closed.id],
+    };
+  }
+
+  // Multiple open paths: connect closest endpoints greedily
+  const openPaths = selectedPaths.filter((p) => !p.closed && p.points.length >= 2);
+  if (openPaths.length < 2) {
+    return { objects, newSelectedIds: selectedIds };
+  }
+
+  const remaining = [...openPaths];
+  const first = remaining.shift()!;
+  let mergedPts: AnchorPoint[] = first.points.map((p) => ({ ...p }));
+
+  while (remaining.length > 0) {
+    const tail = mergedPts[mergedPts.length - 1];
+    const head = mergedPts[0];
+    let bestIdx = 0;
+    let bestMode: 'tail-start' | 'tail-end' | 'head-start' | 'head-end' = 'tail-start';
+    let bestDist = Infinity;
+
+    remaining.forEach((cand, idx) => {
+      const cStart = cand.points[0];
+      const cEnd = cand.points[cand.points.length - 1];
+      const dTS = Math.hypot(tail.x - cStart.x, tail.y - cStart.y);
+      const dTE = Math.hypot(tail.x - cEnd.x, tail.y - cEnd.y);
+      const dHS = Math.hypot(head.x - cStart.x, head.y - cStart.y);
+      const dHE = Math.hypot(head.x - cEnd.x, head.y - cEnd.y);
+
+      if (dTS < bestDist) {
+        bestDist = dTS;
+        bestIdx = idx;
+        bestMode = 'tail-start';
+      }
+      if (dTE < bestDist) {
+        bestDist = dTE;
+        bestIdx = idx;
+        bestMode = 'tail-end';
+      }
+      if (dHS < bestDist) {
+        bestDist = dHS;
+        bestIdx = idx;
+        bestMode = 'head-start';
+      }
+      if (dHE < bestDist) {
+        bestDist = dHE;
+        bestIdx = idx;
+        bestMode = 'head-end';
+      }
+    });
+
+    const chosen = remaining.splice(bestIdx, 1)[0];
+    const revChosen = reversePathDirection(chosen).points;
+
+    if (bestMode === 'tail-start') {
+      const pts = chosen.points.map((p) => ({ ...p }));
+      if (Math.hypot(tail.x - pts[0].x, tail.y - pts[0].y) < 1.5) {
+        mergedPts[mergedPts.length - 1] = {
+          ...tail,
+          handleOut: pts[0].handleOut ?? tail.handleOut,
+        };
+        mergedPts.push(...pts.slice(1));
+      } else {
+        mergedPts.push(...pts);
+      }
+    } else if (bestMode === 'tail-end') {
+      if (Math.hypot(tail.x - revChosen[0].x, tail.y - revChosen[0].y) < 1.5) {
+        mergedPts[mergedPts.length - 1] = {
+          ...tail,
+          handleOut: revChosen[0].handleOut ?? tail.handleOut,
+        };
+        mergedPts.push(...revChosen.slice(1));
+      } else {
+        mergedPts.push(...revChosen);
+      }
+    } else if (bestMode === 'head-end') {
+      const pts = chosen.points.map((p) => ({ ...p }));
+      if (Math.hypot(head.x - pts[pts.length - 1].x, head.y - pts[pts.length - 1].y) < 1.5) {
+        mergedPts[0] = {
+          ...head,
+          handleIn: pts[pts.length - 1].handleIn ?? head.handleIn,
+        };
+        mergedPts = [...pts.slice(0, -1), ...mergedPts];
+      } else {
+        mergedPts = [...pts, ...mergedPts];
+      }
+    } else {
+      // head-start
+      if (Math.hypot(head.x - revChosen[revChosen.length - 1].x, head.y - revChosen[revChosen.length - 1].y) < 1.5) {
+        mergedPts[0] = {
+          ...head,
+          handleIn: revChosen[revChosen.length - 1].handleIn ?? head.handleIn,
+        };
+        mergedPts = [...revChosen.slice(0, -1), ...mergedPts];
+      } else {
+        mergedPts = [...revChosen, ...mergedPts];
+      }
+    }
+  }
+
+  const joinedIds = new Set(openPaths.map((p) => p.id));
+  const joinedPath: VectorPath = {
+    ...first,
+    id: uid('join'),
+    name: `${first.name} (Gabung)`,
+    points: mergedPts,
+    closed: false,
+  };
+
+  const firstIdx = objects.findIndex((o) => joinedIds.has(o.id));
+  const cleaned = objects.filter((o) => !joinedIds.has(o.id));
+  const insertAt = Math.min(cleaned.length, Math.max(0, firstIdx));
+  const nextObjects = [
+    ...cleaned.slice(0, insertAt),
+    joinedPath,
+    ...cleaned.slice(insertAt),
+  ];
+
+  return {
+    objects: nextObjects,
+    newSelectedIds: [joinedPath.id],
+  };
+}
+
