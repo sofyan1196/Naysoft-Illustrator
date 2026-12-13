@@ -18,6 +18,8 @@ import {
   wrapAreaTextLines,
 } from './typography';
 import { getPrintSettings } from './prepress';
+import { getIccProfile } from './colorManagement';
+import { serializeProjectDocument } from './documentSerializer';
 import {
   expandPatternFillToObjects,
   getDocPatterns,
@@ -29,6 +31,8 @@ import { PatternSwatch, SymbolDefinition } from './types';
 export interface PrintExportOptions {
   includePrintMarks?: boolean;
   includeBleed?: boolean;
+  pdfxStandard?: 'PDF/X-1a:2001' | 'PDF/X-4';
+  pltCutOnly?: boolean;
 }
 
 function escapeXml(str: string): string {
@@ -513,7 +517,7 @@ export function exportToSvg(
 }
 
 export function exportToJson(doc: VectorDocument): string {
-  return JSON.stringify(doc, null, 2);
+  return JSON.stringify(serializeProjectDocument(doc), null, 2);
 }
 
 /**
@@ -527,6 +531,18 @@ export function exportToAi(doc: VectorDocument, options?: PrintExportOptions): U
 
 export function exportToPdf(doc: VectorDocument, options?: PrintExportOptions): Uint8Array {
   return buildPdfDocument(doc, false, options);
+}
+
+export function exportToPdfX(
+  doc: VectorDocument,
+  standard: 'PDF/X-1a:2001' | 'PDF/X-4' = 'PDF/X-1a:2001',
+  options?: PrintExportOptions
+): Uint8Array {
+  return buildPdfDocument(doc, false, {
+    ...options,
+    includeBleed: true,
+    pdfxStandard: standard,
+  });
 }
 
 function buildPageStream(
@@ -854,6 +870,8 @@ function buildPdfDocument(
   const includeMarks = Boolean(options?.includePrintMarks);
   const bleedPx = includeMarks || options?.includeBleed ? Math.max(0, ps.bleedPx) : 0;
   const markPad = includeMarks ? Math.max(26, bleedPx + 22) : bleedPx;
+  const pdfxStandard = options?.pdfxStandard;
+  const icc = getIccProfile(ps.iccProfileId, doc.customIccProfiles);
 
   const objects: string[] = [];
   // 1: Catalog, 2: Pages, 3: Font, 4: ExtGState (/GSop for Overprint)
@@ -878,15 +896,28 @@ function buildPdfDocument(
     );
   }
 
+  let infoObjNum: number | null = null;
+  const extraObjects: string[] = [];
+  let outputIntentClause = '';
+  if (pdfxStandard) {
+    const escStr = (s: string) => s.replace(/\\/g, '\\\\').replace(/\(/g, '\\(').replace(/\)/g, '\\)');
+    infoObjNum = nextNum++;
+    extraObjects.push(
+      `${infoObjNum} 0 obj\n<< /Title (${escStr(doc.title)}) /Creator (VektorAI Studio) /Producer (VektorAI Studio PDF/X Engine) /GTS_PDFXVersion (${pdfxStandard}) /Trapped /False >>\nendobj\n`
+    );
+    outputIntentClause = ` /OutputIntents [<< /Type /OutputIntent /S /GTS_PDFX /OutputConditionIdentifier (${escStr(icc.name)}) /Info (${escStr(icc.name)} - ${icc.colorSpace}) /RegistryName (http://www.color.org) >>]`;
+  }
+
   objects.push(
-    `1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n`,
+    `1 0 obj\n<< /Type /Catalog /Pages 2 0 R${outputIntentClause} >>\nendobj\n`,
     `2 0 obj\n<< /Type /Pages /Kids [${pageObjNums.map((n) => `${n} 0 R`).join(' ')}] /Count ${pages.length} >>\nendobj\n`,
     `3 0 obj\n<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>\nendobj\n`,
     `4 0 obj\n<< /Type /ExtGState /OP true /op true /OPM 1 >>\nendobj\n`,
-    ...pageEntries
+    ...pageEntries,
+    ...extraObjects
   );
 
-  let pdf = `%PDF-1.4\n%Adobe Illustrator Compatible Document (VektorAI Studio)\n`;
+  let pdf = `%PDF-1.4\n%Adobe Illustrator Compatible Document (VektorAI Studio${pdfxStandard ? ` ${pdfxStandard}` : ''})\n`;
   const offsets: number[] = [0];
 
   for (const obj of objects) {
@@ -899,7 +930,8 @@ function buildPdfDocument(
   for (let i = 1; i < offsets.length; i++) {
     pdf += `${String(offsets[i]).padStart(10, '0')} 00000 n \n`;
   }
-  pdf += `trailer\n<< /Size ${objects.length + 1} /Root 1 0 R >>\nstartxref\n${xrefOffset}\n%%EOF\n`;
+  const infoTrailer = infoObjNum ? ` /Info ${infoObjNum} 0 R` : '';
+  pdf += `trailer\n<< /Size ${objects.length + 1} /Root 1 0 R${infoTrailer} >>\nstartxref\n${xrefOffset}\n%%EOF\n`;
   if (includeAiProject) {
     const encodedProject = encodeURIComponent(JSON.stringify(doc));
     pdf += `%VEKTORAI_JSON:${encodedProject}\n`;
@@ -907,3 +939,333 @@ function buildPdfDocument(
 
   return new TextEncoder().encode(pdf);
 }
+
+// ============================================================================
+// AutoCAD DXF R12 Vector Exporter
+// ============================================================================
+
+function samplePathRingForDxf(
+  pts: Array<{ x: number; y: number; handleIn?: { dx: number; dy: number }; handleOut?: { dx: number; dy: number } }>,
+  closed: boolean,
+  stepsPerCurve = 10
+): Array<{ x: number; y: number }> {
+  if (pts.length === 0) return [];
+  if (pts.length === 1) return [{ x: pts[0].x, y: pts[0].y }];
+  const out: Array<{ x: number; y: number }> = [{ x: pts[0].x, y: pts[0].y }];
+  const segCount = closed ? pts.length : pts.length - 1;
+  for (let i = 0; i < segCount; i++) {
+    const a = pts[i];
+    const b = pts[(i + 1) % pts.length];
+    if (a.handleOut || b.handleIn) {
+      const p0x = a.x;
+      const p0y = a.y;
+      const p1x = a.x + (a.handleOut?.dx ?? 0);
+      const p1y = a.y + (a.handleOut?.dy ?? 0);
+      const p2x = b.x + (b.handleIn?.dx ?? 0);
+      const p2y = b.y + (b.handleIn?.dy ?? 0);
+      const p3x = b.x;
+      const p3y = b.y;
+      for (let s = 1; s <= stepsPerCurve; s++) {
+        const t = s / stepsPerCurve;
+        const u = 1 - t;
+        const x =
+          u * u * u * p0x +
+          3 * u * u * t * p1x +
+          3 * u * t * t * p2x +
+          t * t * t * p3x;
+        const y =
+          u * u * u * p0y +
+          3 * u * u * t * p1y +
+          3 * u * t * t * p2y +
+          t * t * t * p3y;
+        out.push({ x: round2(x), y: round2(y) });
+      }
+    } else {
+      out.push({ x: round2(b.x), y: round2(b.y) });
+    }
+  }
+  return out;
+}
+
+function hexToDxfAci(hex?: string | null): number {
+  if (!hex) return 7;
+  const clean = hex.replace('#', '');
+  if (clean.length < 6) return 7;
+  const r = parseInt(clean.slice(0, 2), 16);
+  const g = parseInt(clean.slice(2, 4), 16);
+  const b = parseInt(clean.slice(4, 6), 16);
+  if (r > 180 && g < 90 && b < 90) return 1; // Red
+  if (r > 180 && g > 180 && b < 90) return 2; // Yellow
+  if (r < 90 && g > 170 && b < 90) return 3; // Green
+  if (r < 90 && g > 170 && b > 170) return 4; // Cyan
+  if (r < 90 && g < 120 && b > 170) return 5; // Blue
+  if (r > 170 && g < 90 && b > 170) return 6; // Magenta
+  if (r > 200 && g > 110 && b < 80) return 30; // Orange
+  return 7; // White/Black contrast
+}
+
+export function exportToDxf(doc: VectorDocument): string {
+  const abH = doc.artboard.height || 640;
+  const abW = doc.artboard.width || 900;
+  const layerMap = new Map(doc.layers.map((l) => [l.id, l.name.replace(/[^a-zA-Z0-9_-]/g, '_') || 'Layer_1']));
+  const lines: string[] = [
+    '0',
+    'SECTION',
+    '2',
+    'HEADER',
+    '9',
+    '$ACADVER',
+    '1',
+    'AC1009',
+    '9',
+    '$EXTMIN',
+    '10',
+    '0.0',
+    '20',
+    '0.0',
+    '9',
+    '$EXTMAX',
+    '10',
+    String(round2(abW)),
+    '20',
+    String(round2(abH)),
+    '0',
+    'ENDSEC',
+    '0',
+    'SECTION',
+    '2',
+    'TABLES',
+    '0',
+    'TABLE',
+    '2',
+    'LAYER',
+    '70',
+    String(doc.layers.length),
+  ];
+
+  for (const layer of doc.layers) {
+    const lname = layerMap.get(layer.id) ?? 'Layer_1';
+    lines.push('0', 'LAYER', '2', lname, '70', layer.visible ? '0' : '1', '62', String(hexToDxfAci(layer.color)), '6', 'CONTINUOUS');
+  }
+
+  lines.push('0', 'ENDTAB', '0', 'ENDSEC', '0', 'SECTION', '2', 'ENTITIES');
+
+  const emitPolyline = (
+    pts: Array<{ x: number; y: number }>,
+    closed: boolean,
+    layerName: string,
+    aci: number
+  ) => {
+    if (pts.length < 2) return;
+    const body = closed && pts.length > 2 ? pts.slice(0, -1) : pts;
+    lines.push('0', 'POLYLINE', '8', layerName, '62', String(aci), '66', '1', '70', closed ? '1' : '0');
+    for (const p of body) {
+      lines.push('0', 'VERTEX', '8', layerName, '10', String(round2(p.x)), '20', String(round2(abH - p.y)), '30', '0.0');
+    }
+    lines.push('0', 'SEQEND', '8', layerName);
+  };
+
+  for (const obj of doc.objects) {
+    if (!obj.visible || obj.isClipMask) continue;
+    const layerName = layerMap.get(obj.layerId) ?? 'Layer_1';
+    const aci = hexToDxfAci(obj.stroke ?? obj.fill);
+
+    if (obj.type === 'text') {
+      lines.push(
+        '0',
+        'TEXT',
+        '8',
+        layerName,
+        '62',
+        String(aci),
+        '10',
+        String(round2(obj.x)),
+        '20',
+        String(round2(abH - obj.y)),
+        '30',
+        '0.0',
+        '40',
+        String(round2(obj.fontSize || 16)),
+        '1',
+        obj.text.replace(/[\r\n]+/g, ' ')
+      );
+      continue;
+    }
+
+    if (obj.type === 'image' || obj.type === 'symbol') {
+      continue;
+    }
+
+    const pathObj = convertObjectToPath(obj);
+    const outerPts = samplePathRingForDxf(pathObj.points, pathObj.closed);
+    emitPolyline(outerPts, pathObj.closed, layerName, aci);
+    if (pathObj.holes) {
+      for (const hole of pathObj.holes) {
+        emitPolyline(samplePathRingForDxf(hole, true), true, layerName, aci);
+      }
+    }
+  }
+
+  lines.push('0', 'ENDSEC', '0', 'EOF');
+  return lines.join('\n') + '\n';
+}
+
+// ============================================================================
+// Baseline 32-bit RGBA TIFF Binary Encoder (Uncompressed Little-Endian)
+// ============================================================================
+
+export function encodeRgbaToTiff(
+  rgba: Uint8ClampedArray | Uint8Array,
+  width: number,
+  height: number
+): Uint8Array {
+  const w = Math.max(1, Math.floor(width));
+  const h = Math.max(1, Math.floor(height));
+  const pixelBytesLen = w * h * 4;
+  const entryCount = 10;
+  const ifdOffset = 8;
+  const ifdSize = 2 + entryCount * 12 + 4;
+  const bitsOffset = ifdOffset + ifdSize; // 4 x uint16 = 8 bytes
+  const stripOffset = bitsOffset + 8;
+  const totalSize = stripOffset + pixelBytesLen;
+
+  const buf = new ArrayBuffer(totalSize);
+  const view = new DataView(buf);
+  const out = new Uint8Array(buf);
+
+  // TIFF Header: "II" + 42 + IFD offset
+  out[0] = 0x49;
+  out[1] = 0x49;
+  view.setUint16(2, 42, true);
+  view.setUint32(4, ifdOffset, true);
+
+  let pos = ifdOffset;
+  view.setUint16(pos, entryCount, true);
+  pos += 2;
+
+  const writeTag = (tag: number, type: number, count: number, valueOrOffset: number) => {
+    view.setUint16(pos, tag, true);
+    view.setUint16(pos + 2, type, true);
+    view.setUint32(pos + 4, count, true);
+    if (type === 3 && count === 1) {
+      view.setUint16(pos + 8, valueOrOffset, true);
+      view.setUint16(pos + 10, 0, true);
+    } else {
+      view.setUint32(pos + 8, valueOrOffset, true);
+    }
+    pos += 12;
+  };
+
+  // Tags must be in ascending tag ID order per TIFF 6.0 spec
+  writeTag(256, 4, 1, w); // ImageWidth (LONG)
+  writeTag(257, 4, 1, h); // ImageLength (LONG)
+  writeTag(258, 3, 4, bitsOffset); // BitsPerSample (SHORT x 4)
+  writeTag(259, 3, 1, 1); // Compression = 1 (None)
+  writeTag(262, 3, 1, 2); // PhotometricInterpretation = 2 (RGB)
+  writeTag(273, 4, 1, stripOffset); // StripOffsets
+  writeTag(277, 3, 1, 4); // SamplesPerPixel = 4
+  writeTag(278, 4, 1, h); // RowsPerStrip
+  writeTag(279, 4, 1, pixelBytesLen); // StripByteCounts
+  writeTag(338, 3, 1, 2); // ExtraSamples = 2 (Unassociated alpha)
+
+  view.setUint32(pos, 0, true); // Next IFD = 0
+
+  // Write BitsPerSample = [8, 8, 8, 8]
+  for (let i = 0; i < 4; i++) {
+    view.setUint16(bitsOffset + i * 2, 8, true);
+  }
+
+  // Copy pixel RGBA data
+  out.set(rgba.subarray(0, pixelBytesLen), stripOffset);
+  return out;
+}
+
+// ============================================================================
+// HPGL Cutting Plotter (.PLT) Exporter (40 plotter units = 1 mm)
+// ============================================================================
+
+export const HPGL_UNITS_PER_MM = 40;
+export const HPGL_UNITS_PER_PX = (25.4 / 72) * HPGL_UNITS_PER_MM; // ~14.111111 units/px
+
+function getPltPenForObject(obj: VectorObject): { pen: number; isProductionContour: boolean } {
+  const role = typeof obj.metadata?.productionRole === 'string' ? obj.metadata.productionRole : '';
+  if (
+    obj.strokeSwatchId === 'sw_spot_cut' ||
+    role === 'CutContour' ||
+    role === 'DieCut' ||
+    /^(cutcontour|diecut)/i.test(obj.name)
+  ) {
+    return { pen: 1, isProductionContour: true };
+  }
+  if (role === 'Crease' || /^crease/i.test(obj.name)) {
+    return { pen: 2, isProductionContour: true };
+  }
+  return { pen: 3, isProductionContour: false };
+}
+
+/**
+ * Exports vector contours to HPGL (.plt) commands for vinyl cutters & plotters
+ * (Roland, Mimaki, Graphtec).
+ * SP1 = CutContour / DieCut, SP2 = Crease, SP3 = Artwork Contours.
+ */
+export function exportToPlt(doc: VectorDocument, options: { cutOnly?: boolean } = {}): string {
+  const abW = Math.max(10, doc.artboard.width || 900);
+  const abH = Math.max(10, doc.artboard.height || 640);
+  const layerMap = new Map(doc.layers.map((l) => [l.id, l]));
+  const cmds: string[] = [
+    'IN;',
+    `IP0,0,${Math.round(abW * HPGL_UNITS_PER_PX)},${Math.round(abH * HPGL_UNITS_PER_PX)};`,
+  ];
+
+  const toHpglX = (px: number) => Math.round(px * HPGL_UNITS_PER_PX);
+  const toHpglY = (px: number) => Math.round((abH - px) * HPGL_UNITS_PER_PX);
+
+  let activePen = -1;
+
+  const emitRing = (pts: Array<{ x: number; y: number }>, closed: boolean) => {
+    if (pts.length < 2) return;
+    const x0 = toHpglX(pts[0].x);
+    const y0 = toHpglY(pts[0].y);
+    cmds.push(`PU${x0},${y0};`);
+    const pairs: string[] = [];
+    for (let i = 1; i < pts.length; i++) {
+      pairs.push(`${toHpglX(pts[i].x)},${toHpglY(pts[i].y)}`);
+    }
+    if (closed && pts.length >= 2) {
+      const last = pts[pts.length - 1];
+      if (Math.abs(last.x - pts[0].x) > 0.05 || Math.abs(last.y - pts[0].y) > 0.05) {
+        pairs.push(`${x0},${y0}`);
+      }
+    }
+    if (pairs.length > 0) {
+      cmds.push(`PD${pairs.join(',')};`);
+    }
+  };
+
+  for (const obj of doc.objects) {
+    const layer = layerMap.get(obj.layerId);
+    if (!obj.visible || (layer && !layer.visible) || obj.isClipMask) continue;
+    if (obj.type === 'image' || obj.type === 'symbol') continue;
+
+    const { pen, isProductionContour } = getPltPenForObject(obj);
+    if (options.cutOnly && !isProductionContour) continue;
+
+    if (pen !== activePen) {
+      cmds.push(`SP${pen};`);
+      activePen = pen;
+    }
+
+    const pathObj = convertObjectToPath(obj);
+    emitRing(samplePathRingForDxf(pathObj.points, pathObj.closed), pathObj.closed);
+    if (pathObj.holes) {
+      for (const hole of pathObj.holes) {
+        emitRing(samplePathRingForDxf(hole, true), true);
+      }
+    }
+  }
+
+  cmds.push('PU0,0;');
+  cmds.push('SP0;');
+  return cmds.join('\n') + '\n';
+}
+

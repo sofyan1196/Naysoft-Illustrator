@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   convertObjectToPath,
   deleteAnchorPoint,
+  generateSpiralPath,
   getMultiBounds,
   getObjectBounds,
   getPolygonVertices,
@@ -32,7 +33,7 @@ import {
   updateMeshNode,
 } from '../vector/gradientMesh';
 import { buildLivePaintGroup, hitTestLivePaintFace, paintLivePaintFace } from '../vector/livePaint';
-import { computeSmartGuides, simplifyAndSmoothPoints } from '../vector/pathfinder';
+import { applyPathfinder, computeSmartGuides, simplifyAndSmoothPoints } from '../vector/pathfinder';
 import {
   applyShapeBuilderAction,
   extractShapeBuilderRegions,
@@ -69,6 +70,11 @@ import {
   instantiateSymbol,
   resolveSymbolItemsTransformed,
 } from '../vector/assets';
+import {
+  SpatialQuadtree,
+  computeViewportWorldBounds,
+  cullObjectsToViewport,
+} from '../vector/spatialIndex';
 import {
   AnchorPoint,
   ArrangeMode,
@@ -156,6 +162,7 @@ interface ArtboardCanvasProps {
   patterns?: PatternSwatch[];
   activeSymbolId?: string;
   onOpenImageTraceForSelection?: () => void;
+  onViewportCountChange?: (visibleCount: number) => void;
 }
 
 type DragMode =
@@ -183,7 +190,7 @@ type DragMode =
     }
   | {
       type: 'draw';
-      tool: 'rect' | 'ellipse' | 'polygon' | 'star' | 'line';
+      tool: 'rect' | 'ellipse' | 'polygon' | 'star' | 'line' | 'spiral';
       startX: number;
       startY: number;
       currX: number;
@@ -269,6 +276,10 @@ type DragMode =
     }
   | {
       type: 'brush';
+      points: Array<{ x: number; y: number }>;
+    }
+  | {
+      type: 'blobBrush';
       points: Array<{ x: number; y: number }>;
     }
   | {
@@ -401,6 +412,7 @@ export const ArtboardCanvas: React.FC<ArtboardCanvasProps> = ({
   patterns: patternsProp,
   activeSymbolId,
   onOpenImageTraceForSelection,
+  onViewportCountChange,
 }) => {
   const printSettings = printSettingsProp ?? DEFAULT_PRINT_SETTINGS;
   const swatches = swatchesProp ?? DEFAULT_SWATCHES;
@@ -433,6 +445,26 @@ export const ArtboardCanvas: React.FC<ArtboardCanvasProps> = ({
     [printSettings, swatches, customIccProfiles]
   );
   const containerRef = useRef<HTMLDivElement>(null);
+  const [containerSize, setContainerSize] = useState<{ width: number; height: number }>({
+    width: 1200,
+    height: 800,
+  });
+  useEffect(() => {
+    const el = containerRef.current;
+    if (!el) return;
+    const syncSize = () => {
+      const rect = el.getBoundingClientRect();
+      if (rect.width > 0 && rect.height > 0) {
+        setContainerSize({ width: rect.width, height: rect.height });
+      }
+    };
+    syncSize();
+    if (typeof ResizeObserver === 'undefined') return;
+    const ro = new ResizeObserver(syncSize);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, []);
+
   const [drag, setDrag] = useState<DragMode>({ type: 'none' });
   const [penPoints, setPenPoints] = useState<AnchorPoint[]>([]);
   const [penCursor, setPenCursor] = useState<{ x: number; y: number } | null>(null);
@@ -478,6 +510,24 @@ export const ArtboardCanvas: React.FC<ArtboardCanvasProps> = ({
     [objects, layerMap]
   );
 
+  const boundsCacheRef = useRef(new WeakMap<VectorObject, BoundingBox>());
+  const spatialIndex = useMemo(
+    () => SpatialQuadtree.fromObjects(visibleObjects, boundsCacheRef.current),
+    [visibleObjects]
+  );
+  const viewportWorldBounds = useMemo(
+    () => computeViewportWorldBounds(pan, zoom, containerSize.width, containerSize.height, 260),
+    [pan, zoom, containerSize.width, containerSize.height]
+  );
+  const culledVisibleObjects = useMemo(
+    () => cullObjectsToViewport(visibleObjects, spatialIndex, viewportWorldBounds, selectedIds),
+    [visibleObjects, spatialIndex, viewportWorldBounds, selectedIds]
+  );
+
+  useEffect(() => {
+    onViewportCountChange?.(culledVisibleObjects.length);
+  }, [culledVisibleObjects.length, onViewportCountChange]);
+
   const selectedObjects = useMemo(
     () => objects.filter((o) => selectedIds.includes(o.id)),
     [objects, selectedIds]
@@ -508,14 +558,38 @@ export const ArtboardCanvas: React.FC<ArtboardCanvasProps> = ({
     [pan, zoom, snapToGrid]
   );
 
+  const fitCurvatureAnchors = (pts: AnchorPoint[], closed: boolean): AnchorPoint[] => {
+    if (pts.length < 2) return pts;
+    return pts.map((pt, i) => {
+      const prev = i > 0 ? pts[i - 1] : closed ? pts[pts.length - 1] : null;
+      const next = i < pts.length - 1 ? pts[i + 1] : closed ? pts[0] : null;
+      if (!prev && !next) return { x: pt.x, y: pt.y, smooth: true };
+      const ax = prev ? prev.x : pt.x;
+      const ay = prev ? prev.y : pt.y;
+      const bx = next ? next.x : pt.x;
+      const by = next ? next.y : pt.y;
+      const tx = round2((bx - ax) * 0.22);
+      const ty = round2((by - ay) * 0.22);
+      return {
+        x: pt.x,
+        y: pt.y,
+        smooth: true,
+        handleIn: prev ? { dx: -tx, dy: -ty } : undefined,
+        handleOut: next ? { dx: tx, dy: ty } : undefined,
+      };
+    });
+  };
+
   const finishPenPath = useCallback(
     (closed: boolean) => {
       if (penPoints.length >= 2) {
+        const finalPts =
+          activeTool === 'curvature' ? fitCurvatureAnchors(penPoints, closed) : penPoints;
         const newPath: VectorPath = {
           id: uid('path'),
           type: 'path',
-          name: `Path ${objects.length + 1}`,
-          points: penPoints,
+          name: `${activeTool === 'curvature' ? 'Curvature' : 'Path'} ${objects.length + 1}`,
+          points: finalPts,
           closed,
           fill: closed ? activeFill : null,
           stroke: activeStroke ?? '#111827',
@@ -531,7 +605,7 @@ export const ArtboardCanvas: React.FC<ArtboardCanvasProps> = ({
       setPenPoints([]);
       setPenCursor(null);
     },
-    [penPoints, objects, activeFill, activeStroke, activeStrokeWidth, activeLayerId, onCommitObjects]
+    [penPoints, activeTool, objects, activeFill, activeStroke, activeStrokeWidth, activeLayerId, onCommitObjects]
   );
 
   useEffect(() => {
@@ -539,7 +613,7 @@ export const ArtboardCanvas: React.FC<ArtboardCanvasProps> = ({
       if (e.code === 'Space' && !(e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement)) {
         setSpacePressed(true);
       }
-      if (activeTool === 'pen' && penPoints.length > 0) {
+      if ((activeTool === 'pen' || activeTool === 'curvature') && penPoints.length > 0) {
         if (e.key === 'Enter') {
           e.preventDefault();
           finishPenPath(false);
@@ -562,7 +636,7 @@ export const ArtboardCanvas: React.FC<ArtboardCanvasProps> = ({
   }, [activeTool, penPoints.length, finishPenPath]);
 
   useEffect(() => {
-    if (activeTool !== 'pen' && penPoints.length > 0) {
+    if (activeTool !== 'pen' && activeTool !== 'curvature' && penPoints.length > 0) {
       setPenPoints([]);
       setPenCursor(null);
     }
@@ -625,7 +699,7 @@ export const ArtboardCanvas: React.FC<ArtboardCanvasProps> = ({
       return;
     }
 
-    if (activeTool === 'pen') {
+    if (activeTool === 'pen' || activeTool === 'curvature') {
       if (penPoints.length >= 2) {
         const first = penPoints[0];
         if (Math.hypot(pt.x - first.x, pt.y - first.y) <= 10 / zoom) {
@@ -633,9 +707,13 @@ export const ArtboardCanvas: React.FC<ArtboardCanvasProps> = ({
           return;
         }
       }
-      const nextPts = [...penPoints, { x: pt.x, y: pt.y }];
-      setPenPoints(nextPts);
-      setDrag({ type: 'penDrag', pointIdx: nextPts.length - 1 });
+      const nextRaw = [...penPoints, { x: pt.x, y: pt.y }];
+      if (activeTool === 'curvature') {
+        setPenPoints(fitCurvatureAnchors(nextRaw, false));
+        return;
+      }
+      setPenPoints(nextRaw);
+      setDrag({ type: 'penDrag', pointIdx: nextRaw.length - 1 });
       return;
     }
 
@@ -656,6 +734,11 @@ export const ArtboardCanvas: React.FC<ArtboardCanvasProps> = ({
 
     if (activeTool === 'brush') {
       setDrag({ type: 'brush', points: [{ x: pt.x, y: pt.y }] });
+      return;
+    }
+
+    if (activeTool === 'blobBrush') {
+      setDrag({ type: 'blobBrush', points: [{ x: pt.x, y: pt.y }] });
       return;
     }
 
@@ -828,7 +911,8 @@ export const ArtboardCanvas: React.FC<ArtboardCanvasProps> = ({
       activeTool === 'ellipse' ||
       activeTool === 'polygon' ||
       activeTool === 'star' ||
-      activeTool === 'line'
+      activeTool === 'line' ||
+      activeTool === 'spiral'
     ) {
       setDrag({
         type: 'draw',
@@ -1164,7 +1248,7 @@ export const ArtboardCanvas: React.FC<ArtboardCanvasProps> = ({
       }
     }
 
-    if (activeTool === 'pen') {
+    if (activeTool === 'pen' || activeTool === 'curvature') {
       setPenCursor(pt);
     }
 
@@ -1195,7 +1279,13 @@ export const ArtboardCanvas: React.FC<ArtboardCanvasProps> = ({
       return;
     }
 
-    if (drag.type === 'pencil' || drag.type === 'knife' || drag.type === 'eraser' || drag.type === 'brush') {
+    if (
+      drag.type === 'pencil' ||
+      drag.type === 'knife' ||
+      drag.type === 'eraser' ||
+      drag.type === 'brush' ||
+      drag.type === 'blobBrush'
+    ) {
       const last = drag.points[drag.points.length - 1];
       if (!last || Math.hypot(pt.x - last.x, pt.y - last.y) >= 3) {
         setDrag({ ...drag, points: [...drag.points, { x: pt.x, y: pt.y }] });
@@ -1464,7 +1554,21 @@ export const ArtboardCanvas: React.FC<ArtboardCanvasProps> = ({
           .map((o) => translateObject(o, dx, dy));
         const movingBox = getMultiBounds(movedSel);
         if (movingBox) {
-          const others = drag.initialObjects.filter((o) => !selectedIds.includes(o.id));
+          let others = drag.initialObjects.filter((o) => !selectedIds.includes(o.id));
+          if (others.length > 80) {
+            const pad = 420 / Math.max(0.2, zoom);
+            const nearbyIds = new Set(
+              spatialIndex
+                .queryRect({
+                  x: movingBox.x - pad,
+                  y: movingBox.y - pad,
+                  width: movingBox.width + pad * 2,
+                  height: movingBox.height + pad * 2,
+                })
+                .map((e) => e.id)
+            );
+            others = others.filter((o) => nearbyIds.has(o.id));
+          }
           const activeAb = artboards.find((a) => a.id === activeArtboardId) ?? artboard;
           const snap = computeSmartGuides(
             movingBox,
@@ -1812,6 +1916,82 @@ export const ArtboardCanvas: React.FC<ArtboardCanvasProps> = ({
       return;
     }
 
+    if (drag.type === 'blobBrush') {
+      if (drag.points.length >= 2) {
+        const smoothPts = simplifyAndSmoothPoints(drag.points, 3.2);
+        const blobFill = activeFill ?? activeStroke ?? '#2F80ED';
+        const brushW = Math.max(6, activeBrushPreset.size || activeStrokeWidth || 12);
+        const seedPath: VectorPath = {
+          id: uid('blob_seed'),
+          type: 'path',
+          name: `Blob ${objects.length + 1}`,
+          points: smoothPts,
+          closed: false,
+          fill: null,
+          stroke: blobFill,
+          strokeWidth: brushW,
+          strokeCap: 'round',
+          strokeJoin: 'round',
+          widthProfile: [
+            { id: 'w0', t: 0, widthLeft: brushW / 2, widthRight: brushW / 2 },
+            { id: 'w1', t: 1, widthLeft: brushW / 2, widthRight: brushW / 2 },
+          ],
+          opacity: 1,
+          rotation: 0,
+          visible: true,
+          locked: false,
+          layerId: activeLayerId,
+        };
+        const outline = buildVariableWidthOutline(seedPath);
+        if (outline && outline.points.length >= 3) {
+          const blobShape: VectorPath = {
+            id: uid('blob'),
+            type: 'path',
+            name: `Blob Brush ${objects.length + 1}`,
+            points: outline.points,
+            holes: outline.holes,
+            closed: true,
+            fill: blobFill,
+            stroke: null,
+            strokeWidth: 0,
+            opacity: 1,
+            rotation: 0,
+            visible: true,
+            locked: false,
+            layerId: activeLayerId,
+          };
+          const blobBox = getObjectBounds(blobShape);
+          const matchingIds = objects
+            .filter((o) => {
+              if (o.layerId !== activeLayerId || !o.visible || o.locked) return false;
+              if (o.type === 'text' || o.type === 'image' || o.type === 'symbol') return false;
+              if ((o.fill ?? '').toLowerCase() !== blobFill.toLowerCase()) return false;
+              const b = getObjectBounds(o);
+              return (
+                b.x <= blobBox.x + blobBox.width + 2 &&
+                b.x + b.width >= blobBox.x - 2 &&
+                b.y <= blobBox.y + blobBox.height + 2 &&
+                b.y + b.height >= blobBox.y - 2
+              );
+            })
+            .map((o) => o.id);
+
+          const withNew = [...objects, blobShape];
+          if (matchingIds.length > 0) {
+            const merged = applyPathfinder(withNew, [...matchingIds, blobShape.id], 'unite');
+            if (merged.objects !== withNew && merged.newSelectedIds.length > 0) {
+              onCommitObjects(merged.objects, merged.newSelectedIds);
+              setDrag({ type: 'none' });
+              return;
+            }
+          }
+          onCommitObjects(withNew, [blobShape.id]);
+        }
+      }
+      setDrag({ type: 'none' });
+      return;
+    }
+
     if (drag.type === 'knife') {
       if (drag.points.length >= 2) {
         const targetIds = selectedIds.length > 0 ? selectedIds : undefined;
@@ -1866,12 +2046,16 @@ export const ArtboardCanvas: React.FC<ArtboardCanvasProps> = ({
       const x2 = Math.max(drag.startX, drag.currX);
       const y2 = Math.max(drag.startY, drag.currY);
       if (x2 - x1 > 4 || y2 - y1 > 4) {
-        const hits = visibleObjects
-          .filter((o) => {
-            if (isObjectLocked(o)) return false;
-            const b = getObjectBounds(o);
-            return b.x < x2 && b.x + b.width > x1 && b.y < y2 && b.y + b.height > y1;
-          })
+        const queryHits = spatialIndex.queryRect({
+          x: x1,
+          y: y1,
+          width: x2 - x1,
+          height: y2 - y1,
+        });
+        const visibleById = new Map(visibleObjects.map((o) => [o.id, o]));
+        const hits = queryHits
+          .map((entry) => visibleById.get(entry.id))
+          .filter((o): o is VectorObject => Boolean(o && !isObjectLocked(o)))
           .map((o) => o.id);
         onSelectIds(hits);
       }
@@ -2010,6 +2194,17 @@ export const ArtboardCanvas: React.FC<ArtboardCanvasProps> = ({
             locked: false,
             layerId: activeLayerId,
           };
+        } else if (drag.tool === 'spiral') {
+          const radius = Math.hypot(drag.currX - drag.startX, drag.currY - drag.startY);
+          newObj = generateSpiralPath(
+            drag.startX,
+            drag.startY,
+            radius,
+            3.25,
+            activeLayerId,
+            activeStroke ?? activeFill ?? '#111827',
+            Math.max(2, activeStrokeWidth)
+          );
         }
 
         if (newObj) {
@@ -2116,8 +2311,10 @@ export const ArtboardCanvas: React.FC<ArtboardCanvasProps> = ({
       : activeTool === 'zoom'
       ? 'cursor-zoom-in'
       : activeTool === 'pen' ||
+        activeTool === 'curvature' ||
         activeTool === 'pencil' ||
         activeTool === 'brush' ||
+        activeTool === 'blobBrush' ||
         activeTool === 'width' ||
         activeTool === 'scissors' ||
         activeTool === 'knife' ||
@@ -2130,6 +2327,7 @@ export const ArtboardCanvas: React.FC<ArtboardCanvasProps> = ({
         activeTool === 'ellipse' ||
         activeTool === 'polygon' ||
         activeTool === 'star' ||
+        activeTool === 'spiral' ||
         activeTool === 'symbolSprayer' ||
         activeTool === 'line' ||
         activeTool === 'eyedropper'
@@ -2912,15 +3110,36 @@ export const ArtboardCanvas: React.FC<ArtboardCanvasProps> = ({
   }, [activeAb.height, zoom]);
 
   const singleSelected = selectedObjects.length === 1 ? selectedObjects[0] : null;
-  const gradObjects = visibleObjects.filter((o) => Boolean(o.gradient));
-  const fxObjects = visibleObjects.filter((o) => hasEffects(o));
-  const clipMaskObjects = visibleObjects.filter((o) => Boolean(o.isClipMask && o.clipGroupId));
-  const meshObjects = visibleObjects.filter(
-    (o) => Boolean(o.gradientMesh && o.type !== 'text' && o.type !== 'image' && o.type !== 'symbol')
+  const gradObjects = useMemo(
+    () => culledVisibleObjects.filter((o) => Boolean(o.gradient)),
+    [culledVisibleObjects]
   );
-  const imageObjects = visibleObjects.filter((o): o is Extract<VectorObject, { type: 'image' }> => o.type === 'image');
-  const pathTextObjects = visibleObjects.filter(
-    (o) => o.type === 'text' && o.typeMode === 'onPath' && o.pathPoints && o.pathPoints.length >= 2
+  const fxObjects = useMemo(
+    () => culledVisibleObjects.filter((o) => hasEffects(o)),
+    [culledVisibleObjects]
+  );
+  const clipMaskObjects = useMemo(
+    () => culledVisibleObjects.filter((o) => Boolean(o.isClipMask && o.clipGroupId)),
+    [culledVisibleObjects]
+  );
+  const meshObjects = useMemo(
+    () =>
+      culledVisibleObjects.filter((o) =>
+        Boolean(o.gradientMesh && o.type !== 'text' && o.type !== 'image' && o.type !== 'symbol')
+      ),
+    [culledVisibleObjects]
+  );
+  const imageObjects = useMemo(
+    () =>
+      culledVisibleObjects.filter((o): o is Extract<VectorObject, { type: 'image' }> => o.type === 'image'),
+    [culledVisibleObjects]
+  );
+  const pathTextObjects = useMemo(
+    () =>
+      culledVisibleObjects.filter(
+        (o) => o.type === 'text' && o.typeMode === 'onPath' && o.pathPoints && o.pathPoints.length >= 2
+      ),
+    [culledVisibleObjects]
   );
 
   return (
@@ -3235,7 +3454,7 @@ export const ArtboardCanvas: React.FC<ArtboardCanvasProps> = ({
             );
           })}
 
-          {visibleObjects.map(renderObject)}
+          {culledVisibleObjects.map(renderObject)}
 
           {/* Print Production Overlays (Bleed, Safe Area, Crop Marks, Registration Marks, Color Bars) */}
           {!outlineMode &&
@@ -3372,13 +3591,17 @@ export const ArtboardCanvas: React.FC<ArtboardCanvasProps> = ({
             />
           )}
 
-          {/* Live Brush Engine Stroke Preview */}
-          {drag.type === 'brush' && drag.points.length > 1 && (
+          {/* Live Brush / Blob Brush Stroke Preview */}
+          {(drag.type === 'brush' || drag.type === 'blobBrush') && drag.points.length > 1 && (
             <polyline
               points={drag.points.map((p) => `${p.x},${p.y}`).join(' ')}
               fill="none"
-              stroke={activeStroke ?? activeFill ?? '#2F80ED'}
-              strokeWidth={Math.max(2, activeBrushPreset.size * 0.45)}
+              stroke={drag.type === 'blobBrush' ? activeFill ?? activeStroke ?? '#2F80ED' : activeStroke ?? activeFill ?? '#2F80ED'}
+              strokeWidth={
+                drag.type === 'blobBrush'
+                  ? Math.max(6, activeBrushPreset.size || activeStrokeWidth || 12)
+                  : Math.max(2, activeBrushPreset.size * 0.45)
+              }
               strokeLinecap="round"
               strokeLinejoin="round"
               opacity={0.55}
@@ -3446,12 +3669,27 @@ export const ArtboardCanvas: React.FC<ArtboardCanvasProps> = ({
                     strokeWidth={2 / zoom}
                   />
                 )}
+                {drag.tool === 'spiral' && (
+                  <path
+                    d={pointsToSvgPath(
+                      generateSpiralPath(
+                        drag.startX,
+                        drag.startY,
+                        Math.max(12, Math.hypot(drag.currX - drag.startX, drag.currY - drag.startY))
+                      ).points,
+                      false
+                    )}
+                    fill="none"
+                    stroke="#2F80ED"
+                    strokeWidth={1.5 / zoom}
+                  />
+                )}
               </g>
             );
           })()}
 
-          {/* Live Pen Tool Preview */}
-          {activeTool === 'pen' && penPoints.length > 0 && (
+          {/* Live Pen & Curvature Tool Preview */}
+          {(activeTool === 'pen' || activeTool === 'curvature') && penPoints.length > 0 && (
             <g className="pointer-events-none">
               <path
                 d={pointsToSvgPath(penPoints, false)}
@@ -3487,6 +3725,7 @@ export const ArtboardCanvas: React.FC<ArtboardCanvasProps> = ({
                     y={pt.y - 4 / zoom}
                     width={8 / zoom}
                     height={8 / zoom}
+                    rx={activeTool === 'curvature' ? 4 / zoom : 0}
                     fill={idx === 0 ? '#FF9A00' : '#FFFFFF'}
                     stroke="#2F80ED"
                     strokeWidth={1.5 / zoom}
@@ -4795,9 +5034,9 @@ export const ArtboardCanvas: React.FC<ArtboardCanvasProps> = ({
         );
       })()}
 
-      {activeTool === 'pen' && penPoints.length > 0 && (
+      {(activeTool === 'pen' || activeTool === 'curvature') && penPoints.length > 0 && (
         <div className="absolute bottom-4 left-1/2 -translate-x-1/2 bg-[#1C1D21]/95 border border-[#32353D] rounded-lg px-3 py-1.5 text-xs text-[#E5E7EB] shadow-lg pointer-events-none">
-          Klik titik awal oranye untuk menutup path · Tekan Enter untuk selesai · Esc untuk batal
+          Klik titik awal oranye untuk menutup {activeTool === 'curvature' ? 'kurva mulus' : 'path'} · Tekan Enter untuk selesai · Esc untuk batal
         </div>
       )}
     </div>

@@ -42,44 +42,44 @@ ArtboardCanvas.tsx (SVG DOM) & File Exporters (.AI/.SVG/.PDF/.PNG/.JSON)
 
 ## 2. DAFTAR TECHNICAL DEBT & RISIKO
 
-1. **Ukuran Monolit UI (`ArtboardCanvas.tsx` 2435 LOC, `InspectorPanel.tsx` 1958 LOC)**  
-   - *Risiko:* Menambahkan logika matematika atau state kompleks di dalam komponen UI akan memperberat render dan memperlambat pemeliharaan.  
-   - *Mitigasi:* Semua komputasi geometri fase 1–9 ditempatkan di modul TypeScript murni (`src/vector/*.ts`) yang teruji unit test tanpa DOM.
-2. **Penanganan `fill-rule` Tunggal (`holes?.length ? 'evenodd' : undefined`)**  
-   - *Risiko:* Compound Path membutuhkan pilihan explicit `evenodd` maupun `nonzero` baik di renderer kanvas maupun pengekspor SVG/PDF.  
-   - *Mitigasi:* Menambahkan properti `fillRule?: 'evenodd' | 'nonzero'` di `VectorPath` dan menghormatinya di `ArtboardCanvas.tsx` serta `fileExporters.ts`.
-3. **Flattening Kurva untuk Operasi Boolean & Shape Builder**  
-   - *Risiko:* Kurva Bezier yang terlalu jarang disampling membuat garis potong agak patah, sedangkan sampling berlebih memperlambat planar overlay.  
-   - *Mitigasi:* Gunakan `curveSteps = 20–24` untuk boolean/outline dan toleransi area minimum (`> 4 px²`) agar artefak sliver tidak muncul.
-4. **History Snapshot & Live Blend Consistency**  
-   - *Risiko:* Jika objek anak Blend disimpan terpisah di luar `doc.objects`, Undo/Redo akan desinkron.  
-   - *Mitigasi:* Simpan `blendMeta` pada masing-masing `VectorObject` (role `'start' | 'end' | 'step'`) di dalam `doc.objects`, lalu jalankan `recomputeBlends()` otomatis di `commitObjects` dan `previewObjects` ketika objek awal/akhir dimodifikasi.
+1. **Ukuran Monolit UI (`ArtboardCanvas.tsx` ~4.806 LOC, `InspectorPanel.tsx` ~5.095 LOC, `App.tsx` ~3.084 LOC)**  
+   - *Risiko:* Menambahkan logika matematika atau state kompleks di dalam komponen UI memperberat render dan memperlambat pemeliharaan.  
+   - *Mitigasi:* Semua komputasi geometri fase 1–6 ditempatkan di modul TypeScript murni (`src/vector/*.ts`) yang teruji unit test tanpa DOM. Pemecahan panel UI ke modul terpisah (`LayerPanel`, `ColorPanel`, `TypographyPanel`, dll.) dijadwalkan di Fase 7.
+2. **Penanganan `fill-rule` Tunggal & Nested Compound Path**  
+   - *Status:* `fillRule?: 'evenodd' | 'nonzero'` sudah didukung di renderer kanvas dan pengekspor SVG/PDF. Nested compound path multi-level (pulau di dalam lubang) masih disimpan datar dalam `holes[]`.
+3. **ICC Profile LUT vs Model Analitik (`colorManagement.ts`)**  
+   - *Status:* Diperbaiki. `parseIccProfileBytes` kini mem-parsing tabel LUT biner penuh (`A2B0` / `B2A0` pada format `mft1` 8-bit, `mft2` 16-bit, serta CLUT `mAB `/`mBA `) beserta interpolasi CLUT multilinear untuk `hexToCmykIcc` & `cmykIccToHex`, dengan fallback analitik CIE Lab + GCR/Neugebauer untuk profil standar.
+4. **History Snapshot & Main-Thread Compute (`workspaceStorage.ts` & `vectorWorker.ts`)**  
+   - *Status:* Autosave workspace besar telah dipindahkan ke **IndexedDB** (`vektorai_studio_db`) beserta snapshot pemulihan 12 versi dan *crash-guard* sesi, kedalaman Undo/Redo kini dapat dikonfigurasi (`25–500` langkah), dan proses berat (*Image Trace*, *Pathfinder*, serta ekspor `.SVG`/`.PDF`/`.PDF/X`/`.DXF`/`.AI`/`.JSON`) dijalankan di **WebWorker** dengan fallback sinkron otomatis. Kanvas juga memakai **Spatial Quadtree** + **Viewport Culling**.
+5. **Document Schema & `.vektor.json` Round-Trip**  
+   - *Status:* Diperbaiki melalui `src/vector/documentSerializer.ts` (`schemaVersion: 2`, `colorProfile`, `assetManifest`, dan migrasi otomatis proyek v1 pada `parseVectorFile` & `App.tsx`).
 
 ---
 
 ## 3. BASELINE TEST & PERFORMA
 
-- **Unit Test Baseline (`npx --yes tsx --test src/vector/vector.test.ts`):**
-  - **Total:** 17/17 test lulus (0 gagal), waktu eksekusi ~769 ms.
-  - Mencakup: Bezier SVG parser, konversi warna CMYK, konversi ke path, alignment, round-trip `.ai` (termasuk FlateDecode PDF stream), parser `.svg`/`.eps`, Pathfinder boolean (`unite`/`minus`), Pencil smoothing, Smart Guides, Flip, manipulasi anchor point, ekspor `.pdf` multi-halaman, Offset Path, dan Clipping Mask.
-- **Target Performa Fase 1:**
+- **Unit Test Baseline (`npx tsx --test src/vector/vector.test.ts`):**
+  - **Total:** 60/60 test lulus (0 gagal).
+  - Mencakup: Bezier SVG parser, konversi warna CMYK & ICC Lab/CMYK/LUT `A2B0`/`B2A0`/Soft-Proofing/Separations/.ASE, Pathfinder boolean (`unite`/`minus`), Compound Path (`evenodd`/`nonzero`), Outline Stroke, Expand Appearance, Shape Builder, Knife, Eraser, Live Blend, Advanced Path Editing, Variable Stroke Width, Brush Engine (5 tipe), Live Paint, Free Transform/Envelope/Liquify, Gradient Mesh (termasuk tambah/hapus baris-kolom & Coons Bezier), Tipografi (Area/Type on Path/Outlines/Find-Replace), Prepress & Preflight, Assets (Symbol/Graphic Style/Pattern Maker), Image Trace, `documentSerializer` (`.vektor.json` schema v2), **Fase 7 Exchange & Tools** (`PDF/X-1a:2001` & `PDF/X-4`, DXF R12 round-trip, encoder TIFF 32-bit RGBA, Spiral path, Selection filters), **Fase 8 Performance & Stabilitas** (Quadtree spatial index, viewport culling, benchmark 100–10.000 objek, IndexedDB snapshot recovery, history depth clamping, dan WebWorker handler), **Fase 9 Print, Sign & Platform** (ICC `mft1`/`mft2` CLUT parser, Spot `CutContour` + `DieCut` overprint, Step-and-Repeat & Auto-Nesting 2D shelf bin-packing, 4 template Die-Line kemasan parametrik, dan Plugin API sandbox), serta **Fase 10 Plotter, Barcode/QR & Preflight Hardening** (HPGL `.PLT` export/import + filter `cutOnly`, Barcode `Code 128B`/`EAN-13`, QR Code `ISO/IEC 18004` Reed-Solomon, dan audit overprint `CutContour`).
+- **Target Performa Fase 1–6:**
   - Komputasi planar Shape Builder (2–6 objek): `< 25 ms`.
   - Komputasi Outline Stroke / Knife / Eraser / Blend (<= 30 langkah): `< 15 ms`.
-  - Nol error di konsol browser dan 0 pelanggaran TypeScript/ESLint.
+  - Nol error di konsol browser dan 0 pelanggaran TypeScript (`tsc --noEmit`).
 
 ---
 
-## 4. BACKLOG PENGEMBANGAN (FASE 1 – FASE 9)
+## 4. BACKLOG PENGEMBANGAN (FASE 1 – FASE 10)
 
 | Fase | Fokus Utama | Status |
 |---|---|---|
 | **Fase 0** | Audit sumber kode, pemetaan arsitektur, identifikasi technical debt, baseline unit test | **Selesai** |
 | **Fase 1** | **Core Vector Engine:** Compound Path (`Ctrl+8`), Outline Stroke, Expand Appearance, Shape Builder (`Shift+M`), Knife (`K`), Eraser (`Shift+E`), Live Blend (`W`), Advanced Path Editing (Simplify, Join, Average, Reverse, Close, Open) | **Selesai** |
 | **Fase 2** | **Artistic Vector:** Width Tool (`Shift+W`), Variable Stroke Profiles, Brush Engine (Basic, Calligraphy, Art, Pattern, Scatter), Live Paint Bucket (`Shift+L`) | **Selesai** |
-| **Fase 3** | **Distortion & Mesh:** Free Transform (`E`), Perspective/Envelope Distortion (8 Warp presets + Lattice Mesh), Liquify Tools (`Shift+R`: Warp, Twirl, Pucker, Bloat, Scallop, Crystallize, Wrinkle), Gradient Mesh (`Shift+U`) | **Selesai** |
+| **Fase 3** | **Distortion & Mesh:** Free Transform (`E`), Perspective/Envelope Distortion (8 Warp presets + Lattice Mesh), Liquify Tools (`Shift+R`: Warp, Twirl, Pucker, Bloat, Scallop, Crystallize, Wrinkle), Gradient Mesh (`Shift+U` + +/- Baris/Kolom & Coons Bezier) | **Selesai** |
 | **Fase 4** | **Typography & Layout:** Text on Path (`Shift+T`), Area Type, Vertical Text, Character & Paragraph Styles, Font Preview & Management, OpenType Case/Tabular Nums, Kerning/Tracking/Scale/Baseline, Find & Replace (`Ctrl+F`), Convert Text to Outlines (`Ctrl+Shift+O`) | **Selesai** |
 | **Fase 5** | **Color & Prepress Print:** Kalibrasi ICC Lab/CMYK (`.icc`/`.icm` parser & Rendering Intent), Soft Proofing (`Ctrl+Alt+Y`), Overprint Preview, Separations Preview, Spot Color & Global Swatches (`.ASE`/`.JSON`), Color Harmony, Unit Cetak (`px/mm/cm/in/pt/pc`), Bleed/Safe/Crop/Registration/Color Bars, & Preflight Checker | **Selesai** |
-| **Fase 6** | **Asset, Symbol & Image:** Symbol Sprayer/Instances, Graphic Styles, Pattern Maker, Image Trace (bitmap-to-vector) | **Target Berikutnya** |
-| **Fase 7** | **Exchange & Production:** Peningkatan parser/exporter `.AI`, `.EPS`, `.SVG`, `.PDF/X`, `.DXF`, `.PLT` | Backlog |
-| **Fase 8** | **Performance & Workspace:** Spatial R-Tree/Quadtree indexing, WebWorker boolean/export, Viewport culling, Workspace presets | Backlog |
-| **Fase 9** | **Print & Sign Workflow:** Cutting Contour (`CutContour`), Nesting/Step-and-Repeat, Die-line packaging templates, Bleed & Sign layout | Backlog |
+| **Fase 6** | **Asset, Symbol & Image:** Symbol Sprayer/Instances, Graphic Styles, Pattern Maker, Image Trace (bitmap-to-vector), Raster Embed/Link/Crop/Mask, Schema v2 (`documentSerializer.ts`), & Unit Test | **Selesai** |
+| **Fase 7** | **UI/UX Profesional & Exchange:** Top Menu 9 kategori (`File/Edit/Objek/Teks/Seleksi/Efek/Tampilan/Jendela/Bantuan`), Command Search (`Ctrl+K`), Panel Inspector collapsible/resizable (`260–460px`), Workspace Presets (`Esensial/Ilustrasi/Tipografi/Percetakan`), Dark/Light Theme, Tool kategori + `Curvature/Blob Brush/Spiral`, `PDF/X-1a:2001`/`PDF/X-4`, `.DXF` R12 round-trip, `.JPG/.TIFF` 32-bit RGBA, & Keyboard Shortcuts Settings | **Selesai** |
+| **Fase 8** | **Performance & Stabilitas:** IndexedDB Autosave + Crash/Version Recovery (`workspaceStorage.ts`), Configurable History Depth (`25–500`), Spatial Quadtree indexing + WeakMap Bounds Cache (`spatialIndex.ts`), WebWorker ImageTrace/Boolean/Export (`vectorWorker.ts` & `workerClient.ts`), Viewport culling, & Benchmark 100–10.000 objek | **Selesai** |
+| **Fase 9** | **Print, Sign & Platform:** Cutting Contour (`CutContour`), Nesting/Step-and-Repeat, Die-line packaging templates (`tuck_box`/`mailer_box`/`pillow_box`/`hangtag_sticker`), ICC LUT `A2B0`/`B2A0` parser penuh, & Plugin API sandbox (`pluginApi.ts`) | **Selesai** |
+| **Fase 10** | **Plotter .PLT, Barcode/QR & Preflight Hardening:** Eksportir & importir HPGL `.PLT` (`SP1/SP2/SP3`, filter `cutOnly`), generator Barcode (`Code 128B`/`EAN-13`) & QR Code (`ISO/IEC 18004` Reed-Solomon) vektor murni, audit overprint `CutContour` di Preflight, & sinkronisasi `FEATURES.md` | **Selesai** |

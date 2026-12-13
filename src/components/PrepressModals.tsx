@@ -48,6 +48,7 @@ interface PrintSetupPreflightModalProps {
   onSelectObjectIds: (ids: string[]) => void;
   onOutlineAllTexts: () => void;
   onConvertOutOfGamutToProfile: () => void;
+  onFixCutContourOverprint?: () => void;
   onOpenPrintReadyExport: () => void;
 }
 
@@ -62,6 +63,7 @@ export const PrintSetupPreflightModal: React.FC<PrintSetupPreflightModalProps> =
   onSelectObjectIds,
   onOutlineAllTexts,
   onConvertOutOfGamutToProfile,
+  onFixCutContourOverprint,
   onOpenPrintReadyExport,
 }) => {
   const [tab, setTab] = useState<PrepressModalTab>(initialTab);
@@ -717,6 +719,15 @@ export const PrintSetupPreflightModal: React.FC<PrintSetupPreflightModalProps> =
                               className="px-2.5 py-1 rounded bg-[#2F80ED] hover:bg-[#2563EB] text-[10px] font-medium text-white"
                             >
                               Sesuaikan Gamut ICC
+                            </button>
+                          )}
+                          {issue.fixAction === 'fixCutContourOverprint' && onFixCutContourOverprint && (
+                            <button
+                              type="button"
+                              onClick={onFixCutContourOverprint}
+                              className="px-2.5 py-1 rounded bg-[#E11D48] hover:bg-[#BE123C] text-[10px] font-medium text-white"
+                            >
+                              Aktifkan Overprint CutContour
                             </button>
                           )}
                         </div>

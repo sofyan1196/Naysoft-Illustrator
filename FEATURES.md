@@ -4,14 +4,16 @@ Dokumen ini merangkum seluruh fitur, shortcut, mesin geometri, format file, sert
 
 ---
 
-## 1. Alat Menggambar & Editing (28 Tool di Left ToolRail)
+## 1. Alat Menggambar & Editing (32 Tool di Left ToolRail)
 
 | Tool | Shortcut | Fungsi Utama |
 | --- | --- | --- |
 | **Selection Tool** | `V` | Seleksi tunggal/jamak (`Shift+Klik`), marquee drag, pindah, resize 8 arah, rotasi bebas, geser sudut (*Corner Radius* drag widget untuk persegi). |
 | **Direct Selection Tool** | `A` | Edit titik *anchor* Bezier, seret *handle* kurva (`handleIn` / `handleOut`), ubah *corner ↔ smooth*, tambah titik di segmen, hapus titik anchor. |
 | **Pen Tool (Bezier)** | `P` | Klik untuk segmen lurus, klik-seret untuk kurva Bezier kubik simetris, tutup path di titik awal atau double-click/Enter untuk selesai. |
+| **Curvature Tool** | `Shift+\`` | Menempatkan dan menyambung titik kurva Catmull-Rom halus secara instan tanpa menarik handle manual. |
 | **Pencil Smooth Tool** | `N` | Gambar bebas lalu disederhanakan & dihaluskan otomatis menjadi kurva Bezier (`simplifyAndSmoothPoints`). |
+| **Blob Brush Tool** | `Shift+B` | Menggambar sapuan kuas langsung sebagai bentuk path tertutup yang otomatis digabung (`unite`) dengan bentuk sewarna di sekitarnya. |
 | **Brush Tool** | `B` | Sapuan kuas vektor interaktif (`Basic`, `Calligraphy`, `Art Brush`, `Pattern`, dan `Scatter`) dengan kontrol ukuran, sudut, kebulatan, jarak, sebaran, dan simpan preset kustom. |
 | **Scissors Tool** | `C` | Klik segmen garis pada path untuk memotongnya (`splitPathAtSegment`): path terbuka terbelah jadi 2 path, path tertutup dibuka di segmen tersebut. |
 | **Knife Tool** | `K` | Potong bebas satu atau banyak objek sekaligus dengan garis seret (`knifeSliceObjects`) menjadi bagian-bagian path tertutup maupun terbuka yang siap diedit. |
@@ -22,12 +24,14 @@ Dokumen ini merangkum seluruh fitur, shortcut, mesin geometri, format file, sert
 | **Blend Tool** | `W` | Buat transisi bentuk & warna hidup (*Live Blend*) antar 2 objek dengan mode `Specified Steps`, `Specified Distance`, atau `Smooth Color`, serta recompute otomatis saat endpoint digeser. |
 | **Free Transform Tool** | `E` | Kandang 4 sudut & sisi interaktif dengan mode `Free Distort`, `Perspective` (simetris), `Shear`, dan preset cepat Perspektif/Condong. |
 | **Liquify Tool** | `Shift+R` | Kuas distorsi vektor 7 mode (`Warp`, `Twirl` + `Alt` balik arah, `Pucker`, `Bloat`, `Scallop`, `Crystallize`, `Wrinkle`) dengan subdivisi kurva otomatis di sekitar kuas. |
-| **Gradient Mesh Tool** | `Shift+U` | Membuat kisi gradien 2D (`2×2` hingga `6×6`), menggeser titik node di kanvas, serta mengatur warna & opasitas tiap node secara terpisah. |
+| **Gradient Mesh Tool** | `Shift+U` | Membuat kisi gradien 2D (`2×2` hingga `6×6` dengan +/- baris/kolom & kurva Coons Bezier), menggeser titik node di kanvas, serta mengatur warna & opasitas tiap node secara terpisah. |
+| **Symbol Sprayer Tool** | `Shift+S` | Menyemprotkan instance simbol vektor dari pustaka **Assets** ke kanvas dengan ukuran, rotasi, dan kepadatan dinamis. |
 | **Line Segment Tool** | `\` | Menggambar garis vektor lurus antar dua titik. |
 | **Rectangle Tool** | `M` | Membuat kotak/persegi panjang (tahan `Shift` untuk bujur sangkar, `Alt` dari titik tengah) dengan *Corner Radius* (`rx`). |
 | **Ellipse Tool** | `L` | Membuat lingkaran/elips (tahan `Shift` untuk lingkaran sempurna). |
 | **Polygon Tool** | `G` | Membuat poligon simetris dengan jumlah sisi yang dapat diatur (`3–16` sisi). |
 | **Star Tool** | `S` | Membuat bentuk bintang vektor dengan rasio radius dalam & luar. |
+| **Spiral Tool** | — | Menggambar kurva spiral logaritmik/Archimedean vektor parameter penuh. |
 | **Type Tool** | `T` | Menulis teks vektor (*Point Type*) dan mengedit konten multi-baris (`\n`) langsung di kanvas. |
 | **Area Type Tool** | — | Seret bingkai persegi untuk membuat teks paragraf yang membungkus otomatis (*word-wrap*, `Justify`, indentasi, spasi paragraf). |
 | **Type on Path Tool** | `Shift+T` | Klik bentuk atau kurva vektor untuk menempelkan teks mengikuti garis path (*Offset*, *Flip Sisi*, *Align*). |
@@ -110,14 +114,15 @@ Dokumen ini merangkum seluruh fitur, shortcut, mesin geometri, format file, sert
 
 - **Import / Buka File (`src/vector/fileParsers.ts`)**:
   - `.AI` (PDF-stream terkompresi `FlateDecode` via `fflate`, maupun legacy PostScript + payload VektorAI lossless).
-  - `.SVG`, `.EPS`, `.PDF`, dan `.JSON` (*drag-and-drop* ke kanvas atau lewat modal Buka File).
+  - `.SVG`, `.EPS`, `.PDF`, `.DXF` (AutoCAD R12+), `.PLT` (HPGL Cutting Plotter `SP1`/`SP2`), dan `.JSON` skema v2 (*drag-and-drop* ke kanvas atau lewat modal Buka File).
   - Tersedia 3 file contoh bawaan untuk uji coba langsung.
 - **Ekspor (`src/vector/fileExporters.ts`)**:
   - **`.AI`**: Format PDF-kompatibel dengan layer, kurva Bezier, teks, opsi `/TrimBox`, `/BleedBox`, *Overprint* (`/GSop`), dan tanda cetak.
   - **`.SVG`**: Standar vektor dengan `<defs>` gradien, `<filter>` efek, `<clipPath>`, `fill-rule` (`evenodd`/`nonzero`), `<tspan>`, dan `<g id="PrintMarks">` opsional.
-  - **`.PDF`**: PDF 1.4 vektor multi-halaman otomatis mengikuti seluruh artboard, operator *even-odd* (`f*`/`B*`) & *non-zero* (`f`/`B`), `/TrimBox` + `/BleedBox`, serta *Mode Siap Cetak* (Bleed + Crop/Registration Marks + Color Bars).
-  - **`.PNG`**: Raster resolusi tinggi (`1x`, `2x`, `3x`).
-  - **`.vektor.json`**: Simpan proyek mentah; juga tersimpan otomatis (*autosave*) di `localStorage` (`vektorai_workspace_v1`).
+  - **`.PDF` & `.PDF/X`**: PDF 1.4 vektor multi-halaman maupun **PDF/X-1a:2001** & **PDF/X-4** dengan *ICC OutputIntent*, `/TrimBox`, `/BleedBox`, dan *Mode Siap Cetak*.
+  - **`.DXF` & `.PLT`**: Ekspor AutoCAD **`.dxf`** R12 POLYLINE untuk CNC/Laser, serta **`.plt`** HPGL (`40 unit/mm`, `SP1` CutContour, `SP2` Crease, opsi *CutContour-only*) untuk mesin plotter Roland/Mimaki/Graphtec.
+  - **`.PNG`, `.JPG`, & `.TIFF`**: Raster resolusi tinggi (`1x`, `2x`, `3x`) termasuk encoder **TIFF 32-bit RGBA** tanpa kompresi.
+  - **`.vektor.json`**: Simpan proyek mentah skema v2; tersimpan otomatis (*autosave*) ke **IndexedDB** (`vektorai_studio_db`) beserta snapshot pemulihan 12 versi dan *crash-guard*.
 
 ---
 
@@ -145,15 +150,23 @@ Dokumen ini merangkum seluruh fitur, shortcut, mesin geometri, format file, sert
 - `src/vector/distortion.ts`: Engine Free Transform homografi kuadrilateral, Envelope Warp (8 preset) & Mesh Lattice, serta 7 mode Liquify Brush.
 - `src/vector/gradientMesh.ts`: Engine Gradient Mesh (`createGradientMeshFromObject`, `updateMeshNode`, `generateGradientMeshPatches`, `expandGradientMeshToPaths`).
 - `src/vector/typography.ts` & `src/vector/glyphOutlines.ts`: Mesin tipografi profesional (Area wrap, Type on Path glyph placement, OpenType case, Convert Text to Outlines dengan compound holes, dan Find & Replace).
-- `src/vector/fileParsers.ts` & `src/vector/fileExporters.ts`: Mesin baca & tulis `.AI`, `.SVG`, `.EPS`, `.PDF`, `.PNG`, dan `.JSON`.
-- `src/vector/colorManagement.ts` & `src/vector/prepress.ts`: Engine manajemen warna ICC Lab/CMYK, `.icc`/`.icm` & `.ase` parser/exporter, Global/Spot swatches, Color Harmony, Separations, unit cetak, & Preflight Checker.
+- `src/vector/fileParsers.ts` & `src/vector/fileExporters.ts`: Mesin baca & tulis `.AI`, `.SVG`, `.EPS`, `.PDF`, `.PDF/X`, `.DXF`, `.PLT`, `.PNG/.JPG/.TIFF`, dan `.JSON`.
+- `src/vector/colorManagement.ts` & `src/vector/prepress.ts`: Engine manajemen warna ICC Lab/CMYK beserta LUT parser `mft1`/`mft2`/`mAB `, `.icc`/`.icm` & `.ase`, Global/Spot swatches (`CutContour`), Color Harmony, Separations, unit cetak, & Preflight Checker.
+- `src/vector/assets.ts`, `src/vector/imageTrace.ts`, & `src/vector/documentSerializer.ts`: Pustaka Symbol/Pattern/Graphic Style, bitmap-to-vector Image Trace, & migrator skema v2.
+- `src/vector/spatialIndex.ts`, `src/vector/workspaceStorage.ts`, `src/vector/vectorWorker.ts`, `src/vector/workerClient.ts`, & `src/vector/workerHandler.ts`: Quadtree spatial indexing, Viewport Culling, IndexedDB autosave + snapshot recovery, & WebWorker background pipeline.
+- `src/vector/printSign.ts`, `src/vector/barcodeQr.ts`, & `src/vector/pluginApi.ts`: CutContour Spot Overprint, Step-and-Repeat & Auto-Nesting 2D bin-packing, 4 template Die-Line kemasan parametrik, generator Barcode (`Code 128B` / `EAN-13`) & QR Code (`ISO/IEC 18004` Reed-Solomon) vektor murni, & Plugin API sandbox.
 - `src/vector/samples.ts`: Dokumen pemula (*Poster Geometris Nusantara*) & sampel file uji.
 - `src/vector/vector.test.ts`: Unit test (`node:test`) menyeluruh untuk seluruh modul vektor.
-- `src/components/`: `TopBar.tsx`, `ControlBar.tsx`, `ToolRail.tsx`, `ArtboardCanvas.tsx`, `InspectorPanel.tsx`, `FileModals.tsx`, `TypeModals.tsx`, `PrepressModals.tsx`.
+- `src/components/`: `TopBar.tsx`, `ControlBar.tsx`, `ToolRail.tsx`, `ArtboardCanvas.tsx`, `InspectorPanel.tsx`, `FileModals.tsx`, `TypeModals.tsx`, `PrepressModals.tsx`, `AssetsTraceModal.tsx`, `WorkspaceModals.tsx`, `RecoveryPerformanceModal.tsx`, dan `PrintSignPluginModals.tsx`.
 
 ---
 
-## 7. Roadmap Tahap Selanjutnya (Fase 6–9)
+## 7. Ringkasan Status Implementasi (Fase 0–10 Selesai)
 
-1. **Fase 6 — Asset, Symbol & Image (Target Berikutnya)**: Symbol Sprayer/Instances, Graphic Styles, Pattern Maker, Image Trace (bitmap-to-vector) & Raster Crop/Link/Embed.
-2. **Fase 7–9**: Exchange & Production (`.DXF`, `.PLT`, `.PDF/X`), Spatial Indexing / WebWorker, & Print/Sign Packaging Workflow (`CutContour` nesting & die-line templates).
+Seluruh **Fase 0 hingga Fase 10** telah selesai diimplementasikan dan terverifikasi (`60/60` unit test `node:test`, kompilasi `vite build`, dan typecheck `tsc --noEmit` nol error):
+1. **Fase 1–5**: Mesin Vektor Inti, Artistic Tools (`Width`/`Brush`/`Live Paint`), Distortion & Gradient Mesh, Tipografi Profesional, serta Color Management & Prepress Print.
+2. **Fase 6**: Asset Library (`Symbol`/`Graphic Style`/`Pattern Maker`), Image Trace, & Skema Dokumen v2.
+3. **Fase 7**: UI/UX Top Menu 9 Kategori, Command Search (`Ctrl+K`), Workspace Presets, Theme Light/Dark, Tool `Curvature`/`Blob Brush`/`Spiral`, serta ekspor `.PDF/X`, `.DXF`, `.JPG`, & `.TIFF`.
+4. **Fase 8**: Quadtree Spatial Indexing, Viewport Culling, IndexedDB Snapshot/Crash Recovery, History Depth, & WebWorker compute.
+5. **Fase 9**: Spot `CutContour` + `DieCut`, Step-and-Repeat & Auto-Nesting, 4 Template Die-Line Kemasan, ICC LUT `A2B0`/`B2A0`, & Plugin API Sandbox.
+6. **Fase 10**: Ekspor & Impor Plotter HPGL `.PLT`, Generator Barcode (`Code 128B`/`EAN-13`) & QR Code (`ISO/IEC 18004`) Vektor Murni, Audit Overprint CutContour di Preflight, & Sinkronisasi Dokumentasi.

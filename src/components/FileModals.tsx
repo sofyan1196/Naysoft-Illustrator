@@ -64,7 +64,7 @@ export const OpenFileModal: React.FC<OpenFileModalProps> = ({
               Buka File Adobe Illustrator & Vektor
             </h2>
             <p className="text-xs text-[#9CA3AF] mt-0.5">
-              Mendukung file .AI (PDF-stream & Legacy PostScript), .SVG, .EPS, .PDF, dan .JSON
+              Mendukung file .AI (PDF-stream &amp; Legacy PostScript), .SVG, .EPS, .PDF, .DXF, .PLT, dan .JSON
             </p>
           </div>
           <button
@@ -105,7 +105,7 @@ export const OpenFileModal: React.FC<OpenFileModalProps> = ({
           >
             <Upload className="w-8 h-8 text-[#FF9A00] mx-auto mb-2.5" />
             <p className="text-sm font-medium text-[#F3F4F6]">
-              Seret file .AI, .SVG, .EPS, atau .PDF ke sini
+              Seret file .AI, .SVG, .EPS, .PDF, .DXF, atau .PLT ke sini
             </p>
             <p className="text-xs text-[#9CA3AF] mt-1 mb-4">
               Semua path Bezier, layer, warna RGB/CMYK, dan teks akan dikonversi ke kanvas yang bisa diedit
@@ -113,7 +113,7 @@ export const OpenFileModal: React.FC<OpenFileModalProps> = ({
             <input
               ref={inputRef}
               type="file"
-              accept=".ai,.svg,.eps,.pdf,.json,image/svg+xml,application/pdf,application/postscript"
+              accept=".ai,.svg,.eps,.pdf,.dxf,.plt,.json,image/svg+xml,application/pdf,application/postscript,application/dxf"
               onChange={(e) => void handleFiles(e.target.files)}
               className="hidden"
             />
@@ -177,12 +177,24 @@ export const OpenFileModal: React.FC<OpenFileModalProps> = ({
   );
 };
 
+export type ExportFormatId =
+  | 'ai'
+  | 'svg'
+  | 'pdf'
+  | 'pdfx'
+  | 'dxf'
+  | 'plt'
+  | 'png'
+  | 'jpg'
+  | 'tiff'
+  | 'json';
+
 interface ExportModalProps {
   isOpen: boolean;
   onClose: () => void;
   title: string;
   onExport: (
-    format: 'ai' | 'svg' | 'pdf' | 'png' | 'json',
+    format: ExportFormatId,
     scale?: number,
     printOpts?: PrintExportOptions
   ) => void;
@@ -194,13 +206,16 @@ export const ExportModal: React.FC<ExportModalProps> = ({
   title,
   onExport,
 }) => {
-  const [pngScale, setPngScale] = useState(2);
+  const [rasterScale, setRasterScale] = useState(2);
   const [includePrintMarks, setIncludePrintMarks] = useState(false);
+  const [pdfxStandard, setPdfxStandard] = useState<'PDF/X-1a:2001' | 'PDF/X-4'>('PDF/X-1a:2001');
+  const [pltCutOnly, setPltCutOnly] = useState(false);
   if (!isOpen) return null;
 
   const printOpts: PrintExportOptions = {
     includePrintMarks,
     includeBleed: includePrintMarks,
+    pltCutOnly,
   };
 
   return (
@@ -210,8 +225,8 @@ export const ExportModal: React.FC<ExportModalProps> = ({
       aria-modal="true"
       aria-label="Ekspor Karya Vektor"
     >
-      <div className="bg-[#1C1D21] border border-[#32353D] rounded-xl w-full max-w-lg shadow-2xl overflow-hidden">
-        <div className="px-5 py-4 border-b border-[#32353D] flex items-center justify-between">
+      <div className="bg-[#1C1D21] border border-[#32353D] rounded-xl w-full max-w-xl shadow-2xl overflow-hidden max-h-[90vh] flex flex-col">
+        <div className="px-5 py-4 border-b border-[#32353D] flex items-center justify-between shrink-0">
           <div>
             <h2 className="text-base font-semibold text-white">Ekspor Dokumen</h2>
             <p className="text-xs text-[#9CA3AF] mt-0.5 truncate max-w-xs">{title}</p>
@@ -226,7 +241,7 @@ export const ExportModal: React.FC<ExportModalProps> = ({
           </button>
         </div>
 
-        <div className="p-5 space-y-3">
+        <div className="p-5 space-y-2.5 overflow-y-auto">
           <label className="flex items-center justify-between gap-2 p-2.5 rounded-lg bg-[#18191D] border border-[#32353D] cursor-pointer">
             <div className="flex items-center gap-2.5">
               <Printer className="w-4 h-4 text-[#FF9A00]" />
@@ -235,7 +250,7 @@ export const ExportModal: React.FC<ExportModalProps> = ({
                   Mode Siap Cetak (Bleed + Crop Marks + Registration + Color Bars)
                 </div>
                 <div className="text-[10px] text-[#9CA3AF]">
-                  Menambahkan margin bleed &amp; tanda potong ke PDF, AI, dan SVG
+                  Menambahkan margin bleed &amp; tanda potong ke PDF, PDF/X, AI, dan SVG
                 </div>
               </div>
             </div>
@@ -254,7 +269,7 @@ export const ExportModal: React.FC<ExportModalProps> = ({
               onExport('ai', 2, printOpts);
               onClose();
             }}
-            className="w-full p-3.5 rounded-lg bg-[#23252B] hover:bg-[#2B2E36] border border-[#32353D] hover:border-[#FF9A00]/60 flex items-center justify-between text-left transition-colors"
+            className="w-full p-3 rounded-lg bg-[#23252B] hover:bg-[#2B2E36] border border-[#32353D] hover:border-[#FF9A00]/60 flex items-center justify-between text-left transition-colors"
           >
             <div className="flex items-center gap-3">
               <div className="w-9 h-9 rounded-md bg-[#331E0B] border border-[#FF9A00]/50 flex items-center justify-center text-[#FF9A00] font-bold text-xs">
@@ -276,7 +291,7 @@ export const ExportModal: React.FC<ExportModalProps> = ({
               onExport('svg', 2, printOpts);
               onClose();
             }}
-            className="w-full p-3.5 rounded-lg bg-[#23252B] hover:bg-[#2B2E36] border border-[#32353D] hover:border-[#2F80ED]/60 flex items-center justify-between text-left transition-colors"
+            className="w-full p-3 rounded-lg bg-[#23252B] hover:bg-[#2B2E36] border border-[#32353D] hover:border-[#2F80ED]/60 flex items-center justify-between text-left transition-colors"
           >
             <div className="flex items-center gap-3">
               <div className="w-9 h-9 rounded-md bg-[#17253B] border border-[#2F80ED]/40 flex items-center justify-center text-[#60A5FA]">
@@ -292,43 +307,128 @@ export const ExportModal: React.FC<ExportModalProps> = ({
             <Download className="w-4 h-4 text-[#9CA3AF]" />
           </button>
 
-          <button
-            type="button"
-            onClick={() => {
-              onExport('pdf', 2, printOpts);
-              onClose();
-            }}
-            className="w-full p-3.5 rounded-lg bg-[#23252B] hover:bg-[#2B2E36] border border-[#32353D] hover:border-rose-500/60 flex items-center justify-between text-left transition-colors"
-          >
-            <div className="flex items-center gap-3">
-              <div className="w-9 h-9 rounded-md bg-[#2E161B] border border-rose-500/40 flex items-center justify-center text-rose-400 font-bold text-[11px]">
-                PDF
-              </div>
-              <div>
-                <div className="text-sm font-medium text-white">Dokumen Vektor PDF (.pdf)</div>
-                <div className="text-xs text-[#9CA3AF]">
-                  Siap cetak PDF 1.4 dengan kurva Bezier, BleedBox, &amp; tanda potong
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+            <button
+              type="button"
+              onClick={() => {
+                onExport('pdf', 2, printOpts);
+                onClose();
+              }}
+              className="p-3 rounded-lg bg-[#23252B] hover:bg-[#2B2E36] border border-[#32353D] hover:border-rose-500/60 flex items-center justify-between text-left transition-colors"
+            >
+              <div className="flex items-center gap-2.5">
+                <div className="w-9 h-9 rounded-md bg-[#2E161B] border border-rose-500/40 flex items-center justify-center text-rose-400 font-bold text-[11px] shrink-0">
+                  PDF
+                </div>
+                <div>
+                  <div className="text-xs font-medium text-white">Vektor PDF (.pdf)</div>
+                  <div className="text-[10px] text-[#9CA3AF]">Bezier 1.4 multi-halaman</div>
                 </div>
               </div>
-            </div>
-            <Download className="w-4 h-4 text-[#9CA3AF]" />
-          </button>
+              <Download className="w-3.5 h-3.5 text-[#9CA3AF]" />
+            </button>
 
-          <div className="p-3.5 rounded-lg bg-[#23252B] border border-[#32353D] flex items-center justify-between gap-3">
+            <div className="p-3 rounded-lg bg-[#23252B] border border-[#32353D] flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2 min-w-0">
+                <div className="w-9 h-9 rounded-md bg-[#33181E] border border-rose-400/50 flex items-center justify-center text-rose-300 font-bold text-[10px] shrink-0">
+                  PDF/X
+                </div>
+                <div className="min-w-0">
+                  <div className="text-xs font-medium text-white truncate">Cetak PDF/X</div>
+                  <select
+                    aria-label="Standar PDF/X"
+                    value={pdfxStandard}
+                    onChange={(e) => setPdfxStandard(e.target.value as 'PDF/X-1a:2001' | 'PDF/X-4')}
+                    className="mt-0.5 bg-[#141518] border border-[#32353D] rounded px-1.5 py-0.5 text-[10px] text-[#E5E7EB]"
+                  >
+                    <option value="PDF/X-1a:2001">PDF/X-1a</option>
+                    <option value="PDF/X-4">PDF/X-4</option>
+                  </select>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  onExport('pdfx', 2, { ...printOpts, pdfxStandard });
+                  onClose();
+                }}
+                className="px-2.5 py-1.5 rounded bg-rose-600 hover:bg-rose-500 text-[11px] font-medium text-white shrink-0"
+              >
+                Unduh
+              </button>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+            <button
+              type="button"
+              onClick={() => {
+                onExport('dxf');
+                onClose();
+              }}
+              className="p-3 rounded-lg bg-[#23252B] hover:bg-[#2B2E36] border border-[#32353D] hover:border-amber-500/50 flex items-center justify-between text-left transition-colors"
+            >
+              <div className="flex items-center gap-2.5">
+                <div className="w-9 h-9 rounded-md bg-[#2A2112] border border-amber-500/40 flex items-center justify-center text-amber-400 font-bold text-[11px] shrink-0">
+                  DXF
+                </div>
+                <div>
+                  <div className="text-xs font-medium text-white">AutoCAD CAD (.dxf)</div>
+                  <div className="text-[10px] text-[#9CA3AF]">R12 POLYLINE untuk CNC &amp; Laser</div>
+                </div>
+              </div>
+              <Download className="w-3.5 h-3.5 text-[#9CA3AF]" />
+            </button>
+
+            <div className="p-3 rounded-lg bg-[#23252B] border border-[#32353D] flex flex-col justify-between gap-2">
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2.5 min-w-0">
+                  <div className="w-9 h-9 rounded-md bg-[#2F1520] border border-[#E11D48]/50 flex items-center justify-center text-[#FB7185] font-bold text-[11px] shrink-0">
+                    PLT
+                  </div>
+                  <div className="min-w-0">
+                    <div className="text-xs font-medium text-white truncate">Plotter HPGL (.plt)</div>
+                    <div className="text-[10px] text-[#9CA3AF] truncate">Roland / Mimaki / Graphtec</div>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    onExport('plt', 2, printOpts);
+                    onClose();
+                  }}
+                  className="px-2.5 py-1.5 rounded bg-[#E11D48] hover:bg-[#BE123C] text-[11px] font-medium text-white shrink-0"
+                >
+                  Unduh
+                </button>
+              </div>
+              <label className="flex items-center gap-1.5 text-[10px] text-[#D1D5DB] cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={pltCutOnly}
+                  onChange={(e) => setPltCutOnly(e.target.checked)}
+                  className="accent-[#E11D48] w-3 h-3"
+                />
+                <span>Hanya garis CutContour &amp; Crease</span>
+              </label>
+            </div>
+          </div>
+
+          <div className="p-3 rounded-lg bg-[#23252B] border border-[#32353D] flex flex-wrap items-center justify-between gap-2.5">
             <div className="flex items-center gap-3">
-              <div className="w-9 h-9 rounded-md bg-[#132A23] border border-emerald-500/40 flex items-center justify-center text-emerald-400">
+              <div className="w-9 h-9 rounded-md bg-[#132A23] border border-emerald-500/40 flex items-center justify-center text-emerald-400 shrink-0">
                 <FileImage className="w-4 h-4" />
               </div>
               <div>
-                <div className="text-sm font-medium text-white">Gambar Raster PNG (.png)</div>
-                <div className="text-xs text-[#9CA3AF]">Ekspor resolusi tinggi dari artboard</div>
+                <div className="text-sm font-medium text-white">Gambar Raster (PNG / JPG / TIFF)</div>
+                <div className="text-xs text-[#9CA3AF]">Ekspor resolusi tinggi dari artboard aktif</div>
               </div>
             </div>
-            <div className="flex items-center gap-2">
+            <div className="flex items-center gap-1.5">
               <select
-                aria-label="Skala Ekspor PNG"
-                value={pngScale}
-                onChange={(e) => setPngScale(Number(e.target.value))}
+                aria-label="Skala Ekspor Raster"
+                value={rasterScale}
+                onChange={(e) => setRasterScale(Number(e.target.value))}
                 className="bg-[#141518] border border-[#32353D] rounded px-2 py-1 text-xs font-mono-num text-white"
               >
                 <option value={1}>1x</option>
@@ -338,12 +438,32 @@ export const ExportModal: React.FC<ExportModalProps> = ({
               <button
                 type="button"
                 onClick={() => {
-                  onExport('png', pngScale);
+                  onExport('png', rasterScale);
                   onClose();
                 }}
-                className="px-3 py-1.5 rounded bg-[#2F80ED] hover:bg-[#2563EB] text-xs font-medium text-white"
+                className="px-2.5 py-1.5 rounded bg-[#2F80ED] hover:bg-[#2563EB] text-xs font-medium text-white"
               >
-                Unduh
+                PNG
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  onExport('jpg', rasterScale);
+                  onClose();
+                }}
+                className="px-2.5 py-1.5 rounded bg-emerald-600 hover:bg-emerald-500 text-xs font-medium text-white"
+              >
+                JPG
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  onExport('tiff', rasterScale);
+                  onClose();
+                }}
+                className="px-2.5 py-1.5 rounded bg-indigo-600 hover:bg-indigo-500 text-xs font-medium text-white"
+              >
+                TIFF
               </button>
             </div>
           </div>
@@ -361,8 +481,8 @@ export const ExportModal: React.FC<ExportModalProps> = ({
                 <FileText className="w-4 h-4" />
               </div>
               <div>
-                <div className="text-sm font-medium text-white">Proyek Studio (.json)</div>
-                <div className="text-xs text-[#9CA3AF]">Simpan struktur dokumen mentah</div>
+                <div className="text-sm font-medium text-white">Proyek Studio (.vektor.json)</div>
+                <div className="text-xs text-[#9CA3AF]">Simpan struktur dokumen lossless skema v2</div>
               </div>
             </div>
             <Download className="w-4 h-4 text-[#9CA3AF]" />

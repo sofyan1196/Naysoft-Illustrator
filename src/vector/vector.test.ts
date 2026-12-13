@@ -23,6 +23,11 @@ import {
   translateObject,
   averageAnchorPoints,
   closePath,
+  generateSpiralPath,
+  invertSelection,
+  selectAllTextObjects,
+  selectSameFillColor,
+  selectSameStrokeColor,
 } from './geometry';
 import {
   expandAppearance,
@@ -70,14 +75,64 @@ import {
   releaseEnvelopeObject,
 } from './distortion';
 import {
+  addMeshCol,
+  addMeshRow,
   createGradientMeshFromObject,
   expandGradientMeshToPaths,
   generateGradientMeshPatches,
+  removeMeshCol,
+  removeMeshRow,
   updateMeshNode,
 } from './gradientMesh';
-import { exportToAi, exportToPdf, exportToSvg } from './fileExporters';
+import {
+  encodeRgbaToTiff,
+  exportToAi,
+  exportToDxf,
+  exportToJson,
+  exportToPdf,
+  exportToPdfX,
+  exportToPlt,
+  exportToSvg,
+} from './fileExporters';
+import {
+  computeEan13CheckDigit,
+  createVectorBarcodeOrQr,
+  encodeCode128B,
+  encodeEan13,
+  encodeQrCode,
+} from './barcodeQr';
 import { parseVectorFile } from './fileParsers';
 import { createStarterDocument, SAMPLE_FILES } from './samples';
+import {
+  applyGraphicStyleToObjects,
+  captureGraphicStyleFromObject,
+  createPatternFromSelection,
+  createSymbolFromSelection,
+  DEFAULT_GRAPHIC_STYLES,
+  DEFAULT_SYMBOL_LIBRARY,
+  expandPatternFillToObjects,
+  expandSymbolInstance,
+  instantiateSymbol,
+  resolveSymbolItemsTransformed,
+} from './assets';
+import { computeEffectiveDpi, traceRasterBufferToPaths } from './imageTrace';
+import { buildDocumentAssetManifest, migrateVectorDocument, serializeProjectDocument } from './documentSerializer';
+import {
+  SpatialQuadtree,
+  boundsIntersect,
+  computeViewportWorldBounds,
+  cullObjectsToViewport,
+  generateSyntheticBenchmarkObjects,
+  runSpatialAndRenderBenchmark,
+} from './spatialIndex';
+import {
+  createSnapshotRecord,
+  loadHistoryDepth,
+  parseWorkspacePayload,
+  pruneSnapshotList,
+  saveHistoryDepth,
+} from './workspaceStorage';
+import { executeWorkerRequest } from './workerHandler';
 import {
   applyOpenTypeCase,
   computePathTextGlyphPlacements,
@@ -87,12 +142,14 @@ import {
   findAndReplaceInObjects,
   wrapAreaTextLines,
 } from './typography';
-import { VectorText } from './types';
+import { CURRENT_DOCUMENT_SCHEMA_VERSION, VectorText } from './types';
 import {
   applyTintToHex,
+  buildSyntheticIccProfileBytes,
   cmykIccToHex,
   computeSeparationColor,
   DEFAULT_SWATCHES,
+  evaluateIccLutTable,
   exportSwatchesToAse,
   generateColorHarmony,
   grayscalePctToHex,
@@ -112,6 +169,18 @@ import {
   runPreflightCheck,
   unitToPx,
 } from './prepress';
+import {
+  applyStepAndRepeat,
+  autoNestObjectsToArtboard,
+  createCutContourFromSelection,
+  DIE_LINE_TEMPLATES,
+  generateDieLinePackagingTemplate,
+} from './printSign';
+import {
+  BUILTIN_PLUGINS,
+  executePlugin,
+  VektorPluginManifest,
+} from './pluginApi';
 
 test('svgPathToSubpaths parses cubic Bezier and line commands accurately', () => {
   const subpaths = svgPathToSubpaths('M 10 20 L 110 20 C 130 20, 130 80, 110 80 Z');
@@ -1640,6 +1709,796 @@ test('prepress: unit conversions, preflight checks, and print marks SVG/PDF expo
   assert.ok(pdfPrint.includes('/TrimBox'));
   assert.ok(pdfPrint.includes('/GSop'));
 });
+
+test('assets: symbols, graphic styles, pattern maker, and pattern expansion work end-to-end', () => {
+  const doc = createStarterDocument();
+  const rect = {
+    id: 'as_rect',
+    type: 'rect' as const,
+    name: 'Tile Base',
+    x: 40,
+    y: 40,
+    width: 60,
+    height: 40,
+    rx: 6,
+    fill: '#4F46E5',
+    stroke: '#1E1B4B',
+    strokeWidth: 2,
+    opacity: 1,
+    rotation: 0,
+    visible: true,
+    locked: false,
+    layerId: doc.layers[0].id,
+  };
+
+  // Symbol creation, instantiation, scaling & rotated expansion
+  const symDef = createSymbolFromSelection([rect], ['as_rect'], 'Badge Uji', 'Lencana');
+  assert.ok(symDef);
+  assert.equal(symDef!.items.length, 1);
+  const inst = instantiateSymbol(DEFAULT_SYMBOL_LIBRARY[0], 200, 200, doc.layers[0].id, 1.5, 45);
+  assert.equal(inst.type, 'symbol');
+  const resolved = resolveSymbolItemsTransformed(inst, DEFAULT_SYMBOL_LIBRARY[0]);
+  assert.equal(resolved.length, DEFAULT_SYMBOL_LIBRARY[0].items.length);
+  const expandedSym = expandSymbolInstance(inst, DEFAULT_SYMBOL_LIBRARY[0]);
+  assert.equal(expandedSym.length, DEFAULT_SYMBOL_LIBRARY[0].items.length);
+  assert.ok(expandedSym.every((o) => o.type !== 'symbol' && Boolean(o.groupId)));
+
+  // Graphic style capture & apply
+  const styled = applyGraphicStyleToObjects([rect], ['as_rect'], DEFAULT_GRAPHIC_STYLES[0]);
+  assert.equal(styled[0].fill, DEFAULT_GRAPHIC_STYLES[0].fill);
+  assert.ok(styled[0].effects?.dropShadow?.enabled);
+  const captured = captureGraphicStyleFromObject(styled[0], 'Style Tersimpan');
+  assert.equal(captured.fill, DEFAULT_GRAPHIC_STYLES[0].fill);
+
+  // Pattern maker (grid & brick-row) + pattern fill expansion
+  const gridPat = createPatternFromSelection([rect], ['as_rect'], {
+    name: 'Pola Grid',
+    tileType: 'grid',
+    spacingX: 10,
+    spacingY: 10,
+    background: '#EEF2FF',
+  });
+  assert.ok(gridPat);
+  assert.equal(gridPat!.tileWidth, 70);
+  const brickPat = createPatternFromSelection([rect], ['as_rect'], {
+    name: 'Pola Bata',
+    tileType: 'brick-row',
+    spacingX: 8,
+    spacingY: 8,
+  });
+  assert.ok(brickPat && brickPat.items.length === 3);
+
+  const bigBox = { ...rect, id: 'pat_target', x: 0, y: 0, width: 180, height: 140 };
+  const expandedPat = expandPatternFillToObjects(bigBox, gridPat!, doc.layers[0].id);
+  assert.ok(expandedPat.length >= 4, 'Expanding pattern fill should emit background + tiled objects');
+});
+
+test('imageTrace: computes effective DPI and traces raster buffers in color and bw modes', () => {
+  // 300x300 px placed at 72x72 pt (1x1 inch) -> 300 DPI
+  assert.equal(computeEffectiveDpi(300, 300, 72, 72), 300);
+  assert.equal(computeEffectiveDpi(150, 300, 144, 72), 75);
+
+  // Build synthetic 48x48 RGBA raster buffer: white background + centered 20x20 blue square
+  const w = 48;
+  const h = 48;
+  const data = new Uint8ClampedArray(w * h * 4);
+  for (let y = 0; y < h; y++) {
+    for (let x = 0; x < w; x++) {
+      const idx = (y * w + x) * 4;
+      const inSquare = x >= 14 && x < 34 && y >= 14 && y < 34;
+      data[idx] = inSquare ? 37 : 255;
+      data[idx + 1] = inSquare ? 99 : 255;
+      data[idx + 2] = inSquare ? 235 : 255;
+      data[idx + 3] = 255;
+    }
+  }
+
+  const colorTrace = traceRasterBufferToPaths(
+    { width: w, height: h, data },
+    { x: 100, y: 100, width: 120, height: 120 },
+    {
+      preset: 'logo',
+      maxColors: 4,
+      threshold: 128,
+      pathTightness: 80,
+      corners: 50,
+      noiseMinArea: 4,
+      ignoreWhite: true,
+    },
+    'layer_1'
+  );
+  assert.ok(colorTrace.paths.length >= 1, 'Color trace with ignoreWhite should produce at least 1 vector path');
+  assert.ok(colorTrace.paths.every((p) => p.type === 'path' && p.closed));
+  assert.ok(colorTrace.palette.length >= 1);
+
+  const bwTrace = traceRasterBufferToPaths(
+    { width: w, height: h, data },
+    { x: 0, y: 0, width: 96, height: 96 },
+    {
+      preset: 'bw',
+      maxColors: 2,
+      threshold: 180,
+      pathTightness: 75,
+      corners: 40,
+      noiseMinArea: 4,
+      ignoreWhite: true,
+    },
+    'layer_1'
+  );
+  assert.ok(bwTrace.paths.length >= 1);
+  assert.equal(bwTrace.paths[0].fill, '#111827');
+});
+
+test('gradientMesh: add/remove rows and cols plus Coons Bezier handle deformation', () => {
+  const rect = {
+    id: 'gm_rc',
+    type: 'rect' as const,
+    name: 'Mesh Box',
+    x: 0,
+    y: 0,
+    width: 120,
+    height: 120,
+    rx: 0,
+    fill: '#2F80ED',
+    stroke: null,
+    strokeWidth: 0,
+    opacity: 1,
+    rotation: 0,
+    visible: true,
+    locked: false,
+    layerId: 'l1',
+  };
+  let obj = createGradientMeshFromObject(rect, 2, 2);
+  assert.equal(obj.gradientMesh?.rows, 2);
+  assert.equal(obj.gradientMesh?.cols, 2);
+
+  obj = addMeshRow(obj);
+  assert.equal(obj.gradientMesh?.rows, 3);
+  assert.equal(obj.gradientMesh?.nodes.length, 6);
+
+  obj = addMeshCol(obj);
+  assert.equal(obj.gradientMesh?.cols, 3);
+  assert.equal(obj.gradientMesh?.nodes.length, 9);
+
+  // Add Bezier curve handle on mn_0_0 and ensure Coons patch bends interior coordinates
+  const straightPatches = generateGradientMeshPatches(obj.gradientMesh!, 4);
+  const curvedObj = updateMeshNode(obj, 'mn_0_0', {
+    handleRight: { dx: 20, dy: -30 },
+  });
+  const curvedPatches = generateGradientMeshPatches(curvedObj.gradientMesh!, 4);
+  assert.notDeepEqual(curvedPatches[0].points, straightPatches[0].points);
+
+  obj = removeMeshRow(obj);
+  obj = removeMeshCol(obj);
+  assert.equal(obj.gradientMesh?.rows, 2);
+  assert.equal(obj.gradientMesh?.cols, 2);
+});
+
+test('documentSerializer: schemaVersion, assetManifest, and lossless .vektor.json round-trip migration', () => {
+  const doc = createStarterDocument();
+  doc.artboards = [
+    { id: 'ab_1', name: 'Utama', x: 0, y: 0, width: 900, height: 640, background: '#FFFFFF' },
+    { id: 'ab_2', name: 'Kedua', x: 960, y: 0, width: 400, height: 400, background: '#F8FAFC' },
+  ];
+  doc.guides = [{ id: 'g_1', orientation: 'vertical', pos: 450 }];
+
+  const serialized = serializeProjectDocument(doc);
+  assert.equal(serialized.schemaVersion, CURRENT_DOCUMENT_SCHEMA_VERSION);
+  assert.ok(serialized.colorProfile);
+  assert.ok((serialized.assetManifest?.fonts.length ?? 0) >= 1);
+
+  const jsonStr = exportToJson(doc);
+  const parsed = parseVectorFile(jsonStr, 'Proyek_Lengkap.vektor.json');
+  assert.equal(parsed.schemaVersion, CURRENT_DOCUMENT_SCHEMA_VERSION);
+  assert.equal(parsed.artboards?.length, 2);
+  assert.equal(parsed.guides?.length, 1);
+
+  // Legacy v1 document without schemaVersion/swatches/printSettings migrates cleanly
+  const legacyV1 = {
+    id: 'legacy_1',
+    title: 'Dokumen Lama',
+    artboard: { name: 'A4', width: 595, height: 842, background: '#FFFFFF' },
+    layers: [],
+    objects: [doc.objects[0]],
+  };
+  const migrated = migrateVectorDocument(legacyV1);
+  assert.equal(migrated.schemaVersion, CURRENT_DOCUMENT_SCHEMA_VERSION);
+  assert.equal(migrated.artboards?.length, 1);
+  assert.ok((migrated.swatches?.length ?? 0) >= 4);
+  assert.ok(migrated.printSettings);
+  assert.ok(buildDocumentAssetManifest(migrated));
+});
+
+test('phase7 exchange: exportToPdfX emits OutputIntents, GTS_PDFX, and Info dictionary', () => {
+  const doc = createStarterDocument();
+  const pdfX1a = new TextDecoder().decode(exportToPdfX(doc, 'PDF/X-1a:2001', { includePrintMarks: true }));
+  assert.ok(pdfX1a.startsWith('%PDF-1.4'));
+  assert.ok(pdfX1a.includes('/OutputIntents'));
+  assert.ok(pdfX1a.includes('/S /GTS_PDFX'));
+  assert.ok(pdfX1a.includes('/GTS_PDFXVersion (PDF/X-1a:2001)'));
+  assert.ok(pdfX1a.includes('/Trapped /False'));
+  assert.ok(pdfX1a.includes('/Info '));
+
+  const pdfX4 = new TextDecoder().decode(exportToPdfX(doc, 'PDF/X-4'));
+  assert.ok(pdfX4.includes('/GTS_PDFXVersion (PDF/X-4)'));
+  assert.ok(pdfX4.includes('/BleedBox'));
+});
+
+test('phase7 exchange: DXF R12 export and import round-trip preserves polylines, CAD entities, and layers', () => {
+  const doc = createStarterDocument();
+  const dxf = exportToDxf(doc);
+  assert.ok(dxf.includes('$ACADVER\n1\nAC1009'));
+  assert.ok(dxf.includes('POLYLINE'));
+  assert.ok(dxf.includes('TEXT'));
+
+  const imported = parseVectorFile(dxf, 'rencana_potong.dxf');
+  assert.ok(imported.objects.length >= 2);
+  assert.ok(imported.layers.length >= 1);
+
+  // Explicit CAD entities: LWPOLYLINE, CIRCLE, ARC, LINE
+  const cadSample = [
+    '0', 'SECTION', '2', 'ENTITIES',
+    '0', 'CIRCLE', '8', 'Cutting', '10', '100', '20', '200', '40', '40',
+    '0', 'LINE', '8', 'Cutting', '10', '10', '20', '20', '11', '80', '21', '90',
+    '0', 'LWPOLYLINE', '8', 'Frame', '70', '1',
+    '10', '0', '20', '0', '10', '50', '20', '0', '10', '50', '20', '50', '10', '0', '20', '50',
+    '0', 'ARC', '8', 'Detail', '10', '150', '20', '150', '40', '30', '50', '0', '51', '180',
+    '0', 'ENDSEC', '0', 'EOF',
+  ].join('\n');
+  const parsedCad = parseVectorFile(cadSample, 'cad_entities.dxf');
+  assert.equal(parsedCad.objects.length, 4);
+  assert.ok(parsedCad.objects.some((o) => o.type === 'ellipse'));
+  assert.ok(parsedCad.objects.some((o) => o.type === 'path' && o.closed));
+  assert.ok(parsedCad.layers.some((l) => l.name === 'Cutting'));
+});
+
+test('phase7 exchange: encodeRgbaToTiff writes valid Little-Endian baseline RGBA TIFF 6.0', () => {
+  const width = 3;
+  const height = 2;
+  const rgba = new Uint8ClampedArray(width * height * 4);
+  for (let i = 0; i < rgba.length; i += 4) {
+    rgba[i] = 255;
+    rgba[i + 1] = 128;
+    rgba[i + 2] = 64;
+    rgba[i + 3] = 200;
+  }
+  const tiff = encodeRgbaToTiff(rgba, width, height);
+  const expectedStripOffset = 8 + (2 + 10 * 12 + 4) + 8;
+  assert.equal(tiff.length, expectedStripOffset + width * height * 4);
+  assert.equal(tiff[0], 0x49);
+  assert.equal(tiff[1], 0x49);
+  const view = new DataView(tiff.buffer, tiff.byteOffset, tiff.byteLength);
+  assert.equal(view.getUint16(2, true), 42);
+  assert.equal(view.getUint32(4, true), 8);
+  assert.equal(view.getUint16(8, true), 10);
+  // Check pixel payload at stripOffset
+  assert.equal(tiff[expectedStripOffset], 255);
+  assert.equal(tiff[expectedStripOffset + 1], 128);
+  assert.equal(tiff[expectedStripOffset + 2], 64);
+  assert.equal(tiff[expectedStripOffset + 3], 200);
+});
+
+test('phase7 tools: generateSpiralPath produces open smooth Archimedean spiral', () => {
+  const spiral = generateSpiralPath(300, 200, 100, 3, 'layer_1', '#2563EB', 3);
+  assert.equal(spiral.type, 'path');
+  assert.equal(spiral.closed, false);
+  assert.equal(spiral.stroke, '#2563EB');
+  assert.equal(spiral.strokeWidth, 3);
+  assert.ok(spiral.points.length >= 25);
+  assert.equal(spiral.points[0].x, 300);
+  assert.equal(spiral.points[0].y, 200);
+  assert.ok(spiral.points[Math.floor(spiral.points.length / 2)].smooth);
+  const last = spiral.points[spiral.points.length - 1];
+  const distFromCenter = Math.hypot(last.x - 300, last.y - 200);
+  assert.ok(Math.abs(distFromCenter - 100) < 0.5);
+});
+
+test('phase7 selection: selectSameFillColor, selectSameStrokeColor, invertSelection & selectAllTextObjects respect locked/hidden layers', () => {
+  const layers = [
+    { id: 'l_vis', visible: true, locked: false },
+    { id: 'l_hid', visible: false, locked: false },
+    { id: 'l_lck', visible: true, locked: true },
+  ];
+  const baseRect = {
+    type: 'rect' as const,
+    x: 0,
+    y: 0,
+    width: 40,
+    height: 40,
+    rx: 0,
+    opacity: 1,
+    rotation: 0,
+    visible: true,
+    locked: false,
+  };
+  const objects = [
+    { ...baseRect, id: 'r1', name: 'R1', fill: '#FF0000', stroke: '#111111', strokeWidth: 2, layerId: 'l_vis' },
+    { ...baseRect, id: 'r2', name: 'R2', fill: '#ff0000', stroke: '#222222', strokeWidth: 2, layerId: 'l_vis' },
+    { ...baseRect, id: 'r3', name: 'R3', fill: '#00FF00', stroke: '#111111', strokeWidth: 2, layerId: 'l_vis' },
+    { ...baseRect, id: 'r_hid', name: 'RHid', fill: '#FF0000', stroke: '#111111', strokeWidth: 2, layerId: 'l_hid' },
+    { ...baseRect, id: 'r_lck', name: 'RLck', fill: '#FF0000', stroke: '#111111', strokeWidth: 2, layerId: 'l_lck' },
+    {
+      id: 't1',
+      type: 'text' as const,
+      name: 'Label',
+      x: 10,
+      y: 80,
+      text: 'Halo',
+      fontSize: 18,
+      fontFamily: 'Inter',
+      fontWeight: '600',
+      italic: false,
+      textAlign: 'left' as const,
+      fill: '#00FF00',
+      stroke: null,
+      strokeWidth: 0,
+      opacity: 1,
+      rotation: 0,
+      visible: true,
+      locked: false,
+      layerId: 'l_vis',
+    },
+  ];
+
+  assert.deepEqual(selectSameFillColor(objects, ['r1'], layers), ['r1', 'r2']);
+  assert.deepEqual(selectSameStrokeColor(objects, ['r1'], layers), ['r1', 'r3']);
+  assert.deepEqual(invertSelection(objects, ['r1', 'r2'], layers), ['r3', 't1']);
+  assert.deepEqual(selectAllTextObjects(objects, layers), ['t1']);
+});
+
+test('phase8 spatialIndex: Quadtree queryRect matches brute-force scan exactly and culls offscreen objects', () => {
+  const objs = generateSyntheticBenchmarkObjects(1200);
+  // Tag an offscreen clip sibling pair to ensure clip groups stay intact
+  objs[1198] = { ...objs[1198], clipGroupId: 'cg_keep', isClipMask: true };
+  objs[0] = { ...objs[0], clipGroupId: 'cg_keep' };
+
+  const qt = SpatialQuadtree.fromObjects(objs);
+  assert.equal(qt.size, 1200);
+
+  const queryBox = { x: 120, y: 120, width: 320, height: 260 };
+  const qtIds = new Set(qt.queryRect(queryBox).map((e) => e.id));
+  const linearIds = new Set(
+    objs.filter((o) => boundsIntersect(getObjectBounds(o), queryBox)).map((o) => o.id)
+  );
+  assert.deepEqual(qtIds, linearIds);
+
+  const ptHits = qt.queryPoint(24, 24, 2);
+  assert.ok(ptHits.some((e) => e.id === 'bench_0'));
+
+  const vp = computeViewportWorldBounds({ x: 0, y: 0 }, 1, 500, 400, 40);
+  const culled = cullObjectsToViewport(objs, qt, vp, ['bench_999']);
+  assert.ok(culled.length < objs.length, 'Offscreen objects should be culled');
+  assert.ok(culled.some((o) => o.id === 'bench_999'), 'Selected offscreen object must stay retained');
+  assert.ok(culled.some((o) => o.id === 'bench_1198'), 'Clip-mask sibling must stay retained');
+});
+
+test('phase8 benchmark: 100 to 10,000 objects Quadtree & viewport culling complete within interactive budget', () => {
+  const rows = runSpatialAndRenderBenchmark([100, 1000, 5000, 10000]);
+  assert.equal(rows.length, 4);
+  const row10k = rows[3];
+  assert.equal(row10k.objectCount, 10000);
+  assert.ok(row10k.culledCount > 9000, '10,000-object grid should cull >90% offscreen objects');
+  assert.ok(row10k.quadtreeQueryMs < 250, `Expected fast 50x Quadtree query on 10k objects, got ${row10k.quadtreeQueryMs}ms`);
+});
+
+test('phase8 storage: recovery snapshot creation, pruning, payload restoration & history depth clamping', () => {
+  const doc = createStarterDocument();
+  const s1 = createSnapshotRecord([doc], doc.id, 'auto');
+  const s2 = createSnapshotRecord([doc], doc.id, 'manual', 'Versi Cetak Final');
+  assert.equal(s2.label, 'Versi Cetak Final');
+  assert.equal(s2.docCount, 1);
+  assert.ok(s2.objectCount === doc.objects.length);
+
+  const list = [s1, { ...s2, savedAt: s1.savedAt + 1000 }, { ...s1, id: 's3', savedAt: s1.savedAt + 500 }];
+  const pruned = pruneSnapshotList(list, 2);
+  assert.equal(pruned.length, 2);
+  assert.equal(pruned[0].savedAt, s1.savedAt + 1000);
+
+  const restored = parseWorkspacePayload(s2.payloadJson);
+  assert.ok(restored);
+  assert.equal(restored!.documents[0].title, doc.title);
+
+  // History depth bounds clamping (10..500)
+  assert.equal(saveHistoryDepth(9999), 500);
+  assert.equal(saveHistoryDepth(2), 10);
+  assert.equal(loadHistoryDepth(), 50); // Node test without localStorage defaults cleanly to 50
+});
+
+test('phase8 worker: executeWorkerRequest handles imageTrace, pathfinder, shapeBuilderRegions & exports cleanly', () => {
+  const doc = createStarterDocument();
+
+  const svgResp = executeWorkerRequest({
+    id: 'w1',
+    type: 'export',
+    format: 'svg',
+    doc,
+  });
+  assert.equal(svgResp.ok, true);
+  if (svgResp.ok && svgResp.payload.type === 'export') {
+    assert.ok(typeof svgResp.payload.data === 'string' && svgResp.payload.data.includes('<svg'));
+  }
+
+  const dxfResp = executeWorkerRequest({
+    id: 'w2',
+    type: 'export',
+    format: 'dxf',
+    doc,
+  });
+  assert.equal(dxfResp.ok, true);
+  if (dxfResp.ok && dxfResp.payload.type === 'export') {
+    assert.ok(typeof dxfResp.payload.data === 'string' && dxfResp.payload.data.includes('POLYLINE'));
+  }
+
+  const pdfxResp = executeWorkerRequest({
+    id: 'w3',
+    type: 'export',
+    format: 'pdfx',
+    doc,
+    printOpts: { pdfxStandard: 'PDF/X-4', includeBleed: true },
+  });
+  assert.equal(pdfxResp.ok, true);
+  if (pdfxResp.ok && pdfxResp.payload.type === 'export') {
+    assert.ok(pdfxResp.payload.data instanceof Uint8Array);
+  }
+
+  // Pathfinder & shapeBuilderRegions via worker
+  const rects = [
+    {
+      id: 'wp1',
+      type: 'rect' as const,
+      name: 'R1',
+      x: 0,
+      y: 0,
+      width: 60,
+      height: 60,
+      rx: 0,
+      fill: '#2F80ED',
+      stroke: null,
+      strokeWidth: 0,
+      opacity: 1,
+      rotation: 0,
+      visible: true,
+      locked: false,
+      layerId: 'l1',
+    },
+    {
+      id: 'wp2',
+      type: 'rect' as const,
+      name: 'R2',
+      x: 30,
+      y: 20,
+      width: 60,
+      height: 60,
+      rx: 0,
+      fill: '#10B981',
+      stroke: null,
+      strokeWidth: 0,
+      opacity: 1,
+      rotation: 0,
+      visible: true,
+      locked: false,
+      layerId: 'l1',
+    },
+  ];
+  const sbResp = executeWorkerRequest({
+    id: 'w4',
+    type: 'shapeBuilderRegions',
+    objects: rects,
+    selectedIds: ['wp1', 'wp2'],
+  });
+  assert.equal(sbResp.ok, true);
+  if (sbResp.ok && sbResp.payload.type === 'shapeBuilderRegions') {
+    assert.ok(sbResp.payload.result.length >= 2);
+  }
+
+  const pfResp = executeWorkerRequest({
+    id: 'w5',
+    type: 'pathfinder',
+    objects: rects,
+    selectedIds: ['wp1', 'wp2'],
+    op: 'unite',
+  });
+  assert.equal(pfResp.ok, true);
+  if (pfResp.ok && pfResp.payload.type === 'pathfinder') {
+    assert.equal(pfResp.payload.result.objects.length, 1);
+  }
+});
+
+test('phase9 iccLut: parses binary A2B0 (mft1) and B2A0 (mft2) CLUT tables and routes CMYK/Lab conversions', () => {
+  const bytes = buildSyntheticIccProfileBytes('Studio Press LUT v2', {
+    // Calibrated LUT: green region (nA < 0.55) maps cleanly to high C + high Y
+    b2a0Transform: (_nL, nA, _nB) => (nA < 0.55 ? [0.85, 0.05, 0.95, 0.0] : [0.1, 0.85, 0.15, 0.05]),
+    gridA2B0: 3,
+    gridB2A0: 5,
+  });
+  const parsed = parseIccProfileBytes(bytes, 'studio_lut.icc');
+  assert.equal(parsed.name, 'Studio Press LUT v2');
+  assert.ok(parsed.lutData?.a2b0, 'Should extract A2B0 mft1 LUT');
+  assert.ok(parsed.lutData?.b2a0, 'Should extract B2A0 mft2 LUT');
+  assert.equal(parsed.lutData!.a2b0!.inChannels, 4);
+  assert.equal(parsed.lutData!.b2a0!.inChannels, 3);
+  assert.ok(parsed.description?.includes('LUT A2B0'));
+
+  const directEval = evaluateIccLutTable(parsed.lutData!.b2a0!, [0.7, 0.2, 0.7]);
+  assert.ok(directEval[0] > 0.8 && directEval[2] > 0.9);
+
+  const lutCmyk = hexToCmykIcc('#00C853', parsed.id, 'relative-colorimetric', [parsed]);
+  assert.ok(lutCmyk[0] >= 80 && lutCmyk[2] >= 90, `Expected B2A0 LUT green CMYK separation, got ${lutCmyk}`);
+
+  const roundHex = cmykIccToHex(85, 5, 95, 0, parsed.id, 'relative-colorimetric', [parsed]);
+  assert.ok(roundHex.startsWith('#') && roundHex.length === 7);
+});
+
+test('phase9 printSign: createCutContourFromSelection builds spot CutContour + DieCut overprint contours', () => {
+  const doc = createStarterDocument();
+  const res = createCutContourFromSelection(
+    doc.objects,
+    doc.objects.slice(0, 2).map((o) => o.id),
+    doc.layers,
+    {
+      offsetMm: 2.5,
+      strokeWidthPt: 0.72,
+      uniteSelected: true,
+      mode: 'kiss-and-die',
+      dieOffsetMm: 3,
+    }
+  );
+  assert.equal(res.contourIds.length, 2);
+  assert.ok(res.layers.some((l) => l.name === 'CutContour'));
+  const kiss = res.objects.find((o) => o.id === res.contourIds[0]);
+  const die = res.objects.find((o) => o.id === res.contourIds[1]);
+  assert.ok(kiss && kiss.stroke === '#E11D48' && kiss.strokeSwatchId === 'sw_spot_cut' && kiss.overprintStroke);
+  assert.ok(die && die.stroke === '#EC008C' && die.strokeDash === 'dashed' && die.overprintStroke);
+});
+
+test('phase9 nesting: applyStepAndRepeat grid & autoNestObjectsToArtboard bin-packing fill sheets cleanly', () => {
+  const sticker = {
+    id: 'stk_1',
+    type: 'rect' as const,
+    name: 'Stiker Produk',
+    x: 10,
+    y: 10,
+    width: 120,
+    height: 80,
+    rx: 8,
+    fill: '#2F80ED',
+    stroke: '#E11D48',
+    strokeWidth: 1,
+    opacity: 1,
+    rotation: 0,
+    visible: true,
+    locked: false,
+    layerId: 'l1',
+  };
+
+  const sr = applyStepAndRepeat([sticker], ['stk_1'], {
+    rows: 2,
+    cols: 3,
+    gapXMm: 4,
+    gapYMm: 4,
+    staggerPct: 50,
+    includeOriginal: true,
+  });
+  assert.equal(sr.copyCount, 6);
+  assert.equal(sr.objects.length, 6);
+  assert.equal(sr.placedIds.length, 6);
+
+  const ab = { id: 'ab_1', name: 'A4', x: 0, y: 0, width: 595, height: 842, background: '#FFFFFF' };
+  const nested = autoNestObjectsToArtboard([sticker], ['stk_1'], ab, {
+    marginMm: 5,
+    spacingMm: 3,
+    copies: 0, // auto fill sheet
+    allowRotate90: true,
+    packMode: 'unit',
+  });
+  assert.ok(nested.placedCount >= 16, `Expected >=16 stickers nested on A4 sheet, got ${nested.placedCount}`);
+  assert.ok(nested.utilizationPct > 20 && nested.utilizationPct <= 100);
+});
+
+test('phase9 dieLine: generates all 4 parametric structural packaging templates with CutContour, Crease & Bleed', () => {
+  const baseLayers = [{ id: 'l1', name: 'Artwork', color: '#2F80ED', visible: true, locked: false }];
+  for (const tpl of DIE_LINE_TEMPLATES) {
+    const out = generateDieLinePackagingTemplate(
+      tpl.id,
+      tpl.defaultParams,
+      [],
+      baseLayers,
+      { x: 40, y: 40 }
+    );
+    assert.ok(out.addedIds.length >= 3, `Template ${tpl.id} should create multiple Cut/Crease/Bleed objects`);
+    assert.ok(out.objects.some((o) => o.metadata?.productionRole === 'CutContour' && o.overprintStroke));
+    assert.ok(out.objects.some((o) => o.metadata?.productionRole === 'Crease' && o.strokeDash === 'dashed'));
+    assert.ok(out.objects.some((o) => o.metadata?.productionRole === 'Bleed' && o.strokeDash === 'dotted'));
+    assert.ok(out.recommendedArtboardPx.width > 100 && out.recommendedArtboardPx.height > 100);
+  }
+});
+
+test('phase9 pluginApi: executes built-in production plugins and custom sandbox scripts atomically', () => {
+  const doc = createStarterDocument();
+  const ab = { id: 'ab_1', x: 0, y: 0, ...doc.artboard };
+  const firstId = doc.objects[0].id;
+
+  const stickerPlugin = BUILTIN_PLUGINS.find((p) => p.id === 'builtin_sticker_batch')!;
+  const stickerRes = executePlugin(stickerPlugin, doc, [firstId], ab, doc.layers[0].id);
+  assert.equal(stickerRes.ok, true);
+  assert.ok(stickerRes.objects.length > doc.objects.length);
+  assert.ok(stickerRes.objects.some((o) => o.strokeSwatchId === 'sw_spot_cut'));
+
+  const palettePlugin = BUILTIN_PLUGINS.find((p) => p.id === 'builtin_palette_legend')!;
+  const palRes = executePlugin(palettePlugin, doc, [firstId], ab, doc.layers[0].id);
+  assert.equal(palRes.ok, true);
+  assert.ok(palRes.objects.some((o) => o.type === 'text' && o.name.startsWith('Hex ')));
+
+  const customPlugin: VektorPluginManifest = {
+    id: 'cust_test',
+    name: 'Test Custom Script',
+    version: '1.0.0',
+    author: 'Test',
+    category: 'Kustom',
+    description: 'Custom test',
+    code: `const b = api.getObjectBounds(api.getSelectedObjects()[0]);
+      const id = api.addRect({ x: b.x, y: b.y, width: 50, height: 50, fill: '#F59E0B', name: 'BadgeTest' });
+      api.setSelection([id]);
+      api.notify('Badge ok');`,
+  };
+  const customRes = executePlugin(customPlugin, doc, [firstId], ab, doc.layers[0].id);
+  assert.equal(customRes.ok, true);
+  assert.equal(customRes.notice, 'Badge ok');
+  assert.equal(customRes.selectedIds.length, 1);
+
+  const badPlugin: VektorPluginManifest = { ...customPlugin, code: `throw new Error('sintaks rusak');` };
+  const badResExec = executePlugin(badPlugin, doc, [firstId], ab, doc.layers[0].id);
+  assert.equal(badResExec.ok, false);
+  assert.equal(badResExec.objects.length, doc.objects.length);
+});
+
+test('phase10 hpglPlt: exports CutContour/Crease/Artwork to .PLT with cutOnly filter and imports back cleanly', () => {
+  const doc = createStarterDocument();
+  const cutRes = createCutContourFromSelection(doc.objects, [doc.objects[0].id], doc.layers, {
+    offsetMm: 2,
+    strokeWidthPt: 0.72,
+    uniteSelected: false,
+    mode: 'kiss-cut',
+  });
+  const docWithCut = { ...doc, layers: cutRes.layers, objects: cutRes.objects };
+
+  const fullPlt = exportToPlt(docWithCut, { cutOnly: false });
+  assert.ok(fullPlt.startsWith('IN;'));
+  assert.ok(fullPlt.includes('SP1;') && fullPlt.includes('SP3;'));
+
+  const cutOnlyPlt = exportToPlt(docWithCut, { cutOnly: true });
+  assert.ok(cutOnlyPlt.includes('SP1;'));
+  assert.ok(!cutOnlyPlt.includes('SP3;'));
+
+  const reparsed = parseVectorFile(cutOnlyPlt, 'stiker-cutting.plt');
+  assert.equal(reparsed.sourceFormat, 'PLT');
+  assert.ok(reparsed.objects.length >= 1);
+  assert.equal(reparsed.objects[0].metadata?.productionRole, 'CutContour');
+  assert.equal(reparsed.objects[0].overprintStroke, true);
+
+  // Worker PLT route
+  const workerRes = executeWorkerRequest({
+    id: 'w_plt',
+    type: 'export',
+    format: 'plt',
+    doc: docWithCut,
+    printOpts: { pltCutOnly: true },
+  });
+  assert.equal(workerRes.ok, true);
+  if (workerRes.ok && workerRes.payload.type === 'export') {
+    assert.ok(typeof workerRes.payload.data === 'string' && workerRes.payload.data.includes('SP1;'));
+  }
+});
+
+test('phase10 barcode: generates valid Code 128B and EAN-13 check digits as vector geometry', () => {
+  // EAN-13 check digit verification: 400638133393 -> check digit 1
+  const check = computeEan13CheckDigit('400638133393');
+  assert.equal(check, 1); // Official EAN-13 sample 4006381333931
+  const ean = encodeEan13('400638133393');
+  assert.equal(ean.normalizedValue, '4006381333931');
+  assert.equal(ean.modules.length, 95); // Standard EAN-13 always 95 modules (3 + 42 + 5 + 42 + 3)
+
+  const c128 = encodeCode128B('VK-2026');
+  assert.equal(c128.normalizedValue, 'VK-2026');
+  // Start (11) + 7 chars (77) + Checksum (11) + Stop (13) = 112 modules
+  assert.equal(c128.modules.length, 112);
+
+  const vecRes = createVectorBarcodeOrQr({
+    symbology: 'ean13',
+    value: '400638133393',
+    x: 40,
+    y: 40,
+    layerId: 'l1',
+  });
+  assert.equal(vecRes.normalizedValue, '4006381333931');
+  assert.ok(vecRes.objects.some((o) => o.type === 'path' && o.fillRule === 'nonzero'));
+  assert.ok(vecRes.objects.some((o) => o.type === 'text' && o.text.includes('006381') && o.text.includes('333931')));
+});
+
+test('phase10 qrCode: encodes ISO/IEC 18004 QR versions 1-4 with finder/timing patterns & compound vector path', () => {
+  const qr1 = encodeQrCode('VEKTORAI');
+  assert.equal(qr1.version, 1);
+  assert.equal(qr1.size, 21);
+  // Top-left 7x7 finder outer corners + inner 3x3 dark verification
+  assert.equal(qr1.modules[0][0], true);
+  assert.equal(qr1.modules[3][3], true);
+  assert.equal(qr1.modules[1][1], false);
+  // Timing pattern row 6 alternating
+  assert.equal(qr1.modules[6][8], true);
+  assert.equal(qr1.modules[6][9], false);
+
+  const qr3 = encodeQrCode('https://vektorai.studio/kemasan/batch-2026-09');
+  assert.ok(qr3.version >= 3 && qr3.size >= 29);
+
+  const qrVec = createVectorBarcodeOrQr({
+    symbology: 'qr',
+    value: 'https://vektorai.studio',
+    x: 20,
+    y: 20,
+    moduleSizePx: 5,
+    layerId: 'l1',
+  });
+  const pathObj = qrVec.objects.find((o) => o.type === 'path');
+  assert.ok(pathObj && pathObj.type === 'path');
+  assert.equal(pathObj.fillRule, 'nonzero');
+  assert.ok((pathObj.holes?.length ?? 0) > 20, 'QR should emit merged horizontal dark subpaths');
+});
+
+test('phase10 prepress: exempts CutContour from hairline stroke and catches missing overprint/fill', () => {
+  const doc = createStarterDocument();
+  const abLayer = doc.layers[0].id;
+  // Valid CutContour hairline (0.25 pt, overprintStroke: true, fill: null) should NOT raise HAIRLINE_STROKE
+  const cleanCutDoc = {
+    ...doc,
+    objects: [
+      {
+        id: 'cut_ok',
+        type: 'rect' as const,
+        name: 'CutContour Sticker',
+        x: 60,
+        y: 60,
+        width: 120,
+        height: 80,
+        rx: 4,
+        fill: null,
+        stroke: '#E11D48',
+        strokeSwatchId: 'sw_spot_cut',
+        strokeWidth: 0.25,
+        overprintStroke: true,
+        opacity: 1,
+        rotation: 0,
+        visible: true,
+        locked: false,
+        layerId: abLayer,
+        metadata: { productionRole: 'CutContour' },
+      },
+    ],
+  };
+  const cleanReport = runPreflightCheck(cleanCutDoc);
+  assert.equal(cleanReport.issues.some((i) => i.code === 'HAIRLINE_STROKE'), false);
+  assert.equal(cleanReport.issues.some((i) => i.code === 'CUTCONTOUR_MISSING_OVERPRINT'), false);
+
+  // Broken CutContour (overprintStroke: false) must trigger CUTCONTOUR_MISSING_OVERPRINT with 1-click fixAction
+  const brokenCutDoc = {
+    ...cleanCutDoc,
+    objects: [
+      {
+        ...cleanCutDoc.objects[0],
+        overprintStroke: false,
+        fill: '#FFFFFF',
+      },
+    ],
+  };
+  const brokenReport = runPreflightCheck(brokenCutDoc);
+  const cutIssue = brokenReport.issues.find((i) => i.code === 'CUTCONTOUR_MISSING_OVERPRINT');
+  assert.ok(cutIssue, 'Expected CUTCONTOUR_MISSING_OVERPRINT issue');
+  assert.equal(cutIssue?.fixAction, 'fixCutContourOverprint');
+});
+
+
+
+
+
 
 
 

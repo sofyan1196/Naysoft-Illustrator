@@ -222,6 +222,7 @@ interface InspectorPanelProps {
   onSelectMeshNode: (nodeId: string | null) => void;
   onCreateGradientMesh: (rows: number, cols: number) => void;
   onUpdateMeshNodeProp: (objectId: string, nodeId: string, patch: { color?: string; opacity?: number }) => void;
+  onMutateGradientMesh?: (action: 'addRow' | 'removeRow' | 'addCol' | 'removeCol') => void;
   onExpandGradientMesh: () => void;
   onClearGradientMesh: () => void;
   allFonts: FontEntry[];
@@ -253,6 +254,9 @@ interface InspectorPanelProps {
   onOpenImageTrace?: () => void;
   onReplaceImageFile?: (objectId: string, file: File) => void;
   onCreateImageMask?: (imageId: string) => void;
+  widthPx?: number;
+  controlledTab?: 'properties' | 'layers' | 'swatches' | 'assets';
+  onTabChange?: (tab: 'properties' | 'layers' | 'swatches' | 'assets') => void;
 }
 
 const SWATCH_GROUPS = [
@@ -426,6 +430,7 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
   onSelectMeshNode,
   onCreateGradientMesh,
   onUpdateMeshNodeProp,
+  onMutateGradientMesh,
   onExpandGradientMesh,
   onClearGradientMesh,
   allFonts,
@@ -457,8 +462,22 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
   onOpenImageTrace,
   onReplaceImageFile,
   onCreateImageMask,
+  widthPx = 288,
+  controlledTab,
+  onTabChange,
 }) => {
-  const [tab, setTab] = useState<'properties' | 'layers' | 'swatches' | 'assets'>('properties');
+  const [tab, setTab] = useState<'properties' | 'layers' | 'swatches' | 'assets'>(controlledTab ?? 'properties');
+
+  React.useEffect(() => {
+    if (controlledTab) {
+      setTab(controlledTab);
+    }
+  }, [controlledTab]);
+
+  const handleSetTab = (nextTab: 'properties' | 'layers' | 'swatches' | 'assets') => {
+    setTab(nextTab);
+    onTabChange?.(nextTab);
+  };
   const [colorModel, setColorModel] = useState<'rgb' | 'cmyk' | 'hsb' | 'grayscale'>('cmyk');
   const [harmonyMode, setHarmonyMode] = useState<HarmonyMode>('triadic');
   const [editingSwatchId, setEditingSwatchId] = useState<string | null>(null);
@@ -546,14 +565,15 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
   return (
     <aside
       aria-label="Panel Properti dan Layer"
-      className="w-72 bg-[#1C1D21] border-l border-[#32353D] flex flex-col shrink-0 select-none z-20 h-full overflow-hidden"
+      style={{ width: widthPx }}
+      className="bg-[#1C1D21] border-l border-[#32353D] flex flex-col shrink-0 select-none z-20 h-full overflow-hidden"
     >
       {/* Segmented Tabs */}
       <div className="p-2 border-b border-[#32353D] shrink-0">
         <div className="grid grid-cols-4 bg-[#141518] p-0.5 rounded-lg border border-[#2A2D34]">
           <button
             type="button"
-            onClick={() => setTab('properties')}
+            onClick={() => handleSetTab('properties')}
             className={`py-1.5 text-[11px] font-medium rounded-md transition-colors ${
               tab === 'properties' ? 'bg-[#2A2D34] text-white' : 'text-[#9CA3AF] hover:text-white'
             }`}
@@ -562,7 +582,7 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
           </button>
           <button
             type="button"
-            onClick={() => setTab('layers')}
+            onClick={() => handleSetTab('layers')}
             className={`py-1.5 text-[11px] font-medium rounded-md transition-colors ${
               tab === 'layers' ? 'bg-[#2A2D34] text-white' : 'text-[#9CA3AF] hover:text-white'
             }`}
@@ -571,7 +591,7 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
           </button>
           <button
             type="button"
-            onClick={() => setTab('swatches')}
+            onClick={() => handleSetTab('swatches')}
             className={`py-1.5 text-[11px] font-medium rounded-md transition-colors ${
               tab === 'swatches' ? 'bg-[#2A2D34] text-white' : 'text-[#9CA3AF] hover:text-white'
             }`}
@@ -580,7 +600,7 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
           </button>
           <button
             type="button"
-            onClick={() => setTab('assets')}
+            onClick={() => handleSetTab('assets')}
             className={`py-1.5 text-[11px] font-medium rounded-md transition-colors ${
               tab === 'assets' ? 'bg-[#2A2D34] text-white' : 'text-[#9CA3AF] hover:text-white'
             }`}
@@ -4124,6 +4144,43 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                                     className="w-full accent-[#F97316]"
                                   />
                                 </div>
+                              </div>
+                            )}
+
+                            {onMutateGradientMesh && (
+                              <div className="grid grid-cols-4 gap-1">
+                                <button
+                                  type="button"
+                                  disabled={gm.rows >= 8}
+                                  onClick={() => onMutateGradientMesh('addRow')}
+                                  className="py-1 px-1 rounded bg-[#1C1D21] hover:bg-[#25272C] disabled:opacity-40 border border-[#32353D] text-[10px] text-[#E5E7EB]"
+                                >
+                                  +Baris
+                                </button>
+                                <button
+                                  type="button"
+                                  disabled={gm.rows <= 2}
+                                  onClick={() => onMutateGradientMesh('removeRow')}
+                                  className="py-1 px-1 rounded bg-[#1C1D21] hover:bg-[#25272C] disabled:opacity-40 border border-[#32353D] text-[10px] text-[#E5E7EB]"
+                                >
+                                  -Baris
+                                </button>
+                                <button
+                                  type="button"
+                                  disabled={gm.cols >= 8}
+                                  onClick={() => onMutateGradientMesh('addCol')}
+                                  className="py-1 px-1 rounded bg-[#1C1D21] hover:bg-[#25272C] disabled:opacity-40 border border-[#32353D] text-[10px] text-[#E5E7EB]"
+                                >
+                                  +Kolom
+                                </button>
+                                <button
+                                  type="button"
+                                  disabled={gm.cols <= 2}
+                                  onClick={() => onMutateGradientMesh('removeCol')}
+                                  className="py-1 px-1 rounded bg-[#1C1D21] hover:bg-[#25272C] disabled:opacity-40 border border-[#32353D] text-[10px] text-[#E5E7EB]"
+                                >
+                                  -Kolom
+                                </button>
                               </div>
                             )}
 

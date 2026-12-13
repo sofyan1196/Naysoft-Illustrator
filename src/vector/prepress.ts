@@ -12,7 +12,18 @@ import {
   IccProfileInfo,
   PrintSettings,
   VectorDocument,
+  VectorObject,
 } from './types';
+
+export function isCutContourOrDieObject(obj: VectorObject): boolean {
+  const role = typeof obj.metadata?.productionRole === 'string' ? obj.metadata.productionRole : '';
+  return (
+    obj.strokeSwatchId === 'sw_spot_cut' ||
+    role === 'CutContour' ||
+    role === 'DieCut' ||
+    /^(cutcontour|diecut)/i.test(obj.name)
+  );
+}
 
 export const PX_PER_INCH = 72; // Vector print studio standard (1 pt = 1 px at 72 DPI)
 export const MM_PER_INCH = 25.4;
@@ -136,6 +147,7 @@ export type PreflightIssueCode =
   | 'HIGH_INK_COVERAGE'
   | 'TRANSPARENCY_BLENDING'
   | 'HAIRLINE_STROKE'
+  | 'CUTCONTOUR_MISSING_OVERPRINT'
   | 'EFFECTS_RASTERIZATION';
 
 export interface PreflightIssue {
@@ -146,7 +158,12 @@ export interface PreflightIssue {
   detail: string;
   recommendation: string;
   objectIds: string[];
-  fixAction?: 'outlineFonts' | 'apply3mmBleed' | 'enableOverprintOrFlatten' | 'convertGamut';
+  fixAction?:
+    | 'outlineFonts'
+    | 'apply3mmBleed'
+    | 'enableOverprintOrFlatten'
+    | 'convertGamut'
+    | 'fixCutContourOverprint';
 }
 
 export interface PreflightReport {
@@ -186,6 +203,7 @@ export function runPreflightCheck(
   const highInkIds: string[] = [];
   const transparencyIds: string[] = [];
   const hairlineIds: string[] = [];
+  const cutOverprintIds: string[] = [];
   const rasterFxIds: string[] = [];
   const usedSpotIds = new Set<string>();
   let maxDetectedInkPct = 0;
@@ -242,7 +260,12 @@ export function runPreflightCheck(
       rasterFxIds.push(obj.id);
     }
 
-    if (obj.stroke && obj.strokeWidth > 0 && obj.strokeWidth < 0.35) {
+    const isCutLine = isCutContourOrDieObject(obj);
+    if (isCutLine && (!obj.overprintStroke || obj.fill !== null)) {
+      cutOverprintIds.push(obj.id);
+    }
+
+    if (obj.stroke && obj.strokeWidth > 0 && obj.strokeWidth < 0.35 && !isCutLine) {
       hairlineIds.push(obj.id);
     }
 
@@ -399,6 +422,19 @@ export function runPreflightCheck(
       detail: 'Garis hairline di bawah 0.35 pt berisiko putus pada cetak offset atau sablon.',
       recommendation: 'Naikkan ketebalan stroke minimal ke 0.5 pt (kecuali untuk garis CutContour).',
       objectIds: hairlineIds,
+    });
+  }
+
+  if (cutOverprintIds.length > 0) {
+    issues.push({
+      id: 'pf_cut_overprint',
+      code: 'CUTCONTOUR_MISSING_OVERPRINT',
+      severity: 'warning',
+      title: `${cutOverprintIds.length} garis CutContour/DieCut belum Overprint atau masih berisi Fill`,
+      detail: 'Garis potong tanpa Overprint Stroke dapat melubangi (knockout) tinta latar di bawahnya saat diproses RIP.',
+      recommendation: 'Aktifkan Overprint Stroke dan kosongkan Fill pada seluruh garis CutContour/DieCut.',
+      objectIds: cutOverprintIds,
+      fixAction: 'fixCutContourOverprint',
     });
   }
 

@@ -2,7 +2,9 @@ export type ToolId =
   | 'select'
   | 'direct'
   | 'pen'
+  | 'curvature'
   | 'pencil'
+  | 'blobBrush'
   | 'scissors'
   | 'knife'
   | 'eraser'
@@ -13,6 +15,7 @@ export type ToolId =
   | 'ellipse'
   | 'polygon'
   | 'star'
+  | 'spiral'
   | 'text'
   | 'areaType'
   | 'typeOnPath'
@@ -148,6 +151,10 @@ export interface GradientMeshNode {
   y: number;
   color: string;
   opacity: number;
+  handleLeft?: AnchorHandle;
+  handleRight?: AnchorHandle;
+  handleUp?: AnchorHandle;
+  handleDown?: AnchorHandle;
 }
 
 export interface GradientMeshData {
@@ -180,6 +187,20 @@ export type RenderingIntent =
 
 export type DocumentUnit = 'px' | 'mm' | 'cm' | 'in' | 'pt' | 'pica';
 
+export interface IccLutTable {
+  inChannels: number;
+  outChannels: number;
+  gridPoints: number;
+  clut: number[];
+  inputTables?: number[][];
+  outputTables?: number[][];
+}
+
+export interface IccLutData {
+  a2b0?: IccLutTable;
+  b2a0?: IccLutTable;
+}
+
 export interface IccProfileInfo {
   id: string;
   name: string;
@@ -191,6 +212,7 @@ export interface IccProfileInfo {
   gamutScale: number; // 0..1 chroma compression
   custom?: boolean;
   description?: string;
+  lutData?: IccLutData;
 }
 
 export interface ColorSwatch {
@@ -305,8 +327,10 @@ export interface BaseVectorObject {
   locked: boolean;
   layerId: string;
   groupId?: string | null;
+  parentId?: string | null;
   clipGroupId?: string | null;
   isClipMask?: boolean;
+  metadata?: Record<string, unknown>;
 }
 
 export interface VectorPath extends BaseVectorObject {
@@ -446,8 +470,19 @@ export interface RulerGuide {
   pos: number;
 }
 
+export const CURRENT_DOCUMENT_SCHEMA_VERSION = 2;
+
+export interface DocumentAssetManifest {
+  linkedImages: Array<{ objectId: string; filename: string; status: 'ok' | 'missing' }>;
+  fonts: string[];
+  swatchesCount: number;
+  symbolsCount: number;
+  patternsCount: number;
+}
+
 export interface VectorDocument {
   id: string;
+  schemaVersion?: number;
   title: string;
   artboard: Artboard;
   artboards?: ArtboardItem[];
@@ -459,10 +494,12 @@ export interface VectorDocument {
   objects: VectorObject[];
   swatches?: ColorSwatch[];
   printSettings?: PrintSettings;
+  colorProfile?: string;
   customIccProfiles?: IccProfileInfo[];
   symbols?: SymbolDefinition[];
   graphicStyles?: GraphicStyleItem[];
   patterns?: PatternSwatch[];
+  assetManifest?: DocumentAssetManifest;
   sourceFormat?: string;
   importWarnings?: string[];
 }

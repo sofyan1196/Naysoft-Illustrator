@@ -50,3 +50,81 @@
   background-size: 8px 8px;
   background-position: 0 0, 0 4px, 4px -4px, -4px 0;
 }
+
+/* Light Studio Mode (when html lacks .dark) */
+html:not(.dark) body,
+html:not(.dark) .studio-shell {
+  background-color: #E5E7EB !important;
+  color: #111827 !important;
+}
+
+html:not(.dark) header,
+html:not(.dark) aside,
+html:not(.dark) footer,
+html:not(.dark) [role="dialog"] > div {
+  background-color: #F3F4F6 !important;
+  border-color: #D1D5DB !important;
+  color: #111827 !important;
+}
+
+html:not(.dark) header nav,
+html:not(.dark) header button,
+html:not(.dark) aside button,
+html:not(.dark) aside label,
+html:not(.dark) footer,
+html:not(.dark) [role="dialog"] label,
+html:not(.dark) [role="dialog"] h2,
+html:not(.dark) [role="dialog"] p {
+  color: #1F2937;
+}
+
+html:not(.dark) header .bg-\[\#23252B\],
+html:not(.dark) aside .bg-\[\#23252B\],
+html:not(.dark) [role="dialog"] .bg-\[\#23252B\] {
+  background-color: #FFFFFF !important;
+  border-color: #D1D5DB !important;
+  color: #111827 !important;
+}
+
+html:not(.dark) header .bg-\[\#141518\],
+html:not(.dark) aside .bg-\[\#141518\],
+html:not(.dark) footer .bg-\[\#141518\],
+html:not(.dark) [role="dialog"] .bg-\[\#141518\],
+html:not(.dark) aside input,
+html:not(.dark) aside select,
+html:not(.dark) footer select,
+html:not(.dark) [role="dialog"] input,
+html:not(.dark) [role="dialog"] select {
+  background-color: #FFFFFF !important;
+  border-color: #CBD5E1 !important;
+  color: #111827 !important;
+}
+
+html:not(.dark) header .bg-\[\#25272C\],
+html:not(.dark) aside .bg-\[\#25272C\],
+html:not(.dark) aside .bg-\[\#2A2D34\] {
+  background-color: #E5E7EB !important;
+  border-color: #CBD5E1 !important;
+  color: #111827 !important;
+}
+
+html:not(.dark) aside .text-white,
+html:not(.dark) header .text-white,
+html:not(.dark) footer .text-white,
+html:not(.dark) [role="dialog"] .text-white {
+  color: #111827 !important;
+}
+
+html:not(.dark) aside .bg-\[\#2F80ED\],
+html:not(.dark) header .bg-\[\#2F80ED\],
+html:not(.dark) [role="dialog"] .bg-\[\#2F80ED\] {
+  color: #FFFFFF !important;
+}
+
+html:not(.dark) main {
+  background-color: #E2E8F0 !important;
+}
+
+html:not(.dark) main .bg-\[\#141518\] {
+  background-color: #CBD5E1 !important;
+}

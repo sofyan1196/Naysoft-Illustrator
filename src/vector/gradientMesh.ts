@@ -98,7 +98,12 @@ export function createGradientMeshFromObject(
 export function updateMeshNode(
   obj: VectorObject,
   nodeId: string,
-  patch: Partial<Pick<GradientMeshNode, 'x' | 'y' | 'color' | 'opacity'>>
+  patch: Partial<
+    Pick<
+      GradientMeshNode,
+      'x' | 'y' | 'color' | 'opacity' | 'handleLeft' | 'handleRight' | 'handleUp' | 'handleDown'
+    >
+  >
 ): VectorObject {
   if (!obj.gradientMesh) return obj;
   return {
@@ -116,6 +121,150 @@ export function updateMeshNode(
             }
           : n
       ),
+    },
+  };
+}
+
+function mixColors(hexA: string, hexB: string, t: number): string {
+  const [r0, g0, b0] = hexToRgbTuple(hexA);
+  const [r1, g1, b1] = hexToRgbTuple(hexB);
+  return rgbTupleToHex(r0 + (r1 - r0) * t, g0 + (g1 - g0) * t, b0 + (b1 - b0) * t);
+}
+
+function reindexMeshNodes(nodes: GradientMeshNode[], rows: number, cols: number): GradientMeshNode[] {
+  return nodes
+    .slice()
+    .sort((a, b) => (a.row !== b.row ? a.row - b.row : a.col - b.col))
+    .map((n, idx) => {
+      const r = Math.floor(idx / cols);
+      const c = idx % cols;
+      return {
+        ...n,
+        id: `mn_${r}_${c}`,
+        row: r,
+        col: c,
+      };
+    })
+    .slice(0, rows * cols);
+}
+
+export function addMeshRow(obj: VectorObject): VectorObject {
+  const mesh = obj.gradientMesh;
+  if (!mesh || mesh.rows >= 8) return obj;
+  const insertAfter = Math.floor((mesh.rows - 2) / 2);
+  const newNodes: GradientMeshNode[] = [];
+  for (let r = 0; r < mesh.rows; r++) {
+    for (let c = 0; c < mesh.cols; c++) {
+      newNodes.push(getNodeAt(mesh, r, c));
+    }
+    if (r === insertAfter) {
+      for (let c = 0; c < mesh.cols; c++) {
+        const a = getNodeAt(mesh, r, c);
+        const b = getNodeAt(mesh, r + 1, c);
+        newNodes.push({
+          id: `mn_new_${c}`,
+          row: r + 1,
+          col: c,
+          x: round2((a.x + b.x) / 2),
+          y: round2((a.y + b.y) / 2),
+          color: mixColors(a.color, b.color, 0.5),
+          opacity: round2((a.opacity + b.opacity) / 2),
+        });
+      }
+    }
+  }
+  const nextRows = mesh.rows + 1;
+  return {
+    ...obj,
+    gradientMesh: {
+      rows: nextRows,
+      cols: mesh.cols,
+      nodes: reindexMeshNodes(
+        newNodes.map((n, i) => ({
+          ...n,
+          row: Math.floor(i / mesh.cols),
+          col: i % mesh.cols,
+        })),
+        nextRows,
+        mesh.cols
+      ),
+    },
+  };
+}
+
+export function removeMeshRow(obj: VectorObject): VectorObject {
+  const mesh = obj.gradientMesh;
+  if (!mesh || mesh.rows <= 2) return obj;
+  const removeIdx = Math.floor(mesh.rows / 2);
+  const kept = mesh.nodes
+    .filter((n) => n.row !== removeIdx)
+    .map((n) => ({
+      ...n,
+      row: n.row > removeIdx ? n.row - 1 : n.row,
+    }));
+  const nextRows = mesh.rows - 1;
+  return {
+    ...obj,
+    gradientMesh: {
+      rows: nextRows,
+      cols: mesh.cols,
+      nodes: reindexMeshNodes(kept, nextRows, mesh.cols),
+    },
+  };
+}
+
+export function addMeshCol(obj: VectorObject): VectorObject {
+  const mesh = obj.gradientMesh;
+  if (!mesh || mesh.cols >= 8) return obj;
+  const insertAfter = Math.floor((mesh.cols - 2) / 2);
+  const nextCols = mesh.cols + 1;
+  const newNodes: GradientMeshNode[] = [];
+  for (let r = 0; r < mesh.rows; r++) {
+    let outCol = 0;
+    for (let c = 0; c < mesh.cols; c++) {
+      const curr = getNodeAt(mesh, r, c);
+      newNodes.push({ ...curr, row: r, col: outCol++ });
+      if (c === insertAfter) {
+        const next = getNodeAt(mesh, r, c + 1);
+        newNodes.push({
+          id: `mn_new_${r}_${outCol}`,
+          row: r,
+          col: outCol++,
+          x: round2((curr.x + next.x) / 2),
+          y: round2((curr.y + next.y) / 2),
+          color: mixColors(curr.color, next.color, 0.5),
+          opacity: round2((curr.opacity + next.opacity) / 2),
+        });
+      }
+    }
+  }
+  return {
+    ...obj,
+    gradientMesh: {
+      rows: mesh.rows,
+      cols: nextCols,
+      nodes: reindexMeshNodes(newNodes, mesh.rows, nextCols),
+    },
+  };
+}
+
+export function removeMeshCol(obj: VectorObject): VectorObject {
+  const mesh = obj.gradientMesh;
+  if (!mesh || mesh.cols <= 2) return obj;
+  const removeIdx = Math.floor(mesh.cols / 2);
+  const nextCols = mesh.cols - 1;
+  const kept = mesh.nodes
+    .filter((n) => n.col !== removeIdx)
+    .map((n) => ({
+      ...n,
+      col: n.col > removeIdx ? n.col - 1 : n.col,
+    }));
+  return {
+    ...obj,
+    gradientMesh: {
+      rows: mesh.rows,
+      cols: nextCols,
+      nodes: reindexMeshNodes(kept, mesh.rows, nextCols),
     },
   };
 }
@@ -158,21 +307,74 @@ function bilerpColor(
   );
 }
 
-function bilerpPoint(
-  p00: { x: number; y: number },
-  p10: { x: number; y: number },
-  p01: { x: number; y: number },
-  p11: { x: number; y: number },
+function evalCubicEdge(
+  p0: { x: number; y: number },
+  h0: { dx: number; dy: number } | undefined,
+  p1: { x: number; y: number },
+  h1: { dx: number; dy: number } | undefined,
+  t: number
+): { x: number; y: number } {
+  if (!h0 && !h1) {
+    return {
+      x: p0.x + (p1.x - p0.x) * t,
+      y: p0.y + (p1.y - p0.y) * t,
+    };
+  }
+  const c1x = p0.x + (h0?.dx ?? (p1.x - p0.x) / 3);
+  const c1y = p0.y + (h0?.dy ?? (p1.y - p0.y) / 3);
+  const c2x = p1.x + (h1?.dx ?? (p0.x - p1.x) / 3);
+  const c2y = p1.y + (h1?.dy ?? (p0.y - p1.y) / 3);
+  const mt = 1 - t;
+  return {
+    x: mt * mt * mt * p0.x + 3 * mt * mt * t * c1x + 3 * mt * t * t * c2x + t * t * t * p1.x,
+    y: mt * mt * mt * p0.y + 3 * mt * mt * t * c1y + 3 * mt * t * t * c2y + t * t * t * p1.y,
+  };
+}
+
+function evalCoonsPatchPoint(
+  n00: GradientMeshNode,
+  n10: GradientMeshNode,
+  n01: GradientMeshNode,
+  n11: GradientMeshNode,
   u: number,
   v: number
 ): { x: number; y: number } {
+  const hasHandles = Boolean(
+    n00.handleRight ||
+      n10.handleLeft ||
+      n01.handleRight ||
+      n11.handleLeft ||
+      n00.handleDown ||
+      n01.handleUp ||
+      n10.handleDown ||
+      n11.handleUp
+  );
+  if (!hasHandles) {
+    const w00 = (1 - u) * (1 - v);
+    const w10 = u * (1 - v);
+    const w01 = (1 - u) * v;
+    const w11 = u * v;
+    return {
+      x: round2(n00.x * w00 + n10.x * w10 + n01.x * w01 + n11.x * w11),
+      y: round2(n00.y * w00 + n10.y * w10 + n01.y * w01 + n11.y * w11),
+    };
+  }
+
+  const top = evalCubicEdge(n00, n00.handleRight, n10, n10.handleLeft, u);
+  const bottom = evalCubicEdge(n01, n01.handleRight, n11, n11.handleLeft, u);
+  const left = evalCubicEdge(n00, n00.handleDown, n01, n01.handleUp, v);
+  const right = evalCubicEdge(n10, n10.handleDown, n11, n11.handleUp, v);
+
   const w00 = (1 - u) * (1 - v);
   const w10 = u * (1 - v);
   const w01 = (1 - u) * v;
   const w11 = u * v;
+  const biX = n00.x * w00 + n10.x * w10 + n01.x * w01 + n11.x * w11;
+  const biY = n00.y * w00 + n10.y * w10 + n01.y * w01 + n11.y * w11;
+
   return {
-    x: round2(p00.x * w00 + p10.x * w10 + p01.x * w01 + p11.x * w11),
-    y: round2(p00.y * w00 + p10.y * w10 + p01.y * w01 + p11.y * w11),
+    x: round2(top.x * (1 - v) + bottom.x * v + left.x * (1 - u) + right.x * u - biX),
+    y: round2(top.y * (1 - v) + bottom.y * v + left.y * (1 - u) + right.y * u - biY),
   };
 }
 
@@ -201,10 +403,10 @@ export function generateGradientMeshPatches(
           const u1 = Math.min(1, (sc + 1) / steps + pad);
           const uc = (sc + 0.5) / steps;
 
-          const q00 = bilerpPoint(n00, n10, n01, n11, u0, v0);
-          const q10 = bilerpPoint(n00, n10, n01, n11, u1, v0);
-          const q11 = bilerpPoint(n00, n10, n01, n11, u1, v1);
-          const q01 = bilerpPoint(n00, n10, n01, n11, u0, v1);
+          const q00 = evalCoonsPatchPoint(n00, n10, n01, n11, u0, v0);
+          const q10 = evalCoonsPatchPoint(n00, n10, n01, n11, u1, v0);
+          const q11 = evalCoonsPatchPoint(n00, n10, n01, n11, u1, v1);
+          const q01 = evalCoonsPatchPoint(n00, n10, n01, n11, u0, v1);
 
           const fill = bilerpColor(n00.color, n10.color, n01.color, n11.color, uc, vc);
           const opacity = round2(

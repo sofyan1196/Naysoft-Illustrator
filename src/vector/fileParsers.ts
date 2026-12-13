@@ -17,6 +17,7 @@ import {
   VectorPath,
   VectorText,
 } from './types';
+import { migrateVectorDocument } from './documentSerializer';
 
 export interface ParseOptions {
   ignoreEmbeddedProject?: boolean;
@@ -67,14 +68,7 @@ export function parseVectorFile(
       const parsed = JSON.parse(typeof data === 'string' ? data : new TextDecoder().decode(bytes));
       if (parsed && parsed.artboard && Array.isArray(parsed.objects)) {
         return {
-          id: parsed.id || uid('doc'),
-          title: parsed.title || title,
-          artboard: parsed.artboard,
-          layers:
-            Array.isArray(parsed.layers) && parsed.layers.length > 0
-              ? parsed.layers
-              : [{ id: 'layer_1', name: 'Layer 1', color: LAYER_COLORS[0], visible: true, locked: false }],
-          objects: parsed.objects,
+          ...migrateVectorDocument(parsed, title),
           sourceFormat: 'JSON',
         };
       }
@@ -112,6 +106,16 @@ export function parseVectorFile(
     return parseSvgDocument(typeof data === 'string' ? data : new TextDecoder().decode(bytes), title);
   }
 
+  // 3.5. AutoCAD DXF
+  if (ext === 'dxf' || (text.includes('SECTION') && text.includes('ENTITIES'))) {
+    return parseDxfDocument(typeof data === 'string' ? data : new TextDecoder().decode(bytes), title);
+  }
+
+  // 3.6. HPGL Plotter (.PLT)
+  if (ext === 'plt' || (/\bIN\s*;/.test(text) && /\bP[UD]\s*[-0-9]/i.test(text))) {
+    return parsePltToDocument(typeof data === 'string' ? data : new TextDecoder().decode(bytes), title);
+  }
+
   // 4. PDF-based .ai or .pdf
   if (text.includes('%PDF-')) {
     return parsePdfOrAiDocument(bytes, text, title, ext === 'pdf' ? 'PDF' : 'AI');
@@ -129,7 +133,7 @@ export function parseVectorFile(
   }
 
   throw new Error(
-    `Format file "${filename}" belum dikenali. Gunakan file .ai, .svg, .eps, .pdf, atau .json.`
+    `Format file "${filename}" belum dikenali. Gunakan file .ai, .svg, .eps, .pdf, .dxf, .plt, atau .json.`
   );
 }
 
@@ -1662,3 +1666,583 @@ function parseSvgDocument(svgText: string, title: string): VectorDocument {
     sourceFormat: 'SVG',
   };
 }
+
+// ============================================================================
+// 4. AutoCAD DXF ASCII PARSER
+// ============================================================================
+
+function dxfAciToHex(aci: number): string {
+  switch (aci) {
+    case 1:
+      return '#EF4444';
+    case 2:
+      return '#EAB308';
+    case 3:
+      return '#22C55E';
+    case 4:
+      return '#06B6D4';
+    case 5:
+      return '#2563EB';
+    case 6:
+      return '#D946EF';
+    case 30:
+      return '#F97316';
+    case 8:
+    case 9:
+      return '#6B7280';
+    default:
+      return '#111827';
+  }
+}
+
+export function parseDxfDocument(rawText: string, title: string): VectorDocument {
+  const rawLines = rawText.replace(/\r\n?/g, '\n').split('\n');
+  const pairs: Array<{ code: number; value: string }> = [];
+  for (let i = 0; i + 1 < rawLines.length; i += 2) {
+    const code = parseInt(rawLines[i].trim(), 10);
+    if (Number.isNaN(code)) continue;
+    pairs.push({ code, value: rawLines[i + 1].trim() });
+  }
+
+  let section = '';
+  let extMaxW = 0;
+  let extMaxH = 0;
+  let lastHeaderVar = '';
+
+  const layersMap = new Map<string, VectorLayer>();
+  const ensureLayer = (rawName: string): string => {
+    const name = rawName.trim() || 'Layer 1';
+    let existing = layersMap.get(name);
+    if (!existing) {
+      existing = {
+        id: uid('dxf_layer'),
+        name,
+        color: LAYER_COLORS[layersMap.size % LAYER_COLORS.length],
+        visible: true,
+        locked: false,
+      };
+      layersMap.set(name, existing);
+    }
+    return existing.id;
+  };
+
+  type RawDxfEntity = {
+    type: string;
+    layer: string;
+    aci: number;
+    closed: boolean;
+    x: number;
+    y: number;
+    x2: number;
+    y2: number;
+    radius: number;
+    startDeg: number;
+    endDeg: number;
+    text: string;
+    vertices: Array<{ x: number; y: number }>;
+  };
+
+  const entities: RawDxfEntity[] = [];
+  let currEntity: RawDxfEntity | null = null;
+  let inPolyline = false;
+  let activePolyline: RawDxfEntity | null = null;
+  let lwPendingX: number | null = null;
+
+  const flushEntity = () => {
+    if (!currEntity) return;
+    if (currEntity.type === 'POLYLINE') {
+      activePolyline = currEntity;
+      inPolyline = true;
+      currEntity = null;
+      return;
+    }
+    if (currEntity.type === 'VERTEX' && inPolyline && activePolyline) {
+      activePolyline.vertices.push({ x: currEntity.x, y: currEntity.y });
+      currEntity = null;
+      return;
+    }
+    if (currEntity.type === 'SEQEND' && inPolyline && activePolyline) {
+      entities.push(activePolyline);
+      activePolyline = null;
+      inPolyline = false;
+      currEntity = null;
+      return;
+    }
+    if (['LINE', 'LWPOLYLINE', 'CIRCLE', 'ARC', 'TEXT', 'MTEXT'].includes(currEntity.type)) {
+      entities.push(currEntity);
+    }
+    currEntity = null;
+  };
+
+  for (let i = 0; i < pairs.length; i++) {
+    const { code, value } = pairs[i];
+    if (code === 0 && value === 'SECTION') {
+      flushEntity();
+      const next = pairs[i + 1];
+      if (next && next.code === 2) {
+        section = next.value.toUpperCase();
+        i++;
+      }
+      continue;
+    }
+    if (code === 0 && value === 'ENDSEC') {
+      flushEntity();
+      section = '';
+      continue;
+    }
+
+    if (section === 'HEADER') {
+      if (code === 9) {
+        lastHeaderVar = value;
+      } else if (lastHeaderVar === '$EXTMAX') {
+        const num = parseFloat(value);
+        if (code === 10 && Number.isFinite(num)) extMaxW = num;
+        if (code === 20 && Number.isFinite(num)) extMaxH = num;
+      }
+      continue;
+    }
+
+    if (section === 'ENTITIES') {
+      if (code === 0) {
+        flushEntity();
+        lwPendingX = null;
+        currEntity = {
+          type: value.toUpperCase(),
+          layer: 'Layer 1',
+          aci: 7,
+          closed: false,
+          x: 0,
+          y: 0,
+          x2: 0,
+          y2: 0,
+          radius: 10,
+          startDeg: 0,
+          endDeg: 360,
+          text: '',
+          vertices: [],
+        };
+        continue;
+      }
+      if (!currEntity) continue;
+      if (code === 8) currEntity.layer = value || 'Layer 1';
+      else if (code === 62) currEntity.aci = parseInt(value, 10) || 7;
+      else if (code === 70) currEntity.closed = (parseInt(value, 10) & 1) === 1;
+      else if (code === 1) currEntity.text = value;
+      else {
+        const num = parseFloat(value);
+        if (!Number.isFinite(num)) continue;
+        if (currEntity.type === 'LWPOLYLINE') {
+          if (code === 10) lwPendingX = num;
+          else if (code === 20 && lwPendingX !== null) {
+            currEntity.vertices.push({ x: lwPendingX, y: num });
+            lwPendingX = null;
+          }
+        } else {
+          if (code === 10) currEntity.x = num;
+          else if (code === 20) currEntity.y = num;
+          else if (code === 11) currEntity.x2 = num;
+          else if (code === 21) currEntity.y2 = num;
+          else if (code === 40) currEntity.radius = num;
+          else if (code === 50) currEntity.startDeg = num;
+          else if (code === 51) currEntity.endDeg = num;
+        }
+      }
+    }
+  }
+  flushEntity();
+
+  // Determine bounding box for clean Y-up to Y-down inversion
+  let maxX = extMaxW;
+  let maxY = extMaxH;
+  for (const ent of entities) {
+    if (ent.type === 'LINE') {
+      maxX = Math.max(maxX, ent.x, ent.x2);
+      maxY = Math.max(maxY, ent.y, ent.y2);
+    } else if (ent.type === 'CIRCLE' || ent.type === 'ARC') {
+      maxX = Math.max(maxX, ent.x + ent.radius);
+      maxY = Math.max(maxY, ent.y + ent.radius);
+    } else if (ent.type === 'TEXT' || ent.type === 'MTEXT') {
+      maxX = Math.max(maxX, ent.x);
+      maxY = Math.max(maxY, ent.y);
+    } else {
+      for (const v of ent.vertices) {
+        maxX = Math.max(maxX, v.x);
+        maxY = Math.max(maxY, v.y);
+      }
+    }
+  }
+
+  const artW = Math.max(200, round2(extMaxW > 0 ? extMaxW : Math.max(900, maxX + 40)));
+  const artH = Math.max(200, round2(extMaxH > 0 ? extMaxH : Math.max(640, maxY + 40)));
+  const toCanvasY = (cadY: number) => round2(artH - cadY);
+
+  const objects: VectorObject[] = [];
+  for (const ent of entities) {
+    const layerId = ensureLayer(ent.layer);
+    const stroke = dxfAciToHex(ent.aci);
+
+    if (ent.type === 'LINE') {
+      objects.push({
+        id: uid('dxf_line'),
+        type: 'path',
+        name: `DXF Line ${objects.length + 1}`,
+        points: [
+          { x: round2(ent.x), y: toCanvasY(ent.y) },
+          { x: round2(ent.x2), y: toCanvasY(ent.y2) },
+        ],
+        closed: false,
+        fill: null,
+        stroke,
+        strokeWidth: 1.5,
+        opacity: 1,
+        rotation: 0,
+        visible: true,
+        locked: false,
+        layerId,
+      });
+    } else if (ent.type === 'POLYLINE' || ent.type === 'LWPOLYLINE') {
+      if (ent.vertices.length < 2) continue;
+      objects.push({
+        id: uid('dxf_poly'),
+        type: 'path',
+        name: `DXF Polyline ${objects.length + 1}`,
+        points: ent.vertices.map((v) => ({ x: round2(v.x), y: toCanvasY(v.y) })),
+        closed: ent.closed,
+        fill: null,
+        stroke,
+        strokeWidth: 1.5,
+        opacity: 1,
+        rotation: 0,
+        visible: true,
+        locked: false,
+        layerId,
+      });
+    } else if (ent.type === 'CIRCLE') {
+      objects.push({
+        id: uid('dxf_circ'),
+        type: 'ellipse',
+        name: `DXF Circle ${objects.length + 1}`,
+        cx: round2(ent.x),
+        cy: toCanvasY(ent.y),
+        rx: Math.max(1, round2(ent.radius)),
+        ry: Math.max(1, round2(ent.radius)),
+        fill: null,
+        stroke,
+        strokeWidth: 1.5,
+        opacity: 1,
+        rotation: 0,
+        visible: true,
+        locked: false,
+        layerId,
+      });
+    } else if (ent.type === 'ARC') {
+      const s = (ent.startDeg * Math.PI) / 180;
+      const eDeg = ent.endDeg <= ent.startDeg ? ent.endDeg + 360 : ent.endDeg;
+      const eRad = (eDeg * Math.PI) / 180;
+      const steps = 16;
+      const pts: AnchorPoint[] = [];
+      for (let k = 0; k <= steps; k++) {
+        const a = s + ((eRad - s) * k) / steps;
+        pts.push({
+          x: round2(ent.x + Math.cos(a) * ent.radius),
+          y: toCanvasY(ent.y + Math.sin(a) * ent.radius),
+        });
+      }
+      objects.push({
+        id: uid('dxf_arc'),
+        type: 'path',
+        name: `DXF Arc ${objects.length + 1}`,
+        points: pts,
+        closed: false,
+        fill: null,
+        stroke,
+        strokeWidth: 1.5,
+        opacity: 1,
+        rotation: 0,
+        visible: true,
+        locked: false,
+        layerId,
+      });
+    } else if ((ent.type === 'TEXT' || ent.type === 'MTEXT') && ent.text.trim()) {
+      objects.push({
+        id: uid('dxf_txt'),
+        type: 'text',
+        name: ent.text.trim().slice(0, 24),
+        x: round2(ent.x),
+        y: toCanvasY(ent.y),
+        text: ent.text.trim(),
+        fontSize: Math.max(8, round2(ent.radius || 16)),
+        fontFamily: 'Plus Jakarta Sans',
+        fontWeight: '500',
+        fill: stroke,
+        stroke: null,
+        strokeWidth: 0,
+        opacity: 1,
+        rotation: 0,
+        visible: true,
+        locked: false,
+        layerId,
+      });
+    }
+  }
+
+  const layers = Array.from(layersMap.values());
+  if (layers.length === 0) {
+    layers.push({
+      id: uid('dxf_layer'),
+      name: 'Layer 1',
+      color: LAYER_COLORS[0],
+      visible: true,
+      locked: false,
+    });
+  }
+
+  return {
+    id: uid('doc'),
+    title,
+    artboard: {
+      name: 'Artboard 1',
+      width: artW,
+      height: artH,
+      background: '#FFFFFF',
+    },
+    layers,
+    objects,
+    sourceFormat: 'DXF',
+  };
+}
+
+// ============================================================================
+// HPGL Cutting Plotter (.PLT) Importer (40 plotter units = 1 mm)
+// ============================================================================
+
+const HPGL_PLOTTER_UNITS_PER_PX = (25.4 / 72) * 40;
+
+export function parsePltToDocument(text: string, title: string): VectorDocument {
+  const tokens = text
+    .split(/[;\r\n]+/)
+    .map((s) => s.trim())
+    .filter(Boolean);
+
+  interface PltStroke {
+    pen: number;
+    pts: Array<{ x: number; y: number }>;
+  }
+
+  const strokes: PltStroke[] = [];
+  let currentPen = 1;
+  let penDown = false;
+  let isRelative = false;
+  let curX = 0;
+  let curY = 0;
+  let activeStroke: PltStroke | null = null;
+  let ipBounds: { wUnits: number; hUnits: number } | null = null;
+
+  const flushStroke = () => {
+    if (activeStroke && activeStroke.pts.length >= 2) {
+      strokes.push(activeStroke);
+    }
+    activeStroke = null;
+  };
+
+  const parseNums = (raw: string): number[] => {
+    const matches = raw.match(/[-+]?(?:\d+\.?\d*|\.\d+)/g);
+    return matches ? matches.map(Number).filter(Number.isFinite) : [];
+  };
+
+  for (const cmd of tokens) {
+    const upper = cmd.slice(0, 2).toUpperCase();
+    const argStr = cmd.slice(2);
+
+    if (upper === 'IN') {
+      flushStroke();
+      penDown = false;
+      isRelative = false;
+      curX = 0;
+      curY = 0;
+    } else if (upper === 'PA') {
+      isRelative = false;
+      const nums = parseNums(argStr);
+      for (let i = 0; i + 1 < nums.length; i += 2) {
+        curX = nums[i];
+        curY = nums[i + 1];
+        if (penDown) {
+          if (!activeStroke) activeStroke = { pen: currentPen, pts: [] };
+          activeStroke.pts.push({ x: curX, y: curY });
+        }
+      }
+    } else if (upper === 'PR') {
+      isRelative = true;
+      const nums = parseNums(argStr);
+      for (let i = 0; i + 1 < nums.length; i += 2) {
+        curX += nums[i];
+        curY += nums[i + 1];
+        if (penDown) {
+          if (!activeStroke) activeStroke = { pen: currentPen, pts: [] };
+          activeStroke.pts.push({ x: curX, y: curY });
+        }
+      }
+    } else if (upper === 'SP') {
+      flushStroke();
+      const nums = parseNums(argStr);
+      if (nums.length > 0 && nums[0] > 0) {
+        currentPen = Math.floor(nums[0]);
+      }
+    } else if (upper === 'IP') {
+      const nums = parseNums(argStr);
+      if (nums.length >= 4 && nums[2] > nums[0] && nums[3] > nums[1]) {
+        ipBounds = { wUnits: nums[2] - nums[0], hUnits: nums[3] - nums[1] };
+      }
+    } else if (upper === 'PU') {
+      flushStroke();
+      penDown = false;
+      const nums = parseNums(argStr);
+      for (let i = 0; i + 1 < nums.length; i += 2) {
+        curX = isRelative ? curX + nums[i] : nums[i];
+        curY = isRelative ? curY + nums[i + 1] : nums[i + 1];
+      }
+    } else if (upper === 'PD') {
+      if (!penDown) {
+        penDown = true;
+        activeStroke = { pen: currentPen, pts: [{ x: curX, y: curY }] };
+      } else if (!activeStroke) {
+        activeStroke = { pen: currentPen, pts: [{ x: curX, y: curY }] };
+      }
+      const nums = parseNums(argStr);
+      for (let i = 0; i + 1 < nums.length; i += 2) {
+        curX = isRelative ? curX + nums[i] : nums[i];
+        curY = isRelative ? curY + nums[i + 1] : nums[i + 1];
+        activeStroke.pts.push({ x: curX, y: curY });
+      }
+    }
+  }
+  flushStroke();
+
+  let minX = Infinity;
+  let minY = Infinity;
+  let maxX = -Infinity;
+  let maxY = -Infinity;
+  for (const s of strokes) {
+    for (const p of s.pts) {
+      if (p.x < minX) minX = p.x;
+      if (p.y < minY) minY = p.y;
+      if (p.x > maxX) maxX = p.x;
+      if (p.y > maxY) maxY = p.y;
+    }
+  }
+
+  const hasPts = Number.isFinite(minX) && Number.isFinite(maxY);
+  const shiftX = hasPts && minX < 0 ? -minX : 0;
+  const shiftY = hasPts && minY < 0 ? -minY : 0;
+
+  const artW = ipBounds
+    ? Math.max(200, round2(ipBounds.wUnits / HPGL_PLOTTER_UNITS_PER_PX))
+    : hasPts
+    ? Math.max(200, round2((maxX + shiftX) / HPGL_PLOTTER_UNITS_PER_PX + 40))
+    : 900;
+  const artH = ipBounds
+    ? Math.max(200, round2(ipBounds.hUnits / HPGL_PLOTTER_UNITS_PER_PX))
+    : hasPts
+    ? Math.max(200, round2((maxY + shiftY) / HPGL_PLOTTER_UNITS_PER_PX + 40))
+    : 640;
+
+  const layersMap = new Map<number, VectorLayer>();
+  const ensurePenLayer = (pen: number): VectorLayer => {
+    const found = layersMap.get(pen);
+    if (found) return found;
+    const layerName =
+      pen === 1 ? 'CutContour (SP1)' : pen === 2 ? 'Crease (SP2)' : `Plotter SP${pen}`;
+    const layerColor =
+      pen === 1
+        ? '#E11D48'
+        : pen === 2
+        ? '#0EA5E9'
+        : LAYER_COLORS[(pen - 1) % LAYER_COLORS.length];
+    const layer: VectorLayer = {
+      id: pen === 1 ? 'layer_cutcontour' : uid(`plt_layer_${pen}`),
+      name: layerName,
+      color: layerColor,
+      visible: true,
+      locked: false,
+    };
+    layersMap.set(pen, layer);
+    return layer;
+  };
+
+  const objects: VectorObject[] = [];
+  for (let i = 0; i < strokes.length; i++) {
+    const s = strokes[i];
+    const layer = ensurePenLayer(s.pen);
+    const canvasPts: AnchorPoint[] = s.pts.map((p) => ({
+      x: round2((p.x + shiftX) / HPGL_PLOTTER_UNITS_PER_PX),
+      y: round2(artH - (p.y + shiftY) / HPGL_PLOTTER_UNITS_PER_PX),
+    }));
+
+    let closed = false;
+    if (canvasPts.length >= 3) {
+      const first = canvasPts[0];
+      const last = canvasPts[canvasPts.length - 1];
+      if (Math.hypot(first.x - last.x, first.y - last.y) <= 1.2) {
+        closed = true;
+        canvasPts.pop();
+      }
+    }
+    if (canvasPts.length < 2) continue;
+
+    const isCut = s.pen === 1;
+    const isCrease = s.pen === 2;
+    objects.push({
+      id: uid('plt_path'),
+      type: 'path',
+      name: isCut
+        ? `CutContour ${objects.length + 1}`
+        : isCrease
+        ? `Crease ${objects.length + 1}`
+        : `Plotter Path ${objects.length + 1}`,
+      points: canvasPts,
+      closed,
+      fill: null,
+      stroke: isCut ? '#E11D48' : isCrease ? '#0EA5E9' : '#111827',
+      strokeSwatchId: isCut ? 'sw_spot_cut' : undefined,
+      strokeWidth: isCut ? 0.72 : 1,
+      strokeDash: isCrease ? 'dashed' : 'solid',
+      overprintStroke: isCut ? true : undefined,
+      opacity: 1,
+      rotation: 0,
+      visible: true,
+      locked: false,
+      layerId: layer.id,
+      metadata: isCut
+        ? { productionRole: 'CutContour', plotterPen: s.pen }
+        : isCrease
+        ? { productionRole: 'Crease', plotterPen: s.pen }
+        : { plotterPen: s.pen },
+    });
+  }
+
+  const layers = Array.from(layersMap.values());
+  if (layers.length === 0) {
+    layers.push({
+      id: uid('plt_layer'),
+      name: 'Plotter Layer 1',
+      color: LAYER_COLORS[0],
+      visible: true,
+      locked: false,
+    });
+  }
+
+  return {
+    id: uid('doc'),
+    title,
+    artboard: {
+      name: 'Artboard 1',
+      width: artW,
+      height: artH,
+      background: '#FFFFFF',
+    },
+    layers,
+    objects,
+    sourceFormat: 'PLT',
+  };
+}
+

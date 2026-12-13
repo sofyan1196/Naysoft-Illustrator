@@ -15,11 +15,12 @@ import {
   IMAGE_TRACE_PRESETS,
   ImageTraceOptions,
   ImageTracePreset,
+  ImageTraceResult,
   RasterBuffer,
   createSampleLogoRasterDataUrl,
   loadRasterBufferFromUrl,
-  traceRasterBufferToPaths,
 } from '../vector/imageTrace';
+import { runWorkerTask } from '../vector/workerClient';
 import {
   PatternSwatch,
   PatternTileType,
@@ -108,10 +109,33 @@ export const ImageTraceModal: React.FC<ImageTraceModalProps> = ({
     };
   }, [targetImage, naturalSize, artboardCenter]);
 
-  const traceResult = useMemo(() => {
-    if (!rasterBuffer) return null;
-    return traceRasterBufferToPaths(rasterBuffer, targetBounds, options, layerId);
-  }, [rasterBuffer, targetBounds, options, layerId]);
+  const [traceResult, setTraceResult] = useState<ImageTraceResult | null>(null);
+
+  useEffect(() => {
+    if (!isOpen || !rasterBuffer) {
+      setTraceResult(null);
+      return;
+    }
+    let cancelled = false;
+    runWorkerTask<{ type: 'imageTrace'; result: ImageTraceResult }>({
+      type: 'imageTrace',
+      raster: rasterBuffer,
+      targetBounds,
+      options,
+      layerId,
+    })
+      .then(({ payload }) => {
+        if (!cancelled) {
+          setTraceResult(payload.result);
+        }
+      })
+      .catch(() => {
+        // ignore aborted trace task
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [isOpen, rasterBuffer, targetBounds, options, layerId]);
 
   if (!isOpen) return null;
 

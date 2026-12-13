@@ -1,13 +1,47 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ArtboardCanvas } from './components/ArtboardCanvas';
 import { ControlBar } from './components/ControlBar';
-import { ExportModal, NewDocModal, OpenFileModal } from './components/FileModals';
+import { ExportFormatId, ExportModal, NewDocModal, OpenFileModal } from './components/FileModals';
 import { InspectorPanel } from './components/InspectorPanel';
 import { ToolRail } from './components/ToolRail';
 import { TopBar } from './components/TopBar';
 import { FindReplaceModal, FontManagerModal } from './components/TypeModals';
 import { PrepressModalTab, PrintSetupPreflightModal } from './components/PrepressModals';
 import { ImageTraceModal, PatternMakerModal } from './components/AssetsTraceModal';
+import {
+  CommandPaletteItem,
+  CommandSearchModal,
+  HelpOverviewModal,
+  ShortcutActionId,
+  ShortcutSettingsModal,
+  WORKSPACE_PRESETS,
+  WorkspacePresetId,
+  formatEventCombo,
+  loadCustomShortcuts,
+  saveCustomShortcuts,
+} from './components/WorkspaceModals';
+import {
+  RecoveryModalTab,
+  RecoveryPerformanceModal,
+} from './components/RecoveryPerformanceModal';
+import {
+  PluginManagerModal,
+  PrintSignModal,
+  PrintSignTab,
+} from './components/PrintSignPluginModals';
+import {
+  RecoverySnapshot,
+  WorkspacePayload,
+  loadHistoryDepth,
+  loadWorkspaceFromIndexedDb,
+  markSessionDirty,
+  parseWorkspacePayload,
+  saveHistoryDepth,
+  saveRecoverySnapshot,
+  saveWorkspaceToIndexedDb,
+  wasPreviousSessionUnclean,
+} from './vector/workspaceStorage';
+import { runWorkerTask } from './vector/workerClient';
 import {
   DEFAULT_SYMBOL_LIBRARY,
   applyGraphicStyleToObjects,
@@ -24,22 +58,30 @@ import { createSampleLogoRasterDataUrl } from './vector/imageTrace';
 import {
   DEFAULT_SWATCHES,
   applyTintToHex,
+  getIccProfile,
   softProofHex,
   updateSwatchInDocument,
 } from './vector/colorManagement';
+import { migrateVectorDocument } from './vector/documentSerializer';
 import {
   DEFAULT_PRINT_SETTINGS,
   UNIT_LABELS,
   formatUnitValue,
   getPrintSettings,
+  isCutContourOrDieObject,
 } from './vector/prepress';
 import {
   PrintExportOptions,
+  encodeRgbaToTiff,
   exportToAi,
+  exportToDxf,
   exportToJson,
   exportToPdf,
+  exportToPdfX,
+  exportToPlt,
   exportToSvg,
 } from './vector/fileExporters';
+import { BarcodeSymbology, createVectorBarcodeOrQr } from './vector/barcodeQr';
 import { parseVectorFile } from './vector/fileParsers';
 import {
   alignObjects,
@@ -52,10 +94,14 @@ import {
   flipObjects,
   getMultiBounds,
   getObjectBounds,
+  invertSelection,
   joinSelectedPaths,
   openPath,
   reversePathDirection,
   round2,
+  selectAllTextObjects,
+  selectSameFillColor,
+  selectSameStrokeColor,
   simplifyPath,
   toggleAnchorSmooth,
   translateObject,
@@ -84,8 +130,12 @@ import {
   releaseEnvelopeObject,
 } from './vector/distortion';
 import {
+  addMeshCol,
+  addMeshRow,
   createGradientMeshFromObject,
   expandGradientMeshToPaths,
+  removeMeshCol,
+  removeMeshRow,
   updateMeshNode,
 } from './vector/gradientMesh';
 import { buildLivePaintGroup, expandLivePaintGroup } from './vector/livePaint';
@@ -127,13 +177,31 @@ import {
   WidthProfilePresetDef,
   buildWidthProfileFromPreset,
 } from './vector/variableStroke';
+import {
+  CutContourOptions,
+  DieLineTemplateId,
+  NestingOptions,
+  StepAndRepeatOptions,
+  applyStepAndRepeat,
+  autoNestObjectsToArtboard,
+  createCutContourFromSelection,
+  generateDieLinePackagingTemplate,
+} from './vector/printSign';
+import {
+  VektorPluginManifest,
+  executePlugin,
+  loadCustomPlugins,
+  saveCustomPlugins,
+} from './vector/pluginApi';
 
 const TOOL_LABELS: Record<ToolId, string> = {
   select: 'Selection Tool (V) — Seret untuk memindahkan, mengubah ukuran, atau Shift+Klik multi-pilih',
   direct: 'Direct Selection Tool (A) — Seret titik anchor atau handle Bezier',
   pen: 'Pen Tool (P) — Klik untuk titik sudut, seret untuk kurva Bezier halus',
+  curvature: 'Curvature Tool (Shift+C) — Klik titik berturut-turut untuk membentuk kurva halus otomatis',
   pencil: 'Pencil Tool (N) — Gambar bebas untuk membuat kurva vektor halus otomatis',
   brush: 'Brush Tool (B) — Gambar sapuan Brush Kaligrafi, Art Brush, Pattern, atau Scatter vektor',
+  blobBrush: 'Blob Brush (Shift+B) — Gambar sapuan isi tertutup dan gabungkan otomatis dengan warna fill yang sama',
   scissors: 'Scissors Tool (C) — Klik segmen garis pada path untuk memotongnya menjadi dua',
   knife: 'Knife Tool (K) — Seret garis bebas melintasi objek untuk memotong menjadi bagian terpisah',
   eraser: 'Eraser Tool (Shift+E) — Sapukan kuas untuk menghapus bagian objek vektor',
@@ -149,6 +217,7 @@ const TOOL_LABELS: Record<ToolId, string> = {
   ellipse: 'Ellipse Tool (L) — Seret untuk membuat lingkaran atau elips',
   polygon: 'Polygon Tool (G) — Seret untuk membuat segienam',
   star: 'Star Tool (S) — Seret untuk membuat bentuk bintang',
+  spiral: 'Spiral Tool (Shift+P) — Seret dari pusat keluar untuk menggambar kurva spiral vektor',
   symbolSprayer: 'Symbol Sprayer Tool (Shift+S) — Klik atau seret pada kanvas untuk menyemprot instance simbol',
   text: 'Type Tool (T) — Klik pada kanvas untuk menulis teks vektor',
   areaType: 'Area Type Tool — Seret kotak bingkai untuk membuat teks paragraf yang membungkus otomatis',
@@ -173,27 +242,7 @@ interface HistoryState {
 }
 
 function normalizeDocument(d: VectorDocument): VectorDocument {
-  const artboards: ArtboardItem[] =
-    d.artboards && d.artboards.length > 0
-      ? d.artboards
-      : [{ id: d.activeArtboardId ?? 'ab_1', x: 0, y: 0, ...d.artboard }];
-  const activeId =
-    d.activeArtboardId && artboards.some((ab) => ab.id === d.activeArtboardId)
-      ? d.activeArtboardId
-      : artboards[0].id;
-  const activeAb = artboards.find((ab) => ab.id === activeId) ?? artboards[0];
-  return {
-    ...d,
-    artboard: { name: activeAb.name, width: activeAb.width, height: activeAb.height, background: activeAb.background },
-    artboards,
-    activeArtboardId: activeId,
-    guides: d.guides ?? [],
-    showGuides: d.showGuides ?? true,
-    guidesLocked: d.guidesLocked ?? false,
-    swatches: d.swatches && d.swatches.length > 0 ? d.swatches : DEFAULT_SWATCHES,
-    printSettings: getPrintSettings(d),
-    customIccProfiles: d.customIccProfiles ?? [],
-  };
+  return migrateVectorDocument(d, d.title);
 }
 
 function loadSavedWorkspace(): { documents: VectorDocument[]; activeDocId: string } {
@@ -350,6 +399,45 @@ export default function App() {
   const [patternMakerOpen, setPatternMakerOpen] = useState(false);
   const [activeSymbolId, setActiveSymbolId] = useState<string>(DEFAULT_SYMBOL_LIBRARY[0].id);
   const [noticeBanner, setNoticeBanner] = useState<string | null>(null);
+  const [workspacePreset, setWorkspacePreset] = useState<WorkspacePresetId>('esensial');
+  const [inspectorWidth, setInspectorWidth] = useState<number>(296);
+  const [inspectorCollapsed, setInspectorCollapsed] = useState<boolean>(false);
+  const [inspectorTab, setInspectorTab] = useState<'properties' | 'layers' | 'swatches' | 'assets'>('properties');
+  const [themeMode, setThemeMode] = useState<'dark' | 'light'>(() => {
+    try {
+      return localStorage.getItem('vektorai_theme') === 'light' ? 'light' : 'dark';
+    } catch {
+      return 'dark';
+    }
+  });
+  const [customShortcuts, setCustomShortcuts] = useState<Record<ShortcutActionId, string>>(loadCustomShortcuts);
+  const [commandSearchOpen, setCommandSearchOpen] = useState(false);
+  const [shortcutModalOpen, setShortcutModalOpen] = useState(false);
+  const [helpModalOpen, setHelpModalOpen] = useState(false);
+  const [recoveryModalOpen, setRecoveryModalOpen] = useState(false);
+  const [recoveryModalTab, setRecoveryModalTab] = useState<RecoveryModalTab>('recovery');
+  const [printSignOpen, setPrintSignOpen] = useState(false);
+  const [printSignTab, setPrintSignTab] = useState<PrintSignTab>('cutContour');
+  const [pluginModalOpen, setPluginModalOpen] = useState(false);
+  const [customPlugins, setCustomPlugins] = useState<VektorPluginManifest[]>(loadCustomPlugins);
+  const [historyDepth, setHistoryDepth] = useState<number>(loadHistoryDepth);
+  const [viewportVisibleCount, setViewportVisibleCount] = useState<number>(doc.objects.length);
+  const [crashRecoveryPayload, setCrashRecoveryPayload] = useState<WorkspacePayload | null>(null);
+  const commitCounterRef = useRef<number>(0);
+  const latestStateRef = useRef<{ documents: VectorDocument[]; activeDocId: string }>({
+    documents,
+    activeDocId,
+  });
+  latestStateRef.current = { documents, activeDocId };
+
+  useEffect(() => {
+    document.documentElement.classList.toggle('dark', themeMode === 'dark');
+    try {
+      localStorage.setItem('vektorai_theme', themeMode);
+    } catch {
+      // ignore storage errors
+    }
+  }, [themeMode]);
 
   const docSymbols = useMemo(() => getDocSymbols(doc), [doc]);
   const docGraphicStyles = useMemo(() => getDocGraphicStyles(doc), [doc]);
@@ -385,17 +473,67 @@ export default function App() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [fitArtboard]);
 
-  // Debounced workspace autosave in localStorage
+  // IndexedDB crash-guard lifecycle & workspace hydration
+  useEffect(() => {
+    const prevUnclean = wasPreviousSessionUnclean();
+    markSessionDirty(true);
+
+    let active = true;
+    loadWorkspaceFromIndexedDb().then((idbSaved) => {
+      if (!active || !idbSaved) return;
+      if (prevUnclean) {
+        setCrashRecoveryPayload(idbSaved);
+        setNoticeBanner(
+          'Sesi sebelumnya tertutup mendadak — salinan IndexedDB tersedia di File → Riwayat Simpan & Pemulihan.'
+        );
+      } else {
+        // Hydrate from IndexedDB if localStorage was empty or skipped due to quota (>2.5 MB)
+        try {
+          if (!localStorage.getItem(STORAGE_KEY)) {
+            setDocuments(idbSaved.documents);
+            setActiveDocId(idbSaved.activeDocId);
+            const nextHist: Record<string, HistoryState> = {};
+            for (const d of idbSaved.documents) {
+              nextHist[d.id] = { stack: [d.objects], idx: 0 };
+            }
+            setHistories(nextHist);
+          }
+        } catch {
+          // ignore
+        }
+      }
+    });
+
+    const handleCleanExit = () => {
+      markSessionDirty(false);
+    };
+    window.addEventListener('pagehide', handleCleanExit);
+    window.addEventListener('beforeunload', handleCleanExit);
+    return () => {
+      active = false;
+      window.removeEventListener('pagehide', handleCleanExit);
+      window.removeEventListener('beforeunload', handleCleanExit);
+    };
+  }, []);
+
+  // Debounced workspace autosave to IndexedDB (+ compact localStorage mirror)
   useEffect(() => {
     const t = setTimeout(() => {
-      try {
-        localStorage.setItem(STORAGE_KEY, JSON.stringify({ documents, activeDocId }));
-      } catch {
-        // Ignore quota errors
-      }
+      void saveWorkspaceToIndexedDb(documents, activeDocId);
     }, 500);
     return () => clearTimeout(t);
   }, [documents, activeDocId]);
+
+  // Periodic automatic version snapshot every 2 minutes when editing
+  useEffect(() => {
+    const timer = setInterval(() => {
+      if (commitCounterRef.current > 0) {
+        const { documents: curDocs, activeDocId: curId } = latestStateRef.current;
+        void saveRecoverySnapshot(curDocs, curId, 'auto');
+      }
+    }, 120_000);
+    return () => clearInterval(timer);
+  }, []);
 
   useEffect(() => {
     try {
@@ -453,17 +591,22 @@ export default function App() {
       setHistories((prev) => {
         const cur = prev[doc.id] ?? { stack: [doc.objects], idx: 0 };
         const sliced = cur.stack.slice(0, cur.idx + 1);
-        const nextStack = [...sliced, synced].slice(-50);
+        const nextStack = [...sliced, synced].slice(-historyDepth);
         return {
           ...prev,
           [doc.id]: { stack: nextStack, idx: nextStack.length - 1 },
         };
       });
+      commitCounterRef.current += 1;
+      if (commitCounterRef.current % 15 === 0) {
+        const nextDocs = documents.map((d) => (d.id === doc.id ? { ...d, objects: synced } : d));
+        void saveRecoverySnapshot(nextDocs, doc.id, 'auto');
+      }
       if (nextSelected !== undefined) {
         setSelectedIds(nextSelected);
       }
     },
-    [doc.id, doc.objects, updateActiveDoc]
+    [doc.id, doc.objects, documents, historyDepth, updateActiveDoc]
   );
 
   const previewObjects = useCallback(
@@ -628,6 +771,27 @@ export default function App() {
 
   const handlePathfinder = useCallback(
     (op: PathfinderOp) => {
+      const pointBudget = doc.objects
+        .filter((o) => selectedIds.includes(o.id))
+        .reduce((sum, o) => sum + (o.type === 'path' ? o.points.length : 8), 0);
+
+      if (doc.objects.length >= 120 || pointBudget >= 80) {
+        void runWorkerTask<{
+          type: 'pathfinder';
+          result: { objects: VectorObject[]; newSelectedIds: string[] };
+        }>({
+          type: 'pathfinder',
+          objects: doc.objects,
+          selectedIds,
+          op,
+        }).then(({ payload }) => {
+          if (payload.result.objects !== doc.objects) {
+            commitObjects(payload.result.objects, payload.result.newSelectedIds);
+          }
+        });
+        return;
+      }
+
       const res = applyPathfinder(doc.objects, selectedIds, op);
       if (res.objects !== doc.objects) {
         commitObjects(res.objects, res.newSelectedIds);
@@ -1128,6 +1292,25 @@ export default function App() {
     [doc.objects, commitObjects]
   );
 
+  const handleMutateGradientMesh = useCallback(
+    (action: 'addRow' | 'removeRow' | 'addCol' | 'removeCol') => {
+      const fn =
+        action === 'addRow'
+          ? addMeshRow
+          : action === 'removeRow'
+          ? removeMeshRow
+          : action === 'addCol'
+          ? addMeshCol
+          : removeMeshCol;
+      const next = doc.objects.map((o) =>
+        selectedIds.includes(o.id) && o.gradientMesh ? fn(o) : o
+      );
+      commitObjects(next);
+      setSelectedMeshNodeId('mn_0_0');
+    },
+    [doc.objects, selectedIds, commitObjects]
+  );
+
   const handleExpandGradientMesh = useCallback(() => {
     if (!doc.objects.some((o) => selectedIds.includes(o.id) && Boolean(o.gradientMesh))) return;
     const expandedIds: string[] = [];
@@ -1524,6 +1707,172 @@ export default function App() {
     setNoticeBanner(`Warna objek disesuaikan ke gamut profil ${ps.iccProfileId.toUpperCase()}.`);
   }, [doc, commitObjects]);
 
+  const handleApplyCutContour = useCallback(
+    (opts: CutContourOptions) => {
+      const res = createCutContourFromSelection(doc.objects, selectedIds, doc.layers, opts);
+      if (res.layers !== doc.layers) {
+        updateActiveDoc((d) => ({ ...d, layers: res.layers }));
+      }
+      if (res.contourIds.length > 0) {
+        commitObjects(res.objects, res.contourIds);
+      }
+      setNoticeBanner(res.message);
+    },
+    [doc.objects, doc.layers, selectedIds, updateActiveDoc, commitObjects]
+  );
+
+  const handleApplyStepAndRepeat = useCallback(
+    (opts: StepAndRepeatOptions) => {
+      const res = applyStepAndRepeat(doc.objects, selectedIds, opts);
+      if (res.copyCount > 0) {
+        commitObjects(res.objects, res.placedIds);
+        setNoticeBanner(`Step-and-Repeat ${opts.rows}×${opts.cols} (${res.copyCount} unit) selesai.`);
+      }
+    },
+    [doc.objects, selectedIds, commitObjects]
+  );
+
+  const handleApplyAutoNesting = useCallback(
+    (opts: NestingOptions) => {
+      const res = autoNestObjectsToArtboard(doc.objects, selectedIds, activeArtboardItem, opts);
+      commitObjects(res.objects, res.placedIds);
+      setNoticeBanner(
+        `Auto-Nesting: ${res.placedCount} unit tertata (${res.utilizationPct}% area)${
+          res.overflowCount > 0 ? `, ${res.overflowCount} melampaui batas` : ''
+        }.`
+      );
+    },
+    [doc.objects, selectedIds, activeArtboardItem, commitObjects]
+  );
+
+  const handleGenerateDieLine = useCallback(
+    (
+      templateId: DieLineTemplateId,
+      params: { widthMm: number; depthMm: number; heightMm: number; bleedMm: number; glueTabMm: number },
+      resizeArtboard: boolean
+    ) => {
+      const originPx = { x: activeArtboardItem.x + 56, y: activeArtboardItem.y + 56 };
+      const res = generateDieLinePackagingTemplate(
+        templateId,
+        params,
+        doc.objects,
+        doc.layers,
+        originPx
+      );
+      updateActiveDoc((d) => {
+        const nextWidth = resizeArtboard
+          ? Math.max(d.artboard.width, res.recommendedArtboardPx.width)
+          : d.artboard.width;
+        const nextHeight = resizeArtboard
+          ? Math.max(d.artboard.height, res.recommendedArtboardPx.height)
+          : d.artboard.height;
+        const updatedAbs = (d.artboards ?? [{ id: activeArtboardItem.id, x: 0, y: 0, ...d.artboard }]).map((ab) =>
+          ab.id === activeArtboardItem.id ? { ...ab, width: nextWidth, height: nextHeight } : ab
+        );
+        return {
+          ...d,
+          layers: res.layers,
+          artboard:
+            activeArtboardItem.id === (d.activeArtboardId ?? updatedAbs[0].id)
+              ? { ...d.artboard, width: nextWidth, height: nextHeight }
+              : d.artboard,
+          artboards: updatedAbs,
+        };
+      });
+      commitObjects(res.objects, res.addedIds);
+      setNoticeBanner(
+        `Template Die-Line (${res.netSizeMm.width} × ${res.netSizeMm.height} mm) siap dengan layer CutContour, Crease & Bleed.`
+      );
+    },
+    [activeArtboardItem, doc.objects, doc.layers, updateActiveDoc, commitObjects]
+  );
+
+  const handleFixCutContourOverprint = useCallback(() => {
+    let fixedCount = 0;
+    const next = doc.objects.map((o) => {
+      if (isCutContourOrDieObject(o) && (!o.overprintStroke || o.fill !== null)) {
+        fixedCount++;
+        return {
+          ...o,
+          fill: null,
+          gradient: null,
+          overprintStroke: true,
+        };
+      }
+      return o;
+    });
+    if (fixedCount > 0) {
+      commitObjects(next);
+      setNoticeBanner(`${fixedCount} garis CutContour/DieCut diatur ke Overprint Stroke tanpa Fill.`);
+    }
+  }, [doc.objects, commitObjects]);
+
+  const handleGenerateBarcodeOrQr = useCallback(
+    (params: {
+      symbology: BarcodeSymbology;
+      value: string;
+      moduleSizePx: number;
+      barHeightPx: number;
+      includeText: boolean;
+      includeQuietBg: boolean;
+    }) => {
+      const originX = Math.round(activeArtboardItem.x + 60);
+      const originY = Math.round(activeArtboardItem.y + 60);
+      const res = createVectorBarcodeOrQr({
+        symbology: params.symbology,
+        value: params.value,
+        x: originX,
+        y: originY,
+        moduleSizePx: params.moduleSizePx,
+        barHeightPx: params.barHeightPx,
+        includeText: params.includeText,
+        background: params.includeQuietBg ? '#FFFFFF' : null,
+        layerId: activeLayerId,
+      });
+      commitObjects([...doc.objects, ...res.objects], res.objects.map((o) => o.id));
+      const label =
+        params.symbology === 'qr'
+          ? `QR Code V${res.qrVersion ?? 1}`
+          : params.symbology === 'ean13'
+          ? 'Barcode EAN-13'
+          : 'Barcode Code 128B';
+      setNoticeBanner(`${label} (${res.normalizedValue}) berhasil dibuat di kanvas.`);
+    },
+    [activeArtboardItem.x, activeArtboardItem.y, activeLayerId, doc.objects, commitObjects]
+  );
+
+  const handleSaveCustomPlugin = useCallback((plugin: VektorPluginManifest) => {
+    setCustomPlugins((prev) => {
+      const exists = prev.some((p) => p.id === plugin.id);
+      const next = exists ? prev.map((p) => (p.id === plugin.id ? plugin : p)) : [...prev, plugin];
+      saveCustomPlugins(next);
+      return next;
+    });
+  }, []);
+
+  const handleDeleteCustomPlugin = useCallback((id: string) => {
+    setCustomPlugins((prev) => {
+      const next = prev.filter((p) => p.id !== id);
+      saveCustomPlugins(next);
+      return next;
+    });
+  }, []);
+
+  const handleRunPlugin = useCallback(
+    (plugin: VektorPluginManifest): { ok: boolean; notice: string } => {
+      const res = executePlugin(plugin, doc, selectedIds, activeArtboardItem, activeLayerId);
+      if (res.ok) {
+        if (res.layers !== doc.layers) {
+          updateActiveDoc((d) => ({ ...d, layers: res.layers }));
+        }
+        commitObjects(res.objects, res.selectedIds);
+      }
+      setNoticeBanner(res.notice);
+      return { ok: res.ok, notice: res.notice };
+    },
+    [doc, selectedIds, activeArtboardItem, activeLayerId, updateActiveDoc, commitObjects]
+  );
+
   const handleApplyGradientPreset = useCallback(
     (gradient: GradientFill) => {
       const fallbackHex = gradient.stops[0]?.color ?? '#2F80ED';
@@ -1902,7 +2251,7 @@ export default function App() {
   );
 
   const handleExport = useCallback(
-    (format: 'ai' | 'svg' | 'pdf' | 'png' | 'json', scale = 2, printOpts?: PrintExportOptions) => {
+    (format: ExportFormatId, scale = 2, printOpts?: PrintExportOptions) => {
       const safeName = doc.title.replace(/[^\w\s-]/g, '').trim() || 'karya-vektor';
       const triggerDownload = (blob: Blob, filename: string) => {
         const url = URL.createObjectURL(blob);
@@ -1913,34 +2262,70 @@ export default function App() {
         URL.revokeObjectURL(url);
       };
 
-      if (format === 'ai') {
-        const bytes = exportToAi(doc, printOpts);
-        triggerDownload(
-          new Blob([bytes.buffer as ArrayBuffer], { type: 'application/postscript' }),
-          `${safeName}.ai`
-        );
-        setNoticeBanner(`File "${safeName}.ai" berhasil diekspor.`);
-        return;
-      }
-      if (format === 'pdf') {
-        const bytes = exportToPdf(doc, printOpts);
-        triggerDownload(
-          new Blob([bytes.buffer as ArrayBuffer], { type: 'application/pdf' }),
-          `${safeName}.pdf`
-        );
-        setNoticeBanner(`Dokumen "${safeName}.pdf" (${docArtboards.length} halaman) berhasil diekspor.`);
-        return;
-      }
-      if (format === 'svg') {
-        const svg = exportToSvg(doc, activeArtboardItem, printOpts);
-        triggerDownload(new Blob([svg], { type: 'image/svg+xml' }), `${safeName}.svg`);
-        setNoticeBanner(`File "${safeName}.svg" berhasil diekspor.`);
-        return;
-      }
-      if (format === 'json') {
-        const json = exportToJson(doc);
-        triggerDownload(new Blob([json], { type: 'application/json' }), `${safeName}.vektor.json`);
-        setNoticeBanner(`Proyek "${safeName}.vektor.json" berhasil disimpan.`);
+      if (format === 'ai' || format === 'pdf' || format === 'pdfx' || format === 'dxf' || format === 'plt' || format === 'svg' || format === 'json') {
+        void (async () => {
+          try {
+            const { payload } = await runWorkerTask<{
+              type: 'export';
+              format: 'ai' | 'pdf' | 'pdfx' | 'dxf' | 'plt' | 'svg' | 'json';
+              data: string | Uint8Array;
+            }>({
+              type: 'export',
+              format,
+              doc,
+              activeArtboard: activeArtboardItem,
+              printOpts,
+            });
+            const raw = payload.data;
+            if (format === 'ai' && raw instanceof Uint8Array) {
+              triggerDownload(new Blob([raw.buffer as ArrayBuffer], { type: 'application/postscript' }), `${safeName}.ai`);
+              setNoticeBanner(`File "${safeName}.ai" berhasil diekspor.`);
+            } else if (format === 'pdf' && raw instanceof Uint8Array) {
+              triggerDownload(new Blob([raw.buffer as ArrayBuffer], { type: 'application/pdf' }), `${safeName}.pdf`);
+              setNoticeBanner(`Dokumen "${safeName}.pdf" (${docArtboards.length} halaman) berhasil diekspor.`);
+            } else if (format === 'pdfx' && raw instanceof Uint8Array) {
+              const std = printOpts?.pdfxStandard ?? 'PDF/X-1a:2001';
+              triggerDownload(new Blob([raw.buffer as ArrayBuffer], { type: 'application/pdf' }), `${safeName}.pdfx.pdf`);
+              setNoticeBanner(`Dokumen cetak ${std} "${safeName}.pdfx.pdf" dengan ICC OutputIntent diekspor.`);
+            } else if (format === 'dxf' && typeof raw === 'string') {
+              triggerDownload(new Blob([raw], { type: 'application/dxf' }), `${safeName}.dxf`);
+              setNoticeBanner(`File CAD "${safeName}.dxf" berhasil diekspor.`);
+            } else if (format === 'plt' && typeof raw === 'string') {
+              triggerDownload(new Blob([raw], { type: 'application/vnd.hp-hpgl' }), `${safeName}.plt`);
+              setNoticeBanner(`File Plotter HPGL "${safeName}.plt" berhasil diekspor.`);
+            } else if (format === 'svg' && typeof raw === 'string') {
+              triggerDownload(new Blob([raw], { type: 'image/svg+xml' }), `${safeName}.svg`);
+              setNoticeBanner(`File "${safeName}.svg" berhasil diekspor.`);
+            } else if (format === 'json' && typeof raw === 'string') {
+              triggerDownload(new Blob([raw], { type: 'application/json' }), `${safeName}.vektor.json`);
+              setNoticeBanner(`Proyek "${safeName}.vektor.json" berhasil disimpan.`);
+            }
+          } catch {
+            // Fallback synchronous export if worker fails unexpectedly
+            if (format === 'ai') {
+              const bytes = exportToAi(doc, printOpts);
+              triggerDownload(new Blob([bytes.buffer as ArrayBuffer], { type: 'application/postscript' }), `${safeName}.ai`);
+            } else if (format === 'pdf') {
+              const bytes = exportToPdf(doc, printOpts);
+              triggerDownload(new Blob([bytes.buffer as ArrayBuffer], { type: 'application/pdf' }), `${safeName}.pdf`);
+            } else if (format === 'pdfx') {
+              const std = printOpts?.pdfxStandard ?? 'PDF/X-1a:2001';
+              const bytes = exportToPdfX(doc, std, printOpts);
+              triggerDownload(new Blob([bytes.buffer as ArrayBuffer], { type: 'application/pdf' }), `${safeName}.pdfx.pdf`);
+            } else if (format === 'dxf') {
+              triggerDownload(new Blob([exportToDxf(doc)], { type: 'application/dxf' }), `${safeName}.dxf`);
+            } else if (format === 'plt') {
+              triggerDownload(
+                new Blob([exportToPlt(doc, { cutOnly: Boolean(printOpts?.pltCutOnly) })], { type: 'application/vnd.hp-hpgl' }),
+                `${safeName}.plt`
+              );
+            } else if (format === 'svg') {
+              triggerDownload(new Blob([exportToSvg(doc, activeArtboardItem, printOpts)], { type: 'image/svg+xml' }), `${safeName}.svg`);
+            } else if (format === 'json') {
+              triggerDownload(new Blob([exportToJson(doc)], { type: 'application/json' }), `${safeName}.vektor.json`);
+            }
+          }
+        })();
         return;
       }
       const svg = exportToSvg(doc, activeArtboardItem);
@@ -1949,25 +2334,168 @@ export default function App() {
       const img = new Image();
       img.onload = () => {
         const canvas = document.createElement('canvas');
-        canvas.width = doc.artboard.width * scale;
-        canvas.height = doc.artboard.height * scale;
+        canvas.width = Math.round(doc.artboard.width * scale);
+        canvas.height = Math.round(doc.artboard.height * scale);
         const ctx = canvas.getContext('2d');
         if (ctx) {
+          if (format === 'jpg') {
+            ctx.fillStyle = doc.artboard.background || '#FFFFFF';
+            ctx.fillRect(0, 0, canvas.width, canvas.height);
+          }
           ctx.scale(scale, scale);
           ctx.drawImage(img, 0, 0);
-          canvas.toBlob((pngBlob) => {
-            if (pngBlob) {
-              triggerDownload(pngBlob, `${safeName}.png`);
-              setNoticeBanner(`Gambar "${safeName}.png" (${scale}x) berhasil diekspor.`);
-            }
+          if (format === 'tiff') {
+            const imgData = ctx.getImageData(0, 0, canvas.width, canvas.height);
+            const tiffBytes = encodeRgbaToTiff(imgData.data, canvas.width, canvas.height);
+            triggerDownload(
+              new Blob([tiffBytes.buffer as ArrayBuffer], { type: 'image/tiff' }),
+              `${safeName}.tiff`
+            );
+            setNoticeBanner(`Gambar "${safeName}.tiff" (${scale}x) berhasil diekspor.`);
             URL.revokeObjectURL(svgUrl);
-          }, 'image/png');
+            return;
+          }
+          const mime = format === 'jpg' ? 'image/jpeg' : 'image/png';
+          const ext = format === 'jpg' ? 'jpg' : 'png';
+          canvas.toBlob(
+            (rasterBlob) => {
+              if (rasterBlob) {
+                triggerDownload(rasterBlob, `${safeName}.${ext}`);
+                setNoticeBanner(`Gambar "${safeName}.${ext}" (${scale}x) berhasil diekspor.`);
+              }
+              URL.revokeObjectURL(svgUrl);
+            },
+            mime,
+            format === 'jpg' ? 0.94 : undefined
+          );
         }
       };
       img.src = svgUrl;
     },
     [doc, docArtboards.length, activeArtboardItem]
   );
+
+  const handleDeselectAll = useCallback(() => {
+    setSelectedIds([]);
+    setSelectedAnchor(null);
+  }, []);
+
+  const handleInvertSelection = useCallback(() => {
+    setSelectedIds(invertSelection(doc.objects, selectedIds, doc.layers));
+  }, [doc.objects, selectedIds, doc.layers]);
+
+  const handleSelectSameFill = useCallback(() => {
+    if (selectedIds.length === 0) return;
+    setSelectedIds(selectSameFillColor(doc.objects, selectedIds, doc.layers));
+  }, [doc.objects, selectedIds, doc.layers]);
+
+  const handleSelectSameStroke = useCallback(() => {
+    if (selectedIds.length === 0) return;
+    setSelectedIds(selectSameStrokeColor(doc.objects, selectedIds, doc.layers));
+  }, [doc.objects, selectedIds, doc.layers]);
+
+  const handleSelectAllText = useCallback(() => {
+    const ids = selectAllTextObjects(doc.objects, doc.layers);
+    setSelectedIds(ids);
+    if (ids.length === 0) setNoticeBanner('Tidak ada objek teks yang dapat dipilih di kanvas.');
+  }, [doc.objects, doc.layers]);
+
+  const handleQuickDropShadow = useCallback(() => {
+    if (selectedIds.length === 0) return;
+    commitObjects(
+      doc.objects.map((o) =>
+        selectedIds.includes(o.id)
+          ? {
+              ...o,
+              effects: {
+                ...o.effects,
+                dropShadow: { enabled: true, dx: 4, dy: 6, blur: 8, color: '#000000', opacity: 0.35 },
+              },
+            }
+          : o
+      )
+    );
+  }, [selectedIds, doc.objects, commitObjects]);
+
+  const handleQuickGaussianBlur = useCallback(() => {
+    if (selectedIds.length === 0) return;
+    commitObjects(
+      doc.objects.map((o) =>
+        selectedIds.includes(o.id)
+          ? { ...o, effects: { ...o.effects, blur: 6 } }
+          : o
+      )
+    );
+  }, [selectedIds, doc.objects, commitObjects]);
+
+  const handleClearEffects = useCallback(() => {
+    if (selectedIds.length === 0) return;
+    commitObjects(
+      doc.objects.map((o) => (selectedIds.includes(o.id) ? { ...o, effects: undefined } : o))
+    );
+  }, [selectedIds, doc.objects, commitObjects]);
+
+  const handleApplyWorkspacePreset = useCallback((presetId: WorkspacePresetId) => {
+    const found = WORKSPACE_PRESETS.find((p) => p.id === presetId);
+    if (!found) return;
+    setWorkspacePreset(presetId);
+    setInspectorCollapsed(false);
+    setInspectorTab(found.defaultTab);
+    setInspectorWidth(found.inspectorWidth);
+    setShowRulers(found.showRulers);
+    setShowGrid(found.showGrid);
+    setNoticeBanner(`Workspace "${found.label}" diterapkan.`);
+  }, []);
+
+  const commandPaletteItems = useMemo<CommandPaletteItem[]>(() => [
+    { id: 'cmd_new', label: 'Buat Dokumen Baru', category: 'File', shortcut: 'Ctrl+N', action: () => setNewDocModal(true) },
+    { id: 'cmd_open', label: 'Buka File (.AI, .SVG, .PDF, .DXF, .JSON)', category: 'File', shortcut: 'Ctrl+O', action: () => setOpenFileModal(true) },
+    { id: 'cmd_save', label: 'Simpan Cepat Proyek (.vektor.json)', category: 'File', shortcut: 'Ctrl+S', action: () => handleExport('json') },
+    { id: 'cmd_export', label: 'Ekspor Dokumen (AI / PDF/X / DXF / PLT / TIFF / JPG)', category: 'File', shortcut: 'Ctrl+E', action: () => setExportModal(true) },
+    { id: 'cmd_export_dxf', label: 'Ekspor Cepat ke AutoCAD (.dxf)', category: 'Ekspor', action: () => handleExport('dxf') },
+    { id: 'cmd_export_plt', label: 'Ekspor Cepat ke Plotter HPGL (.plt)', category: 'Ekspor', action: () => handleExport('plt') },
+    { id: 'cmd_export_pdfx', label: 'Ekspor Cepat ke PDF/X-1a:2001', category: 'Ekspor', action: () => handleExport('pdfx', 2, { pdfxStandard: 'PDF/X-1a:2001', includeBleed: true }) },
+    { id: 'cmd_undo', label: 'Undo', category: 'Edit', shortcut: 'Ctrl+Z', disabled: activeHist.idx <= 0, action: handleUndo },
+    { id: 'cmd_redo', label: 'Redo', category: 'Edit', shortcut: 'Ctrl+Y', disabled: activeHist.idx >= activeHist.stack.length - 1, action: handleRedo },
+    { id: 'cmd_sel_same_fill', label: 'Seleksi: Fill Warna Sama', category: 'Seleksi', disabled: selectedIds.length === 0, action: handleSelectSameFill },
+    { id: 'cmd_sel_same_stroke', label: 'Seleksi: Stroke Warna Sama', category: 'Seleksi', disabled: selectedIds.length === 0, action: handleSelectSameStroke },
+    { id: 'cmd_sel_invert', label: 'Seleksi: Balikkan Seleksi', category: 'Seleksi', action: handleInvertSelection },
+    { id: 'cmd_sel_text', label: 'Seleksi: Semua Objek Teks', category: 'Seleksi', action: handleSelectAllText },
+    { id: 'cmd_fx_shadow', label: 'Efek: Terapkan Drop Shadow', category: 'Efek', disabled: selectedIds.length === 0, action: handleQuickDropShadow },
+    { id: 'cmd_fx_blur', label: 'Efek: Terapkan Gaussian Blur', category: 'Efek', disabled: selectedIds.length === 0, action: handleQuickGaussianBlur },
+    { id: 'cmd_theme', label: `Beralih ke Mode ${themeMode === 'dark' ? 'Terang' : 'Gelap'}`, category: 'Jendela', action: () => setThemeMode((t) => (t === 'dark' ? 'light' : 'dark')) },
+    { id: 'cmd_shortcuts', label: 'Kustomisasi Shortcut Keyboard', category: 'Jendela', action: () => setShortcutModalOpen(true) },
+    { id: 'cmd_recovery', label: 'Riwayat Simpan IndexedDB & Pemulihan', category: 'File', action: () => { setRecoveryModalTab('recovery'); setRecoveryModalOpen(true); } },
+    { id: 'cmd_history_depth', label: 'Atur Kedalaman History Undo/Redo', category: 'Edit', action: () => { setRecoveryModalTab('history'); setRecoveryModalOpen(true); } },
+    { id: 'cmd_benchmark', label: 'Uji Benchmark Performa (100–10.000 Objek)', category: 'Bantuan', action: () => { setRecoveryModalTab('benchmark'); setRecoveryModalOpen(true); } },
+    { id: 'cmd_trace', label: 'Buka Image Trace (Raster ke Vektor)', category: 'Objek', action: () => setImageTraceOpen(true) },
+    { id: 'cmd_pattern', label: 'Buka Pattern Maker', category: 'Objek', action: () => setPatternMakerOpen(true) },
+    { id: 'cmd_cutcontour', label: 'Buat CutContour Stiker (Spot Overprint)', category: 'Produksi', action: () => { setPrintSignTab('cutContour'); setPrintSignOpen(true); } },
+    { id: 'cmd_nesting', label: 'Step-and-Repeat & Auto-Nesting Artboard', category: 'Produksi', action: () => { setPrintSignTab('nesting'); setPrintSignOpen(true); } },
+    { id: 'cmd_dieline', label: 'Buat Template Die-Line Kemasan (Box/Hangtag)', category: 'Produksi', action: () => { setPrintSignTab('dieline'); setPrintSignOpen(true); } },
+    { id: 'cmd_barcode', label: 'Buat Barcode (Code128/EAN-13) & QR Code Vektor', category: 'Produksi', action: () => { setPrintSignTab('barcode'); setPrintSignOpen(true); } },
+    { id: 'cmd_plugins', label: 'Manajer Plugin & Otomasi Studio', category: 'Jendela', action: () => setPluginModalOpen(true) },
+    ...(Object.keys(TOOL_LABELS) as ToolId[]).map((tid) => ({
+      id: `cmd_tool_${tid}`,
+      label: `Alat: ${TOOL_LABELS[tid].split('—')[0].trim()}`,
+      category: 'Alat',
+      action: () => setActiveTool(tid),
+    })),
+  ], [
+    handleExport,
+    activeHist.idx,
+    activeHist.stack.length,
+    handleUndo,
+    handleRedo,
+    selectedIds.length,
+    handleSelectSameFill,
+    handleSelectSameStroke,
+    handleInvertSelection,
+    handleSelectAllText,
+    handleQuickDropShadow,
+    handleQuickGaussianBlur,
+    themeMode,
+  ]);
 
   // Global Keyboard Shortcuts
   useEffect(() => {
@@ -2103,6 +2631,16 @@ export default function App() {
         setFindReplaceModalOpen(true);
         return;
       }
+      if (meta && e.key.toLowerCase() === 'k') {
+        e.preventDefault();
+        setCommandSearchOpen((v) => !v);
+        return;
+      }
+      if (meta && e.key.toLowerCase() === 's') {
+        e.preventDefault();
+        handleExport('json');
+        return;
+      }
       if (meta && e.key.toLowerCase() === 'e') {
         e.preventDefault();
         setExportModal(true);
@@ -2137,63 +2675,19 @@ export default function App() {
         return;
       }
 
+      const pressedCombo = formatEventCombo(e);
+      if (pressedCombo) {
+        const matchedAction = (Object.entries(customShortcuts) as Array<[ShortcutActionId, string]>).find(
+          ([, combo]) => combo.toLowerCase() === pressedCombo.toLowerCase()
+        )?.[0];
+        if (matchedAction && matchedAction.startsWith('tool_')) {
+          setActiveTool(matchedAction.slice(5) as ToolId);
+          return;
+        }
+      }
+
       const k = e.key.toLowerCase();
-      if (e.shiftKey && k === 'o') {
-        setActiveTool('artboard');
-        return;
-      }
-      if (e.shiftKey && k === 'm') {
-        setActiveTool('shapeBuilder');
-        return;
-      }
-      if (e.shiftKey && k === 'e') {
-        setActiveTool('eraser');
-        return;
-      }
-      if (e.shiftKey && k === 'w') {
-        setActiveTool('width');
-        return;
-      }
-      if (e.shiftKey && k === 'l') {
-        setActiveTool('livePaint');
-        return;
-      }
-      if (e.shiftKey && k === 'r') {
-        setActiveTool('liquify');
-        return;
-      }
-      if (e.shiftKey && k === 'u') {
-        setActiveTool('gradientMesh');
-        return;
-      }
-      if (e.shiftKey && k === 't') {
-        setActiveTool('typeOnPath');
-        return;
-      }
-      if (e.shiftKey && k === 's') {
-        setActiveTool('symbolSprayer');
-        return;
-      }
-      if (k === 'v') setActiveTool('select');
-      else if (k === 'a') setActiveTool('direct');
-      else if (k === 'p') setActiveTool('pen');
-      else if (k === 'n') setActiveTool('pencil');
-      else if (k === 'b') setActiveTool('brush');
-      else if (k === 'c') setActiveTool('scissors');
-      else if (k === 'k') setActiveTool('knife');
-      else if (k === 'w') setActiveTool('blend');
-      else if (k === 'e' && !e.shiftKey) setActiveTool('freeTransform');
-      else if (k === '\\') setActiveTool('line');
-      else if (k === 'm') setActiveTool('rect');
-      else if (k === 'l') setActiveTool('ellipse');
-      else if (k === 'g') setActiveTool('polygon');
-      else if (k === 's') setActiveTool('star');
-      else if (k === 't') setActiveTool('text');
-      else if (k === 'u') setActiveTool('gradient');
-      else if (k === 'i') setActiveTool('eyedropper');
-      else if (k === 'h') setActiveTool('hand');
-      else if (k === 'z') setActiveTool('zoom');
-      else if (k === 'x') handleSwapFillStroke();
+      if (k === 'x') handleSwapFillStroke();
       else if (k === 'd') handleResetColors();
       else if (k === '/') handleClearActiveColor();
     };
@@ -2221,6 +2715,8 @@ export default function App() {
     handleDeleteAnchor,
     fitArtboard,
     doc.artboard,
+    docPrintSettings,
+    handleUpdatePrintSettings,
     activeTool,
     selectedAnchor,
     handleDuplicateSelected,
@@ -2233,6 +2729,8 @@ export default function App() {
     selectedIds,
     doc.objects,
     commitObjects,
+    handleExport,
+    customShortcuts,
   ]);
 
   useEffect(() => {
@@ -2247,7 +2745,7 @@ export default function App() {
   );
 
   return (
-    <div className="h-screen w-screen flex flex-col bg-[#141518] text-[#F3F4F6] overflow-hidden">
+    <div className="studio-shell h-screen w-screen flex flex-col bg-[#141518] text-[#F3F4F6] overflow-hidden">
       <TopBar
         title={doc.title}
         sourceFormat={doc.sourceFormat}
@@ -2370,6 +2868,36 @@ export default function App() {
         onCreateSymbol={handleCreateSymbolFromSelection}
         onBreakSymbolLink={handleBreakSymbolLink}
         onOpenPatternMaker={() => setPatternMakerOpen(true)}
+        onDeselectAll={handleDeselectAll}
+        onInvertSelection={handleInvertSelection}
+        onSelectSameFill={handleSelectSameFill}
+        onSelectSameStroke={handleSelectSameStroke}
+        onSelectAllText={handleSelectAllText}
+        onQuickDropShadow={handleQuickDropShadow}
+        onQuickGaussianBlur={handleQuickGaussianBlur}
+        onClearEffects={handleClearEffects}
+        workspacePreset={workspacePreset}
+        onApplyWorkspacePreset={handleApplyWorkspacePreset}
+        inspectorCollapsed={inspectorCollapsed}
+        onToggleInspectorCollapsed={() => setInspectorCollapsed((v) => !v)}
+        onFocusInspectorTab={(tab) => {
+          setInspectorCollapsed(false);
+          setInspectorTab(tab);
+        }}
+        themeMode={themeMode}
+        onToggleThemeMode={() => setThemeMode((t) => (t === 'dark' ? 'light' : 'dark'))}
+        onOpenCommandSearch={() => setCommandSearchOpen(true)}
+        onOpenShortcutSettings={() => setShortcutModalOpen(true)}
+        onOpenHelpModal={() => setHelpModalOpen(true)}
+        onOpenRecoveryModal={(tab = 'recovery') => {
+          setRecoveryModalTab(tab);
+          setRecoveryModalOpen(true);
+        }}
+        onOpenPrintSignModal={(tab = 'cutContour') => {
+          setPrintSignTab(tab);
+          setPrintSignOpen(true);
+        }}
+        onOpenPluginModal={() => setPluginModalOpen(true)}
       />
 
       {/* Illustrator Document Tabs + Contextual Control Bar */}
@@ -2565,172 +3093,201 @@ export default function App() {
             patterns={docPatterns}
             activeSymbolId={activeSymbolId}
             onOpenImageTraceForSelection={() => setImageTraceOpen(true)}
+            onViewportCountChange={setViewportVisibleCount}
           />
         </main>
 
-        {/* Desktop Right Inspector */}
-        <div className="hidden lg:flex h-full">
-          <InspectorPanel
-            artboard={doc.artboard}
-            artboards={docArtboards}
-            activeArtboardId={activeArtboardId}
-            onSelectArtboard={handleSelectArtboard}
-            onAddArtboard={handleAddArtboard}
-            onDeleteArtboard={handleDeleteArtboard}
-            onUpdateArtboards={handleUpdateArtboards}
-            layers={doc.layers}
-            objects={doc.objects}
-            selectedIds={selectedIds}
-            activeLayerId={activeLayerId}
-            activeTool={activeTool}
-            eraserSize={eraserSize}
-            onChangeEraserSize={setEraserSize}
-            eraserShape={eraserShape}
-            onChangeEraserShape={setEraserShape}
-            activeColorTarget={activeColorTarget}
-            activeFill={activeFill}
-            activeStroke={activeStroke}
-            selectedAnchor={selectedAnchor}
-            onToggleAnchorSmooth={handleToggleAnchorSmooth}
-            onDeleteAnchor={handleDeleteAnchor}
-            onUpdateArtboard={handleUpdateArtboard}
-            onSelectIds={setSelectedIds}
-            onSetActiveLayer={setActiveLayerId}
-            onAddLayer={() => {
-              const nextLayer = {
-                id: uid('layer'),
-                name: `Layer ${doc.layers.length + 1}`,
-                color: LAYER_COLORS[doc.layers.length % LAYER_COLORS.length],
-                visible: true,
-                locked: false,
-              };
-              updateActiveDoc((d) => ({ ...d, layers: [...d.layers, nextLayer] }));
-              setActiveLayerId(nextLayer.id);
-            }}
-            onRenameLayer={(id, name) =>
-              updateActiveDoc((d) => ({
-                ...d,
-                layers: d.layers.map((l) => (l.id === id ? { ...l, name } : l)),
-              }))
-            }
-            onToggleLayerVisible={(id) =>
-              updateActiveDoc((d) => ({
-                ...d,
-                layers: d.layers.map((l) => (l.id === id ? { ...l, visible: !l.visible } : l)),
-              }))
-            }
-            onToggleLayerLock={(id) =>
-              updateActiveDoc((d) => ({
-                ...d,
-                layers: d.layers.map((l) => (l.id === id ? { ...l, locked: !l.locked } : l)),
-              }))
-            }
-            onDeleteLayer={(id) => {
-              if (doc.layers.length <= 1) return;
-              const remaining = doc.layers.filter((l) => l.id !== id);
-              const fallbackId = remaining[0].id;
-              updateActiveDoc((d) => ({
-                ...d,
-                layers: remaining,
-                objects: d.objects.filter((o) => o.layerId !== id),
-              }));
-              if (activeLayerId === id) setActiveLayerId(fallbackId);
-            }}
-            onUpdateObjects={commitObjects}
-            onAlign={handleAlign}
-            onPathfinder={handlePathfinder}
-            onFlip={handleFlipSelected}
-            onGroup={handleGroupSelected}
-            onUngroup={handleUngroupSelected}
-            onConvertToPath={handleConvertToPath}
-            onArrange={handleArrange}
-            onMakeClippingMask={handleMakeClippingMask}
-            onReleaseClippingMask={handleReleaseClippingMask}
-            onOffsetPath={handleOffsetPath}
-            onMakeCompoundPath={handleMakeCompoundPath}
-            onReleaseCompoundPath={handleReleaseCompoundPath}
-            onOutlineStroke={handleOutlineStroke}
-            onExpandAppearance={handleExpandAppearance}
-            onSimplifyPath={handleSimplifyPath}
-            onJoinPaths={handleJoinPaths}
-            onAverageAnchors={handleAverageAnchors}
-            onReversePath={handleReversePath}
-            onToggleCloseOpenPath={handleToggleCloseOpenPath}
-            onCreateBlend={handleCreateBlend}
-            onUpdateBlend={handleUpdateBlend}
-            onReverseBlend={handleReverseBlend}
-            onReleaseBlend={handleReleaseBlend}
-            onDuplicate={handleDuplicateSelected}
-            onDelete={handleDeleteSelected}
-            onApplySwatch={handleApplySwatch}
-            onApplyGradientPreset={handleApplyGradientPreset}
-            activeBrushPreset={activeBrushPreset}
-            allBrushPresets={allBrushPresets}
-            onChangeBrushPreset={setActiveBrushPreset}
-            onSaveCustomBrush={handleSaveCustomBrush}
-            onDeleteCustomBrush={handleDeleteCustomBrush}
-            onApplyBrushToSelected={handleApplyBrushToSelected}
-            onDetachBrush={handleDetachBrush}
-            customWidthProfiles={customWidthProfiles}
-            onApplyWidthProfilePreset={handleApplyWidthProfilePreset}
-            onSaveCustomWidthProfile={handleSaveCustomWidthProfile}
-            onDeleteCustomWidthProfile={handleDeleteCustomWidthProfile}
-            onResetWidthProfile={handleResetWidthProfile}
-            onMakeLivePaintGroup={handleMakeLivePaintGroup}
-            onExpandLivePaintGroup={handleExpandLivePaintGroup}
-            freeTransformMode={freeTransformMode}
-            onChangeFreeTransformMode={setFreeTransformMode}
-            onApplyPerspectivePreset={handleApplyPerspectivePreset}
-            liquifyMode={liquifyMode}
-            onChangeLiquifyMode={setLiquifyMode}
-            liquifyRadius={liquifyRadius}
-            onChangeLiquifyRadius={setLiquifyRadius}
-            liquifyIntensity={liquifyIntensity}
-            onChangeLiquifyIntensity={setLiquifyIntensity}
-            onApplyEnvelopeWarp={handleApplyEnvelopeWarp}
-            onMakeEnvelopeMesh={handleMakeEnvelopeMesh}
-            onExpandEnvelope={handleExpandEnvelope}
-            onReleaseEnvelope={handleReleaseEnvelope}
-            selectedMeshNodeId={selectedMeshNodeId}
-            onSelectMeshNode={setSelectedMeshNodeId}
-            onCreateGradientMesh={handleCreateGradientMesh}
-            onUpdateMeshNodeProp={handleUpdateMeshNodeProp}
-            onExpandGradientMesh={handleExpandGradientMesh}
-            onClearGradientMesh={handleClearGradientMesh}
-            allFonts={allFonts}
-            onConvertTextToOutlines={handleConvertTextToOutlines}
-            onOpenFindReplace={() => setFindReplaceModalOpen(true)}
-            onOpenFontManager={() => setFontManagerModalOpen(true)}
-            swatches={doc.swatches}
-            printSettings={docPrintSettings}
-            customIccProfiles={doc.customIccProfiles}
-            onApplyColorSwatch={handleApplyColorSwatch}
-            onAddColorSwatch={handleAddColorSwatch}
-            onUpdateColorSwatch={handleUpdateColorSwatch}
-            onDeleteColorSwatch={handleDeleteColorSwatch}
-            onImportPaletteSwatches={handleImportPaletteSwatches}
-            onOpenPrintSetup={(tab = 'setup') => {
-              setPrintModalTab(tab);
-              setPrintModalOpen(true);
-            }}
-            symbols={docSymbols}
-            activeSymbolId={activeSymbolId}
-            onSelectActiveSymbol={setActiveSymbolId}
-            onCreateSymbolFromSelection={handleCreateSymbolFromSelection}
-            onPlaceSymbolOnCanvas={handlePlaceSymbolOnCanvas}
-            onBreakSymbolLink={handleBreakSymbolLink}
-            graphicStyles={docGraphicStyles}
-            onApplyGraphicStyle={handleApplyGraphicStyle}
-            onSaveGraphicStyleFromSelection={handleSaveGraphicStyleFromSelection}
-            patterns={docPatterns}
-            onApplyPatternFill={handleApplyPatternFill}
-            onOpenPatternMaker={() => setPatternMakerOpen(true)}
-            onExpandPatternFill={handleExpandPatternFill}
-            onOpenImageTrace={() => setImageTraceOpen(true)}
-            onReplaceImageFile={handleReplaceImageFile}
-            onCreateImageMask={handleCreateImageMask}
-          />
-        </div>
+        {/* Desktop Right Inspector (Collapsible & Resizable 260-460px) */}
+        {!inspectorCollapsed && (
+          <div className="hidden lg:flex h-full relative">
+            <div
+              role="separator"
+              aria-orientation="vertical"
+              aria-label="Ubah lebar panel kanan"
+              title="Seret untuk mengubah lebar panel kanan"
+              onMouseDown={(e) => {
+                e.preventDefault();
+                const startX = e.clientX;
+                const startW = inspectorWidth;
+                const onMove = (mv: MouseEvent) => {
+                  const delta = startX - mv.clientX;
+                  setInspectorWidth(Math.min(460, Math.max(260, startW + delta)));
+                };
+                const onUp = () => {
+                  window.removeEventListener('mousemove', onMove);
+                  window.removeEventListener('mouseup', onUp);
+                };
+                window.addEventListener('mousemove', onMove);
+                window.addEventListener('mouseup', onUp);
+              }}
+              className="w-1.5 h-full cursor-col-resize hover:bg-[#2F80ED]/60 transition-colors shrink-0 z-30"
+            />
+            <InspectorPanel
+              widthPx={inspectorWidth}
+              controlledTab={inspectorTab}
+              onTabChange={setInspectorTab}
+              artboard={doc.artboard}
+              artboards={docArtboards}
+              activeArtboardId={activeArtboardId}
+              onSelectArtboard={handleSelectArtboard}
+              onAddArtboard={handleAddArtboard}
+              onDeleteArtboard={handleDeleteArtboard}
+              onUpdateArtboards={handleUpdateArtboards}
+              layers={doc.layers}
+              objects={doc.objects}
+              selectedIds={selectedIds}
+              activeLayerId={activeLayerId}
+              activeTool={activeTool}
+              eraserSize={eraserSize}
+              onChangeEraserSize={setEraserSize}
+              eraserShape={eraserShape}
+              onChangeEraserShape={setEraserShape}
+              activeColorTarget={activeColorTarget}
+              activeFill={activeFill}
+              activeStroke={activeStroke}
+              selectedAnchor={selectedAnchor}
+              onToggleAnchorSmooth={handleToggleAnchorSmooth}
+              onDeleteAnchor={handleDeleteAnchor}
+              onUpdateArtboard={handleUpdateArtboard}
+              onSelectIds={setSelectedIds}
+              onSetActiveLayer={setActiveLayerId}
+              onAddLayer={() => {
+                const nextLayer = {
+                  id: uid('layer'),
+                  name: `Layer ${doc.layers.length + 1}`,
+                  color: LAYER_COLORS[doc.layers.length % LAYER_COLORS.length],
+                  visible: true,
+                  locked: false,
+                };
+                updateActiveDoc((d) => ({ ...d, layers: [...d.layers, nextLayer] }));
+                setActiveLayerId(nextLayer.id);
+              }}
+              onRenameLayer={(id, name) =>
+                updateActiveDoc((d) => ({
+                  ...d,
+                  layers: d.layers.map((l) => (l.id === id ? { ...l, name } : l)),
+                }))
+              }
+              onToggleLayerVisible={(id) =>
+                updateActiveDoc((d) => ({
+                  ...d,
+                  layers: d.layers.map((l) => (l.id === id ? { ...l, visible: !l.visible } : l)),
+                }))
+              }
+              onToggleLayerLock={(id) =>
+                updateActiveDoc((d) => ({
+                  ...d,
+                  layers: d.layers.map((l) => (l.id === id ? { ...l, locked: !l.locked } : l)),
+                }))
+              }
+              onDeleteLayer={(id) => {
+                if (doc.layers.length <= 1) return;
+                const remaining = doc.layers.filter((l) => l.id !== id);
+                const fallbackId = remaining[0].id;
+                updateActiveDoc((d) => ({
+                  ...d,
+                  layers: remaining,
+                  objects: d.objects.filter((o) => o.layerId !== id),
+                }));
+                if (activeLayerId === id) setActiveLayerId(fallbackId);
+              }}
+              onUpdateObjects={commitObjects}
+              onAlign={handleAlign}
+              onPathfinder={handlePathfinder}
+              onFlip={handleFlipSelected}
+              onGroup={handleGroupSelected}
+              onUngroup={handleUngroupSelected}
+              onConvertToPath={handleConvertToPath}
+              onArrange={handleArrange}
+              onMakeClippingMask={handleMakeClippingMask}
+              onReleaseClippingMask={handleReleaseClippingMask}
+              onOffsetPath={handleOffsetPath}
+              onMakeCompoundPath={handleMakeCompoundPath}
+              onReleaseCompoundPath={handleReleaseCompoundPath}
+              onOutlineStroke={handleOutlineStroke}
+              onExpandAppearance={handleExpandAppearance}
+              onSimplifyPath={handleSimplifyPath}
+              onJoinPaths={handleJoinPaths}
+              onAverageAnchors={handleAverageAnchors}
+              onReversePath={handleReversePath}
+              onToggleCloseOpenPath={handleToggleCloseOpenPath}
+              onCreateBlend={handleCreateBlend}
+              onUpdateBlend={handleUpdateBlend}
+              onReverseBlend={handleReverseBlend}
+              onReleaseBlend={handleReleaseBlend}
+              onDuplicate={handleDuplicateSelected}
+              onDelete={handleDeleteSelected}
+              onApplySwatch={handleApplySwatch}
+              onApplyGradientPreset={handleApplyGradientPreset}
+              activeBrushPreset={activeBrushPreset}
+              allBrushPresets={allBrushPresets}
+              onChangeBrushPreset={setActiveBrushPreset}
+              onSaveCustomBrush={handleSaveCustomBrush}
+              onDeleteCustomBrush={handleDeleteCustomBrush}
+              onApplyBrushToSelected={handleApplyBrushToSelected}
+              onDetachBrush={handleDetachBrush}
+              customWidthProfiles={customWidthProfiles}
+              onApplyWidthProfilePreset={handleApplyWidthProfilePreset}
+              onSaveCustomWidthProfile={handleSaveCustomWidthProfile}
+              onDeleteCustomWidthProfile={handleDeleteCustomWidthProfile}
+              onResetWidthProfile={handleResetWidthProfile}
+              onMakeLivePaintGroup={handleMakeLivePaintGroup}
+              onExpandLivePaintGroup={handleExpandLivePaintGroup}
+              freeTransformMode={freeTransformMode}
+              onChangeFreeTransformMode={setFreeTransformMode}
+              onApplyPerspectivePreset={handleApplyPerspectivePreset}
+              liquifyMode={liquifyMode}
+              onChangeLiquifyMode={setLiquifyMode}
+              liquifyRadius={liquifyRadius}
+              onChangeLiquifyRadius={setLiquifyRadius}
+              liquifyIntensity={liquifyIntensity}
+              onChangeLiquifyIntensity={setLiquifyIntensity}
+              onApplyEnvelopeWarp={handleApplyEnvelopeWarp}
+              onMakeEnvelopeMesh={handleMakeEnvelopeMesh}
+              onExpandEnvelope={handleExpandEnvelope}
+              onReleaseEnvelope={handleReleaseEnvelope}
+              selectedMeshNodeId={selectedMeshNodeId}
+              onSelectMeshNode={setSelectedMeshNodeId}
+              onCreateGradientMesh={handleCreateGradientMesh}
+              onUpdateMeshNodeProp={handleUpdateMeshNodeProp}
+              onMutateGradientMesh={handleMutateGradientMesh}
+              onExpandGradientMesh={handleExpandGradientMesh}
+              onClearGradientMesh={handleClearGradientMesh}
+              allFonts={allFonts}
+              onConvertTextToOutlines={handleConvertTextToOutlines}
+              onOpenFindReplace={() => setFindReplaceModalOpen(true)}
+              onOpenFontManager={() => setFontManagerModalOpen(true)}
+              swatches={doc.swatches}
+              printSettings={docPrintSettings}
+              customIccProfiles={doc.customIccProfiles}
+              onApplyColorSwatch={handleApplyColorSwatch}
+              onAddColorSwatch={handleAddColorSwatch}
+              onUpdateColorSwatch={handleUpdateColorSwatch}
+              onDeleteColorSwatch={handleDeleteColorSwatch}
+              onImportPaletteSwatches={handleImportPaletteSwatches}
+              onOpenPrintSetup={(tab = 'setup') => {
+                setPrintModalTab(tab);
+                setPrintModalOpen(true);
+              }}
+              symbols={docSymbols}
+              activeSymbolId={activeSymbolId}
+              onSelectActiveSymbol={setActiveSymbolId}
+              onCreateSymbolFromSelection={handleCreateSymbolFromSelection}
+              onPlaceSymbolOnCanvas={handlePlaceSymbolOnCanvas}
+              onBreakSymbolLink={handleBreakSymbolLink}
+              graphicStyles={docGraphicStyles}
+              onApplyGraphicStyle={handleApplyGraphicStyle}
+              onSaveGraphicStyleFromSelection={handleSaveGraphicStyleFromSelection}
+              patterns={docPatterns}
+              onApplyPatternFill={handleApplyPatternFill}
+              onOpenPatternMaker={() => setPatternMakerOpen(true)}
+              onExpandPatternFill={handleExpandPatternFill}
+              onOpenImageTrace={() => setImageTraceOpen(true)}
+              onReplaceImageFile={handleReplaceImageFile}
+              onCreateImageMask={handleCreateImageMask}
+            />
+          </div>
+        )}
 
         {/* Mobile Inspector Drawer */}
         {mobileInspectorOpen && (
@@ -2854,6 +3411,7 @@ export default function App() {
               onSelectMeshNode={setSelectedMeshNodeId}
               onCreateGradientMesh={handleCreateGradientMesh}
               onUpdateMeshNodeProp={handleUpdateMeshNodeProp}
+              onMutateGradientMesh={handleMutateGradientMesh}
               onExpandGradientMesh={handleExpandGradientMesh}
               onClearGradientMesh={handleClearGradientMesh}
               allFonts={allFonts}
@@ -2894,28 +3452,57 @@ export default function App() {
       </div>
 
       {/* Bottom Studio Context Bar */}
-      <footer className="h-7 bg-[#1C1D21] border-t border-[#32353D] px-3 flex items-center justify-between text-[11px] text-[#9CA3AF] select-none shrink-0">
-        <span className="truncate pr-4">{TOOL_LABELS[activeTool]}</span>
-        <div className="flex items-center gap-3 shrink-0 font-mono-num">
-          <span className="hidden sm:inline">
-            X: {formatUnitValue(cursorPos.x, docPrintSettings.unit)} · Y:{' '}
-            {formatUnitValue(cursorPos.y, docPrintSettings.unit)} {UNIT_LABELS[docPrintSettings.unit]}
-          </span>
-          <select
-            aria-label="Pilih Artboard Aktif"
-            value={activeArtboardId}
-            onChange={(e) => handleSelectArtboard(e.target.value)}
-            className="hidden md:inline bg-[#141518] border border-[#32353D] rounded px-1.5 py-0.5 text-[11px] text-[#E5E7EB]"
-          >
-            {docArtboards.map((ab, idx) => (
-              <option key={ab.id} value={ab.id}>
-                {String(idx + 1).padStart(2, '0')} {ab.name} ({round2(ab.width)}×{round2(ab.height)})
-              </option>
-            ))}
-          </select>
-          <span>{doc.objects.length} objek</span>
-        </div>
-      </footer>
+      {(() => {
+        const selBounds = selectedObjects.length > 0 ? getMultiBounds(selectedObjects) : null;
+        const activeIcc = getIccProfile(docPrintSettings.iccProfileId, doc.customIccProfiles ?? []);
+        const unitLabel = UNIT_LABELS[docPrintSettings.unit];
+        return (
+          <footer className="h-7 bg-[#1C1D21] border-t border-[#32353D] px-3 flex items-center justify-between text-[11px] text-[#9CA3AF] select-none shrink-0 gap-2">
+            <span className="truncate pr-2">{TOOL_LABELS[activeTool]}</span>
+            <div className="flex items-center gap-2.5 shrink-0 font-mono-num">
+              <span className="text-[#E5E7EB]" title="Level Zoom Kanvas">
+                {Math.round(zoom * 100)}%
+              </span>
+              {selBounds && (
+                <span className="hidden lg:inline text-[#60A5FA]" title="Koordinat & Ukuran Seleksi">
+                  Sel: {formatUnitValue(selBounds.x, docPrintSettings.unit)},{' '}
+                  {formatUnitValue(selBounds.y, docPrintSettings.unit)} ·{' '}
+                  {formatUnitValue(selBounds.width, docPrintSettings.unit)}×
+                  {formatUnitValue(selBounds.height, docPrintSettings.unit)} {unitLabel}
+                </span>
+              )}
+              <span className="hidden sm:inline">
+                X: {formatUnitValue(cursorPos.x, docPrintSettings.unit)} · Y:{' '}
+                {formatUnitValue(cursorPos.y, docPrintSettings.unit)} {unitLabel}
+              </span>
+              <span
+                className={`hidden xl:inline px-1.5 py-0.5 rounded text-[10px] border ${
+                  docPrintSettings.softProofing
+                    ? 'border-[#FF9A00]/50 text-[#FF9A00] bg-[#FF9A00]/10'
+                    : 'border-[#32353D] text-[#D1D5DB] bg-[#141518]'
+                }`}
+                title={activeIcc.name}
+              >
+                {activeIcc.colorSpace}
+                {docPrintSettings.softProofing ? ' (Proof)' : ''}
+              </span>
+              <select
+                aria-label="Pilih Artboard Aktif"
+                value={activeArtboardId}
+                onChange={(e) => handleSelectArtboard(e.target.value)}
+                className="hidden md:inline bg-[#141518] border border-[#32353D] rounded px-1.5 py-0.5 text-[11px] text-[#E5E7EB]"
+              >
+                {docArtboards.map((ab, idx) => (
+                  <option key={ab.id} value={ab.id}>
+                    {String(idx + 1).padStart(2, '0')} {ab.name} ({round2(ab.width)}×{round2(ab.height)})
+                  </option>
+                ))}
+              </select>
+              <span>{doc.objects.length} objek</span>
+            </div>
+          </footer>
+        );
+      })()}
 
       <OpenFileModal
         isOpen={openFileModal}
@@ -2993,6 +3580,7 @@ export default function App() {
         onSelectObjectIds={setSelectedIds}
         onOutlineAllTexts={handleOutlineAllTexts}
         onConvertOutOfGamutToProfile={handleConvertOutOfGamutToProfile}
+        onFixCutContourOverprint={handleFixCutContourOverprint}
         onOpenPrintReadyExport={() => setExportModal(true)}
       />
 
@@ -3015,6 +3603,133 @@ export default function App() {
         onClose={() => setPatternMakerOpen(false)}
         selectedObjects={selectedObjects}
         onCreatePattern={handleCreatePattern}
+      />
+
+      <CommandSearchModal
+        isOpen={commandSearchOpen}
+        onClose={() => setCommandSearchOpen(false)}
+        commands={commandPaletteItems}
+      />
+
+      <ShortcutSettingsModal
+        isOpen={shortcutModalOpen}
+        onClose={() => setShortcutModalOpen(false)}
+        shortcuts={customShortcuts}
+        onUpdateShortcuts={(next) => {
+          setCustomShortcuts(next);
+          saveCustomShortcuts(next);
+        }}
+      />
+
+      <HelpOverviewModal
+        isOpen={helpModalOpen}
+        onClose={() => setHelpModalOpen(false)}
+        onOpenShortcuts={() => setShortcutModalOpen(true)}
+        onOpenCommandSearch={() => setCommandSearchOpen(true)}
+      />
+
+      <RecoveryPerformanceModal
+        isOpen={recoveryModalOpen}
+        initialTab={recoveryModalTab}
+        onClose={() => setRecoveryModalOpen(false)}
+        historyDepth={historyDepth}
+        onChangeHistoryDepth={(nextDepth) => {
+          const saved = saveHistoryDepth(nextDepth);
+          setHistoryDepth(saved);
+          setHistories((prev) => {
+            const trimmed: Record<string, HistoryState> = {};
+            for (const [docKey, hs] of Object.entries(prev)) {
+              const cut = hs.stack.slice(-saved);
+              const shift = hs.stack.length - cut.length;
+              trimmed[docKey] = {
+                stack: cut,
+                idx: Math.max(0, hs.idx - shift),
+              };
+            }
+            return trimmed;
+          });
+          setNoticeBanner(`Kedalaman riwayat Undo/Redo diatur menjadi ${saved} langkah.`);
+        }}
+        currentObjectCount={doc.objects.length}
+        visibleInViewportCount={viewportVisibleCount}
+        crashRecoveryAvailable={Boolean(crashRecoveryPayload)}
+        onRestoreCrashSession={() => {
+          if (!crashRecoveryPayload) return;
+          setDocuments(crashRecoveryPayload.documents);
+          setActiveDocId(crashRecoveryPayload.activeDocId);
+          const nextHist: Record<string, HistoryState> = {};
+          for (const d of crashRecoveryPayload.documents) {
+            nextHist[d.id] = { stack: [d.objects], idx: 0 };
+          }
+          setHistories(nextHist);
+          setSelectedIds([]);
+          setCrashRecoveryPayload(null);
+          setNoticeBanner('Sesi workspace terakhir berhasil dipulihkan dari IndexedDB.');
+        }}
+        onDismissCrashSession={() => {
+          setCrashRecoveryPayload(null);
+        }}
+        onCreateManualSnapshot={async (label) => {
+          await saveRecoverySnapshot(documents, activeDocId, 'manual', label);
+          setNoticeBanner('Snapshot versi tersimpan ke IndexedDB.');
+        }}
+        onRestoreSnapshot={(snap: RecoverySnapshot) => {
+          const restored = parseWorkspacePayload(snap.payloadJson);
+          if (!restored) return;
+          setDocuments(restored.documents);
+          setActiveDocId(restored.activeDocId);
+          const nextHist: Record<string, HistoryState> = {};
+          for (const d of restored.documents) {
+            nextHist[d.id] = { stack: [d.objects], idx: 0 };
+          }
+          setHistories(nextHist);
+          setSelectedIds([]);
+          const targetDoc = restored.documents.find((d) => d.id === restored.activeDocId) ?? restored.documents[0];
+          fitArtboard(targetDoc.artboard);
+          setNoticeBanner(`Snapshot "${snap.label}" berhasil dipulihkan.`);
+        }}
+        onSpawnStressObjects={(stressObjs, title) => {
+          const base = createStarterDocument();
+          const newId = uid('doc');
+          const stressDoc: VectorDocument = {
+            ...base,
+            id: newId,
+            title,
+            objects: stressObjs.map((o) => ({ ...o, layerId: base.layers[0].id })),
+          };
+          setDocuments((prev) => [...prev, stressDoc]);
+          setHistories((prev) => ({
+            ...prev,
+            [newId]: { stack: [stressDoc.objects], idx: 0 },
+          }));
+          setActiveDocId(newId);
+          setSelectedIds([]);
+          setActiveLayerId(base.layers[0].id);
+          setNoticeBanner(`${stressObjs.length.toLocaleString('id-ID')} objek dimuat dengan Quadtree & Viewport Culling.`);
+        }}
+      />
+
+      <PrintSignModal
+        isOpen={printSignOpen}
+        initialTab={printSignTab}
+        onClose={() => setPrintSignOpen(false)}
+        hasSelection={selectedIds.length > 0}
+        selectionCount={selectedIds.length}
+        activeArtboard={activeArtboardItem}
+        onApplyCutContour={handleApplyCutContour}
+        onApplyStepAndRepeat={handleApplyStepAndRepeat}
+        onApplyAutoNesting={handleApplyAutoNesting}
+        onGenerateDieLine={handleGenerateDieLine}
+        onGenerateBarcodeQr={handleGenerateBarcodeOrQr}
+      />
+
+      <PluginManagerModal
+        isOpen={pluginModalOpen}
+        onClose={() => setPluginModalOpen(false)}
+        customPlugins={customPlugins}
+        onSaveCustomPlugin={handleSaveCustomPlugin}
+        onDeleteCustomPlugin={handleDeleteCustomPlugin}
+        onRunPlugin={handleRunPlugin}
       />
     </div>
   );

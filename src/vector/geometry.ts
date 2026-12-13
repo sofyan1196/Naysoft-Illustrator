@@ -1636,3 +1636,138 @@ export function joinSelectedPaths(
   };
 }
 
+// ============================================================================
+// Selection Filters & Spiral Tool Geometry
+// ============================================================================
+
+export function selectSameFillColor(
+  objects: VectorObject[],
+  selectedIds: string[],
+  layers?: { id: string; visible: boolean; locked: boolean }[]
+): string[] {
+  const layerMap = new Map(layers?.map((l) => [l.id, l]) ?? []);
+  const isSelectable = (o: VectorObject) => {
+    const l = layerMap.get(o.layerId);
+    return o.visible && !o.locked && (l ? l.visible && !l.locked : true);
+  };
+  const seed = objects.find((o) => selectedIds.includes(o.id));
+  if (!seed) return selectedIds;
+  const targetFill = seed.fill ? normalizeColor(seed.fill) : null;
+  return objects
+    .filter((o) => {
+      if (!isSelectable(o)) return false;
+      const f = o.fill ? normalizeColor(o.fill) : null;
+      return f === targetFill;
+    })
+    .map((o) => o.id);
+}
+
+export function selectSameStrokeColor(
+  objects: VectorObject[],
+  selectedIds: string[],
+  layers?: { id: string; visible: boolean; locked: boolean }[]
+): string[] {
+  const layerMap = new Map(layers?.map((l) => [l.id, l]) ?? []);
+  const isSelectable = (o: VectorObject) => {
+    const l = layerMap.get(o.layerId);
+    return o.visible && !o.locked && (l ? l.visible && !l.locked : true);
+  };
+  const seed = objects.find((o) => selectedIds.includes(o.id));
+  if (!seed) return selectedIds;
+  const targetStroke = seed.stroke ? normalizeColor(seed.stroke) : null;
+  return objects
+    .filter((o) => {
+      if (!isSelectable(o)) return false;
+      const s = o.stroke ? normalizeColor(o.stroke) : null;
+      return s === targetStroke;
+    })
+    .map((o) => o.id);
+}
+
+export function invertSelection(
+  objects: VectorObject[],
+  selectedIds: string[],
+  layers?: { id: string; visible: boolean; locked: boolean }[]
+): string[] {
+  const sel = new Set(selectedIds);
+  const layerMap = new Map(layers?.map((l) => [l.id, l]) ?? []);
+  return objects
+    .filter((o) => {
+      const l = layerMap.get(o.layerId);
+      const selectable = o.visible && !o.locked && (l ? l.visible && !l.locked : true);
+      return selectable && !sel.has(o.id);
+    })
+    .map((o) => o.id);
+}
+
+export function selectAllTextObjects(
+  objects: VectorObject[],
+  layers?: { id: string; visible: boolean; locked: boolean }[]
+): string[] {
+  const layerMap = new Map(layers?.map((l) => [l.id, l]) ?? []);
+  return objects
+    .filter((o) => {
+      if (o.type !== 'text') return false;
+      const l = layerMap.get(o.layerId);
+      return o.visible && !o.locked && (l ? l.visible && !l.locked : true);
+    })
+    .map((o) => o.id);
+}
+
+export function generateSpiralPath(
+  cx: number,
+  cy: number,
+  maxRadius: number,
+  turns = 3.25,
+  layerId = 'layer_1',
+  stroke: string | null = '#111827',
+  strokeWidth = 2.5
+): VectorPath {
+  const rMax = Math.max(12, maxRadius);
+  const steps = Math.max(24, Math.round(turns * 16));
+  const totalAngle = turns * Math.PI * 2;
+  const rawPts: Array<{ x: number; y: number }> = [];
+  for (let i = 0; i <= steps; i++) {
+    const t = i / steps;
+    const angle = t * totalAngle;
+    const r = t * rMax;
+    rawPts.push({
+      x: round2(cx + Math.cos(angle) * r),
+      y: round2(cy + Math.sin(angle) * r),
+    });
+  }
+  const points: AnchorPoint[] = rawPts.map((pt, i) => {
+    if (i === 0 || i === rawPts.length - 1) {
+      return { x: pt.x, y: pt.y, smooth: false };
+    }
+    const prev = rawPts[i - 1];
+    const next = rawPts[i + 1];
+    const tx = round2((next.x - prev.x) * 0.2);
+    const ty = round2((next.y - prev.y) * 0.2);
+    return {
+      x: pt.x,
+      y: pt.y,
+      smooth: true,
+      handleIn: { dx: -tx, dy: -ty },
+      handleOut: { dx: tx, dy: ty },
+    };
+  });
+  return {
+    id: uid('spiral'),
+    type: 'path',
+    name: 'Spiral',
+    points,
+    closed: false,
+    fill: null,
+    stroke: stroke ?? '#111827',
+    strokeWidth: Math.max(1, strokeWidth),
+    strokeCap: 'round',
+    strokeJoin: 'round',
+    opacity: 1,
+    rotation: 0,
+    visible: true,
+    locked: false,
+    layerId,
+  };
+}
+
