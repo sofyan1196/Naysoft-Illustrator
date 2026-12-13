@@ -4,6 +4,7 @@ import {
   ArchiveRestore,
   Box,
   ChevronDown,
+  Cloud,
   Code2,
   Download,
   FilePlus2,
@@ -30,11 +31,13 @@ import {
   Trash2,
   Type,
   Undo2,
+  Users,
   Wand2,
   ZoomIn,
   ZoomOut,
 } from 'lucide-react';
 import { ArrangeMode, ToolId, WarpPresetId } from '../vector/types';
+import type { DistributeMode } from '../vector/precisionTools';
 import { WORKSPACE_PRESETS, WorkspacePresetId } from './WorkspaceModals';
 
 interface TopBarProps {
@@ -98,6 +101,14 @@ interface TopBarProps {
   onToggleGrid: () => void;
   snapToGrid: boolean;
   onToggleSnap: () => void;
+  snapToPixel?: boolean;
+  onToggleSnapToPixel?: () => void;
+  snapToPoint?: boolean;
+  onToggleSnapToPoint?: () => void;
+  pixelPreview?: boolean;
+  onTogglePixelPreview?: () => void;
+  presentationMode?: boolean;
+  onTogglePresentationMode?: () => void;
   showRulers: boolean;
   onToggleRulers: () => void;
   showGuides: boolean;
@@ -151,6 +162,14 @@ interface TopBarProps {
   onOpenRecoveryModal?: (tab?: 'recovery' | 'history' | 'benchmark') => void;
   onOpenPrintSignModal?: (tab?: 'cutContour' | 'nesting' | 'dieline' | 'barcode') => void;
   onOpenPluginModal?: () => void;
+  onOpenToolbarSettings?: () => void;
+  cloudUserEmail?: string | null;
+  collabConnected?: boolean;
+  collabParticipantCount?: number;
+  onOpenCloudModal?: (tab?: 'cloudSync' | 'sharedAssets' | 'collab') => void;
+  onDistribute?: (mode: DistributeMode, toArtboard?: boolean) => void;
+  onOpenTransformEach?: () => void;
+  onGenerateContour?: (direction: 'outward' | 'inward', steps: number, offsetPx: number) => void;
 }
 
 type MenuKey = 'file' | 'edit' | 'object' | 'type' | 'select' | 'effect' | 'view' | 'window' | 'help' | null;
@@ -216,6 +235,14 @@ export const TopBar: React.FC<TopBarProps> = ({
   onToggleGrid,
   snapToGrid,
   onToggleSnap,
+  snapToPixel = false,
+  onToggleSnapToPixel,
+  snapToPoint = false,
+  onToggleSnapToPoint,
+  pixelPreview = false,
+  onTogglePixelPreview,
+  presentationMode = false,
+  onTogglePresentationMode,
   showRulers,
   onToggleRulers,
   showGuides,
@@ -269,6 +296,14 @@ export const TopBar: React.FC<TopBarProps> = ({
   onOpenRecoveryModal,
   onOpenPrintSignModal,
   onOpenPluginModal,
+  onOpenToolbarSettings,
+  cloudUserEmail = null,
+  collabConnected = false,
+  collabParticipantCount = 0,
+  onOpenCloudModal,
+  onDistribute,
+  onOpenTransformEach,
+  onGenerateContour,
 }) => {
   const [openMenu, setOpenMenu] = useState<MenuKey>(null);
   const [editingTitle, setEditingTitle] = useState(false);
@@ -346,7 +381,7 @@ export const TopBar: React.FC<TopBarProps> = ({
                   className="w-full px-3 py-1.5 text-left text-xs hover:bg-[#2F80ED] hover:text-white flex items-center justify-between"
                 >
                   <span className="flex items-center gap-2">
-                    <FolderOpen className="w-3.5 h-3.5" /> Buka File (.AI, .SVG, .EPS)
+                    <FolderOpen className="w-3.5 h-3.5" /> Buka File (.AI, .SVG, .EPS, .PSD)
                   </span>
                   <span className="text-[10px] opacity-60 font-mono-num">Ctrl+O</span>
                 </button>
@@ -423,11 +458,46 @@ export const TopBar: React.FC<TopBarProps> = ({
                   className="w-full px-3 py-1.5 text-left text-xs hover:bg-[#2F80ED] hover:text-white flex items-center justify-between"
                 >
                   <span className="flex items-center gap-2">
-                    <Download className="w-3.5 h-3.5" /> Ekspor (.AI, .PDF/X, .DXF, .PLT, .PNG)
+                    <Download className="w-3.5 h-3.5" /> Ekspor (.AI, .EPS, .PDF/X, .DXF, .PLT)
                   </span>
                   <span className="text-[10px] opacity-60 font-mono-num">Ctrl+E</span>
                 </button>
                 <div className="my-1 border-t border-[#32353D]" />
+                {onOpenCloudModal && (
+                  <>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setOpenMenu(null);
+                        onOpenCloudModal('cloudSync');
+                      }}
+                      className="w-full px-3 py-1.5 text-left text-xs hover:bg-[#2F80ED] hover:text-white flex items-center gap-2"
+                    >
+                      <Cloud className="w-3.5 h-3.5 text-[#38BDF8]" /> Sinkron Cloud &amp; Backup Versi...
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setOpenMenu(null);
+                        onOpenCloudModal('sharedAssets');
+                      }}
+                      className="w-full px-3 py-1.5 text-left text-xs hover:bg-[#2F80ED] hover:text-white flex items-center gap-2"
+                    >
+                      <Sparkles className="w-3.5 h-3.5 text-[#A855F7]" /> Pustaka Aset Cloud Bersama...
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setOpenMenu(null);
+                        onOpenCloudModal('collab');
+                      }}
+                      className="w-full px-3 py-1.5 text-left text-xs hover:bg-[#2F80ED] hover:text-white flex items-center gap-2"
+                    >
+                      <Users className="w-3.5 h-3.5 text-[#10B981]" /> Kolaborasi Live Real-Time...
+                    </button>
+                    <div className="my-1 border-t border-[#32353D]" />
+                  </>
+                )}
                 {onOpenRecoveryModal && (
                   <>
                     <button
@@ -967,6 +1037,59 @@ export const TopBar: React.FC<TopBarProps> = ({
                 >
                   Balik Vertikal (Flip V)
                 </button>
+                {onOpenTransformEach && (
+                  <button
+                    type="button"
+                    disabled={!hasSelection}
+                    onClick={() => {
+                      setOpenMenu(null);
+                      onOpenTransformEach();
+                    }}
+                    className="w-full px-3 py-1.5 text-left text-xs hover:bg-[#2F80ED] hover:text-white disabled:opacity-40 flex items-center justify-between"
+                  >
+                    <span>Transform Each...</span>
+                    <span className="text-[10px] opacity-60 font-mono-num">Ctrl+Alt+Shift+D</span>
+                  </button>
+                )}
+                {onDistribute && (
+                  <>
+                    <button
+                      type="button"
+                      disabled={!canClippingMask}
+                      onClick={() => {
+                        setOpenMenu(null);
+                        onDistribute('space-h', false);
+                      }}
+                      className="w-full px-3 py-1.5 text-left text-xs hover:bg-[#2F80ED] hover:text-white disabled:opacity-40"
+                    >
+                      Distribusi Jarak Horizontal
+                    </button>
+                    <button
+                      type="button"
+                      disabled={!canClippingMask}
+                      onClick={() => {
+                        setOpenMenu(null);
+                        onDistribute('space-v', false);
+                      }}
+                      className="w-full px-3 py-1.5 text-left text-xs hover:bg-[#2F80ED] hover:text-white disabled:opacity-40"
+                    >
+                      Distribusi Jarak Vertikal
+                    </button>
+                  </>
+                )}
+                {onGenerateContour && (
+                  <button
+                    type="button"
+                    disabled={!hasSelection}
+                    onClick={() => {
+                      setOpenMenu(null);
+                      onGenerateContour('outward', 3, 8);
+                    }}
+                    className="w-full px-3 py-1.5 text-left text-xs hover:bg-[#2F80ED] hover:text-white disabled:opacity-40"
+                  >
+                    Buat Kontur Konsentris (3 Lapis)
+                  </button>
+                )}
                 <div className="my-1 border-t border-[#32353D]" />
                 <button
                   type="button"
@@ -1357,6 +1480,32 @@ export const TopBar: React.FC<TopBarProps> = ({
                   <span>Mode Outline Wireframe</span>
                   <span className="text-[11px]">{outlineMode ? 'Aktif' : 'Mati'}</span>
                 </button>
+                {onTogglePixelPreview && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setOpenMenu(null);
+                      onTogglePixelPreview();
+                    }}
+                    className="w-full px-3 py-1.5 text-left text-xs hover:bg-[#2F80ED] hover:text-white flex items-center justify-between"
+                  >
+                    <span>Pixel Preview (Ctrl+Alt+P)</span>
+                    <span className="text-[11px]">{pixelPreview ? 'Aktif' : 'Mati'}</span>
+                  </button>
+                )}
+                {onTogglePresentationMode && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setOpenMenu(null);
+                      onTogglePresentationMode();
+                    }}
+                    className="w-full px-3 py-1.5 text-left text-xs hover:bg-[#2F80ED] hover:text-white flex items-center justify-between"
+                  >
+                    <span>Mode Presentasi (Shift+F)</span>
+                    <span className="text-[11px]">{presentationMode ? 'Aktif' : 'Mati'}</span>
+                  </button>
+                )}
                 <div className="my-1 border-t border-[#32353D]" />
                 <button
                   type="button"
@@ -1384,6 +1533,32 @@ export const TopBar: React.FC<TopBarProps> = ({
                   </span>
                   <span className="text-[11px]">{snapToGrid ? 'Aktif' : 'Mati'}</span>
                 </button>
+                {onToggleSnapToPixel && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setOpenMenu(null);
+                      onToggleSnapToPixel();
+                    }}
+                    className="w-full px-3 py-1.5 text-left text-xs hover:bg-[#2F80ED] hover:text-white flex items-center justify-between"
+                  >
+                    <span>Snap ke Pixel</span>
+                    <span className="text-[11px]">{snapToPixel ? 'Aktif' : 'Mati'}</span>
+                  </button>
+                )}
+                {onToggleSnapToPoint && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setOpenMenu(null);
+                      onToggleSnapToPoint();
+                    }}
+                    className="w-full px-3 py-1.5 text-left text-xs hover:bg-[#2F80ED] hover:text-white flex items-center justify-between"
+                  >
+                    <span>Snap ke Titik (Point)</span>
+                    <span className="text-[11px]">{snapToPoint ? 'Aktif' : 'Mati'}</span>
+                  </button>
+                )}
                 <button
                   type="button"
                   onClick={() => {
@@ -1591,6 +1766,18 @@ export const TopBar: React.FC<TopBarProps> = ({
                 >
                   Atur Shortcut Keyboard...
                 </button>
+                {onOpenToolbarSettings && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setOpenMenu(null);
+                      onOpenToolbarSettings();
+                    }}
+                    className="w-full px-3 py-1.5 text-left text-xs hover:bg-[#2F80ED] hover:text-white"
+                  >
+                    Kustomisasi Toolbar Kiri...
+                  </button>
+                )}
                 {onOpenPluginModal && (
                   <button
                     type="button"
@@ -1782,6 +1969,34 @@ export const TopBar: React.FC<TopBarProps> = ({
             <ZoomIn className="w-3.5 h-3.5" />
           </button>
         </div>
+
+        {onOpenCloudModal && (
+          <button
+            type="button"
+            onClick={() => onOpenCloudModal(collabConnected ? 'collab' : 'cloudSync')}
+            title={
+              collabConnected
+                ? `Kolaborasi Live Aktif (${collabParticipantCount} pengguna)`
+                : cloudUserEmail
+                  ? `Cloud Sync (${cloudUserEmail}) & Kolaborasi`
+                  : 'Cloud Sync, Aset Bersama & Kolaborasi Live'
+            }
+            className={`px-2.5 py-1.5 rounded-md border text-xs font-medium flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0 ${
+              collabConnected
+                ? 'bg-emerald-500/15 border-emerald-500/50 text-emerald-300 hover:bg-emerald-500/25'
+                : 'bg-[#25272C] hover:bg-[#32353D] border-[#3B3F4A] text-[#F3F4F6]'
+            }`}
+          >
+            <Cloud className={`w-3.5 h-3.5 ${collabConnected ? 'text-emerald-400' : 'text-[#38BDF8]'}`} />
+            <span className="hidden xl:inline">
+              {collabConnected
+                ? `Live (${collabParticipantCount})`
+                : cloudUserEmail
+                  ? 'Cloud'
+                  : 'Cloud & Live'}
+            </span>
+          </button>
+        )}
 
         {onOpenPrintSetup && (
           <button

@@ -1,0 +1,325 @@
+{
+  "entities": {
+    "UserPublicProfile": {
+      "title": "UserPublicProfile",
+      "description": "Public non-PII profile for signed-in VektorAI Studio creators and collaborators.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "displayName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "photoUrl": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 512
+        },
+        "workspacePreset": {
+          "type": "string",
+          "enum": ["essentials", "illustration", "typography", "print"]
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["uid", "displayName", "createdAt", "updatedAt"]
+    },
+    "UserPrivateInfo": {
+      "title": "UserPrivateInfo",
+      "description": "Isolated private PII record (email) readable and writable only by the account owner.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "email": {
+          "type": "string",
+          "format": "email",
+          "minLength": 3,
+          "maxLength": 180
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["uid", "email", "createdAt", "updatedAt"]
+    },
+    "CloudProject": {
+      "title": "CloudProject",
+      "description": "Cloud-synced VektorAI Studio document with native map payload and collaboration room linkage.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "ownerName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 140
+        },
+        "schemaVersion": {
+          "type": "number"
+        },
+        "artboardSummary": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "objectCount": {
+          "type": "number"
+        },
+        "layerCount": {
+          "type": "number"
+        },
+        "collabRoomId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "visibility": {
+          "type": "string",
+          "enum": ["private", "shared"]
+        },
+        "documentPayload": {
+          "type": "object"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "ownerId",
+        "ownerName",
+        "title",
+        "schemaVersion",
+        "artboardSummary",
+        "objectCount",
+        "layerCount",
+        "collabRoomId",
+        "visibility",
+        "documentPayload",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "CloudVersionSnapshot": {
+      "title": "CloudVersionSnapshot",
+      "description": "Versioned cloud backup snapshot belonging to a CloudProject.",
+      "type": "object",
+      "properties": {
+        "projectId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "label": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100
+        },
+        "reason": {
+          "type": "string",
+          "enum": ["manual", "cloud-sync", "restore"]
+        },
+        "objectCount": {
+          "type": "number"
+        },
+        "documentPayload": {
+          "type": "object"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "projectId",
+        "ownerId",
+        "label",
+        "reason",
+        "objectCount",
+        "documentPayload",
+        "createdAt"
+      ]
+    },
+    "CloudProjectMember": {
+      "title": "CloudProjectMember",
+      "description": "Explicit collaborator membership record attached to a CloudProject.",
+      "type": "object",
+      "properties": {
+        "projectId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "memberUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "displayName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "role": {
+          "type": "string",
+          "enum": ["editor", "viewer"]
+        },
+        "addedBy": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "projectId",
+        "memberUid",
+        "displayName",
+        "role",
+        "addedBy",
+        "createdAt"
+      ]
+    },
+    "SharedCloudAsset": {
+      "title": "SharedCloudAsset",
+      "description": "Shared vector symbol, color palette, or graphic style published to the team/community cloud library.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "authorName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100
+        },
+        "assetType": {
+          "type": "string",
+          "enum": ["symbol", "swatch_palette", "graphic_style"]
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100
+        },
+        "category": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 60
+        },
+        "visibility": {
+          "type": "string",
+          "enum": ["public", "private"]
+        },
+        "tags": {
+          "type": "array"
+        },
+        "payload": {
+          "type": "object"
+        },
+        "downloads": {
+          "type": "number"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "ownerId",
+        "authorName",
+        "assetType",
+        "name",
+        "category",
+        "visibility",
+        "tags",
+        "payload",
+        "downloads",
+        "createdAt",
+        "updatedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserPublicProfile" },
+      "description": "Public non-PII creator profiles keyed by Firebase Auth UID."
+    },
+    "/users/{userId}/private/{docId}": {
+      "schema": { "$ref": "#/entities/UserPrivateInfo" },
+      "description": "Isolated user PII documents (email) accessible solely to the owner UID."
+    },
+    "/cloudProjects/{projectId}": {
+      "schema": { "$ref": "#/entities/CloudProject" },
+      "description": "Cloud-synced vector documents owned by creators with optional collaborative sharing."
+    },
+    "/cloudProjects/{projectId}/versions/{versionId}": {
+      "schema": { "$ref": "#/entities/CloudVersionSnapshot" },
+      "description": "Versioned cloud backup snapshots scoped to a parent CloudProject."
+    },
+    "/cloudProjects/{projectId}/members/{memberUid}": {
+      "schema": { "$ref": "#/entities/CloudProjectMember" },
+      "description": "Collaborator role grants linked to a parent CloudProject."
+    },
+    "/sharedAssets/{assetId}": {
+      "schema": { "$ref": "#/entities/SharedCloudAsset" },
+      "description": "Shared Cloud Assets Library (symbols, swatch palettes, graphic styles)."
+    }
+  }
+}

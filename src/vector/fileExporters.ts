@@ -1269,3 +1269,171 @@ export function exportToPlt(doc: VectorDocument, options: { cutOnly?: boolean } 
   return cmds.join('\n') + '\n';
 }
 
+// ============================================================================
+// Encapsulated PostScript (.EPS) Exporter (PostScript Level 2 / EPSF-3.0)
+// ============================================================================
+
+function escapePsString(str: string): string {
+  return str
+    .replace(/\\/g, '\\\\')
+    .replace(/\(/g, '\\(')
+    .replace(/\)/g, '\\)')
+    .replace(/[\r\n]+/g, ' ');
+}
+
+export function exportToEps(doc: VectorDocument, options: PrintExportOptions = {}): string {
+  const abW = Math.max(10, doc.artboard.width || 900);
+  const abH = Math.max(10, doc.artboard.height || 640);
+  const ps = getPrintSettings(doc);
+  const bleedPx = options.includeBleed ? Math.max(0, ps.bleedPx) : 0;
+  const minX = round2(-bleedPx);
+  const minY = round2(-bleedPx);
+  const maxX = round2(abW + bleedPx);
+  const maxY = round2(abH + bleedPx);
+
+  const lines: string[] = [
+    '%!PS-Adobe-3.0 EPSF-3.0',
+    `%%BoundingBox: ${Math.floor(minX)} ${Math.floor(minY)} ${Math.ceil(maxX)} ${Math.ceil(maxY)}`,
+    `%%HiResBoundingBox: ${minX} ${minY} ${maxX} ${maxY}`,
+    '%%Creator: VektorAI Studio',
+    `%%Title: ${escapePsString(doc.title || 'VektorAI Export')}`,
+    '%%LanguageLevel: 2',
+    '%%Pages: 1',
+    '%%EndComments',
+    '%%BeginProlog',
+    '/m { moveto } bind def',
+    '/l { lineto } bind def',
+    '/c { curveto } bind def',
+    '%%EndProlog',
+    '%%BeginSetup',
+    '%%EndSetup',
+  ];
+
+  const py = (y: number) => round2(abH - y);
+  const layerMap = new Map(doc.layers.map((l) => [l.id, l]));
+
+  // Artboard background
+  const bg = doc.artboard.background && doc.artboard.background !== 'transparent'
+    ? hexToRgb01(doc.artboard.background)
+    : null;
+  if (bg) {
+    lines.push('gsave');
+    lines.push(`${bg[0]} ${bg[1]} ${bg[2]} setrgbcolor`);
+    lines.push(`newpath 0 0 moveto ${round2(abW)} 0 lineto ${round2(abW)} ${round2(abH)} lineto 0 ${round2(abH)} lineto closepath fill`);
+    lines.push('grestore');
+  }
+
+  let currentLayerId = '';
+
+  const emitPathGeometry = (pathObj: ReturnType<typeof convertObjectToPath>) => {
+    const emitSubpath = (pts: typeof pathObj.points, closed: boolean) => {
+      if (pts.length === 0) return;
+      lines.push(`${round2(pts[0].x)} ${py(pts[0].y)} moveto`);
+      for (let i = 1; i < pts.length; i++) {
+        const prev = pts[i - 1];
+        const curr = pts[i];
+        if (prev.handleOut || curr.handleIn) {
+          const c1x = round2(prev.x + (prev.handleOut?.dx ?? 0));
+          const c1y = py(prev.y + (prev.handleOut?.dy ?? 0));
+          const c2x = round2(curr.x + (curr.handleIn?.dx ?? 0));
+          const c2y = py(curr.y + (curr.handleIn?.dy ?? 0));
+          lines.push(`${c1x} ${c1y} ${c2x} ${c2y} ${round2(curr.x)} ${py(curr.y)} curveto`);
+        } else {
+          lines.push(`${round2(curr.x)} ${py(curr.y)} lineto`);
+        }
+      }
+      if (closed && pts.length > 1) {
+        const last = pts[pts.length - 1];
+        const first = pts[0];
+        if (last.handleOut || first.handleIn) {
+          const c1x = round2(last.x + (last.handleOut?.dx ?? 0));
+          const c1y = py(last.y + (last.handleOut?.dy ?? 0));
+          const c2x = round2(first.x + (first.handleIn?.dx ?? 0));
+          const c2y = py(first.y + (first.handleIn?.dy ?? 0));
+          lines.push(`${c1x} ${c1y} ${c2x} ${c2y} ${round2(first.x)} ${py(first.y)} curveto`);
+        }
+        lines.push('closepath');
+      }
+    };
+
+    lines.push('newpath');
+    emitSubpath(pathObj.points, pathObj.closed);
+    if (pathObj.holes) {
+      for (const hole of pathObj.holes) {
+        emitSubpath(hole, true);
+      }
+    }
+  };
+
+  for (const obj of doc.objects) {
+    const layer = layerMap.get(obj.layerId);
+    if (!obj.visible || (layer && !layer.visible) || obj.isClipMask) continue;
+    if (obj.type === 'image' || obj.type === 'symbol') continue;
+
+    if (layer && layer.id !== currentLayerId) {
+      currentLayerId = layer.id;
+      lines.push(`%AI5_BeginLayer 1 1 1 1 0 0 0 0 0 0 (${escapePsString(layer.name)}) Ln`);
+    }
+
+    if (obj.type === 'text') {
+      const fillHex = obj.fill ?? obj.gradient?.stops[0]?.color ?? '#111827';
+      const [r, g, b] = hexToRgb01(fillHex);
+      lines.push('gsave');
+      lines.push(`${r} ${g} ${b} setrgbcolor`);
+      lines.push(`/Helvetica findfont ${round2(obj.fontSize || 16)} scalefont setfont`);
+      lines.push(`${round2(obj.x)} ${py(obj.y)} moveto (${escapePsString(obj.text)}) show`);
+      lines.push('grestore');
+      continue;
+    }
+
+    const fillHex = obj.fill ?? obj.gradient?.stops[0]?.color ?? null;
+    const strokeHex = obj.stroke;
+    const hasFill = Boolean(fillHex);
+    const hasStroke = Boolean(strokeHex && obj.strokeWidth > 0);
+    if (!hasFill && !hasStroke) continue;
+
+    const pathObj = convertObjectToPath(obj);
+    const b = getObjectBounds(obj);
+    const cx = round2(b.x + b.width / 2);
+    const cy = py(b.y + b.height / 2);
+
+    lines.push('gsave');
+    if (obj.rotation) {
+      lines.push(`${cx} ${cy} translate ${round2(-obj.rotation)} rotate ${-cx} ${-cy} translate`);
+    }
+
+    emitPathGeometry(pathObj);
+
+    if (hasFill && fillHex) {
+      const [r, g, b] = hexToRgb01(fillHex);
+      lines.push('gsave');
+      lines.push(`${r} ${g} ${b} setrgbcolor`);
+      const useEvenOdd = pathObj.fillRule === 'evenodd' || Boolean(pathObj.holes && pathObj.holes.length > 0);
+      lines.push(useEvenOdd ? 'eofill' : 'fill');
+      lines.push('grestore');
+    }
+
+    if (hasStroke && strokeHex) {
+      const [r, g, b] = hexToRgb01(strokeHex);
+      lines.push(`${r} ${g} ${b} setrgbcolor`);
+      lines.push(`${round2(obj.strokeWidth)} setlinewidth`);
+      const cap = obj.strokeCap === 'round' ? 1 : obj.strokeCap === 'square' ? 2 : 0;
+      const join = obj.strokeJoin === 'round' ? 1 : obj.strokeJoin === 'bevel' ? 2 : 0;
+      lines.push(`${cap} setlinecap ${join} setlinejoin`);
+      if (obj.strokeDash === 'dashed') {
+        lines.push(`[${round2(obj.strokeWidth * 3)} ${round2(obj.strokeWidth * 2)}] 0 setdash`);
+      } else if (obj.strokeDash === 'dotted') {
+        lines.push(`[${round2(obj.strokeWidth)} ${round2(obj.strokeWidth * 2)}] 0 setdash`);
+      }
+      lines.push('stroke');
+    }
+
+    lines.push('grestore');
+  }
+
+  lines.push('showpage');
+  lines.push('%%EOF');
+  return lines.join('\n') + '\n';
+}
+
+

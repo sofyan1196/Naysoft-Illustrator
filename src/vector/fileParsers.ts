@@ -1,4 +1,4 @@
-import { inflateSync, unzlibSync } from 'fflate';
+import { inflateSync, unzipSync, unzlibSync } from 'fflate';
 import {
   cmykToHex,
   normalizeColor,
@@ -12,6 +12,7 @@ import {
   Artboard,
   GradientFill,
   VectorDocument,
+  VectorImage,
   VectorLayer,
   VectorObject,
   VectorPath,
@@ -116,6 +117,19 @@ export function parseVectorFile(
     return parsePltToDocument(typeof data === 'string' ? data : new TextDecoder().decode(bytes), title);
   }
 
+  // 3.7. Adobe Photoshop (.PSD)
+  if (
+    ext === 'psd' ||
+    (bytes.length >= 4 && bytes[0] === 0x38 && bytes[1] === 0x42 && bytes[2] === 0x50 && bytes[3] === 0x53)
+  ) {
+    return parsePsdDocument(bytes, title);
+  }
+
+  // 3.8. CorelDRAW (.CDR)
+  if (ext === 'cdr') {
+    return parseCdrDocument(bytes, title);
+  }
+
   // 4. PDF-based .ai or .pdf
   if (text.includes('%PDF-')) {
     return parsePdfOrAiDocument(bytes, text, title, ext === 'pdf' ? 'PDF' : 'AI');
@@ -133,7 +147,7 @@ export function parseVectorFile(
   }
 
   throw new Error(
-    `Format file "${filename}" belum dikenali. Gunakan file .ai, .svg, .eps, .pdf, .dxf, .plt, atau .json.`
+    `Format file "${filename}" belum dikenali. Gunakan file .ai, .svg, .eps, .pdf, .dxf, .plt, .psd, .cdr, atau .json.`
   );
 }
 
@@ -1104,12 +1118,13 @@ function parsePostScriptAiDocument(
         case 'f':
         case 'F':
         case 'fill':
+        case 'eofill':
         case 'S':
         case 's':
         case 'stroke':
         case 'B':
         case 'b': {
-          const doFill = ['f', 'F', 'fill', 'B', 'b'].includes(part);
+          const doFill = ['f', 'F', 'fill', 'eofill', 'B', 'b'].includes(part);
           const doStroke = ['S', 's', 'stroke', 'B', 'b'].includes(part);
           const isClosed = closed || ['f', 's', 'b'].includes(part);
           if (points.length >= 2) {
@@ -1119,6 +1134,7 @@ function parsePostScriptAiDocument(
               name: `Path ${objects.length + 1}`,
               points,
               closed: isClosed,
+              fillRule: part === 'eofill' ? 'evenodd' : undefined,
               fill: doFill ? fill : null,
               stroke: doStroke ? stroke ?? '#000000' : null,
               strokeWidth: doStroke ? strokeWidth : 0,
@@ -1139,6 +1155,11 @@ function parsePostScriptAiDocument(
         case 'newpath': {
           points = [];
           closed = false;
+          nums.length = 0;
+          break;
+        }
+        case 'gsave':
+        case 'grestore': {
           nums.length = 0;
           break;
         }
@@ -2245,4 +2266,521 @@ export function parsePltToDocument(text: string, title: string): VectorDocument 
     sourceFormat: 'PLT',
   };
 }
+
+// ============================================================================
+// 6. BINARY ADOBE PHOTOSHOP (.PSD) LAYER PARSER
+// ============================================================================
+
+function bytesToBase64(bytes: Uint8Array): string {
+  if (typeof Buffer !== 'undefined') {
+    return Buffer.from(bytes).toString('base64');
+  }
+  let bin = '';
+  const chunk = 0x8000;
+  for (let i = 0; i < bytes.length; i += chunk) {
+    bin += String.fromCharCode(...bytes.subarray(i, i + chunk));
+  }
+  return btoa(bin);
+}
+
+function encodeRgbaToBmpDataUrl(rgba: Uint8Array, width: number, height: number): string {
+  const w = Math.max(1, width);
+  const h = Math.max(1, height);
+  const pixelBytesLen = w * h * 4;
+  const headerSize = 14 + 40;
+  const buf = new ArrayBuffer(headerSize + pixelBytesLen);
+  const view = new DataView(buf);
+  const out = new Uint8Array(buf);
+
+  // BITMAPFILEHEADER
+  out[0] = 0x42; // 'B'
+  out[1] = 0x4d; // 'M'
+  view.setUint32(2, headerSize + pixelBytesLen, true);
+  view.setUint32(10, headerSize, true);
+
+  // BITMAPINFOHEADER
+  view.setUint32(14, 40, true);
+  view.setInt32(18, w, true);
+  view.setInt32(22, -h, true); // top-down
+  view.setUint16(26, 1, true);
+  view.setUint16(28, 32, true); // 32-bit BGRA
+  view.setUint32(30, 0, true); // BI_RGB
+  view.setUint32(34, pixelBytesLen, true);
+
+  for (let i = 0; i < w * h; i++) {
+    const s = i * 4;
+    const d = headerSize + s;
+    out[d] = rgba[s + 2];     // B
+    out[d + 1] = rgba[s + 1]; // G
+    out[d + 2] = rgba[s];     // R
+    out[d + 3] = rgba[s + 3]; // A
+  }
+
+  return `data:image/bmp;base64,${bytesToBase64(out)}`;
+}
+
+function decodePackBits(src: Uint8Array, expectedLen: number): Uint8Array {
+  const out = new Uint8Array(expectedLen);
+  let si = 0;
+  let di = 0;
+  while (si < src.length && di < expectedLen) {
+    const n = src[si] > 127 ? src[si] - 256 : src[si];
+    si++;
+    if (n >= 0) {
+      const count = n + 1;
+      for (let k = 0; k < count && si < src.length && di < expectedLen; k++) {
+        out[di++] = src[si++];
+      }
+    } else if (n !== -128) {
+      const count = 1 - n;
+      const val = si < src.length ? src[si++] : 0;
+      for (let k = 0; k < count && di < expectedLen; k++) {
+        out[di++] = val;
+      }
+    }
+  }
+  return out;
+}
+
+function decodePsdChannel(
+  bytes: Uint8Array,
+  offset: number,
+  byteLength: number,
+  width: number,
+  height: number
+): Uint8Array {
+  const totalPixels = width * height;
+  if (offset + 2 > bytes.length || byteLength < 2) {
+    return new Uint8Array(totalPixels);
+  }
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  const compression = view.getUint16(offset, false);
+  const payloadStart = offset + 2;
+
+  if (compression === 0) {
+    const out = new Uint8Array(totalPixels);
+    const copyLen = Math.min(totalPixels, Math.max(0, bytes.length - payloadStart));
+    out.set(bytes.subarray(payloadStart, payloadStart + copyLen));
+    return out;
+  }
+
+  if (compression === 1) {
+    // RLE PackBits: first height * 2 bytes are row byte counts
+    const rowCountsSize = height * 2;
+    let rleCursor = payloadStart + rowCountsSize;
+    const out = new Uint8Array(totalPixels);
+    for (let y = 0; y < height; y++) {
+      if (payloadStart + y * 2 + 2 > bytes.length) break;
+      const rowBytes = view.getUint16(payloadStart + y * 2, false);
+      const rowSlice = bytes.subarray(rleCursor, Math.min(bytes.length, rleCursor + rowBytes));
+      const decodedRow = decodePackBits(rowSlice, width);
+      out.set(decodedRow, y * width);
+      rleCursor += rowBytes;
+    }
+    return out;
+  }
+
+  return new Uint8Array(totalPixels);
+}
+
+export function parsePsdDocument(bytes: Uint8Array, title: string): VectorDocument {
+  if (bytes.length < 26) {
+    throw new Error('File PSD terlalu pendek atau rusak.');
+  }
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  const sig = String.fromCharCode(bytes[0], bytes[1], bytes[2], bytes[3]);
+  if (sig !== '8BPS') {
+    throw new Error('Header file bukan Adobe Photoshop PSD (8BPS) yang valid.');
+  }
+
+  const version = view.getUint16(4, false);
+  if (version !== 1) {
+    throw new Error('Hanya file PSD standar (versi 1) yang didukung; PSB besar belum didukung.');
+  }
+
+  const docChannels = view.getUint16(12, false);
+  const docHeight = Math.max(1, view.getUint32(14, false));
+  const docWidth = Math.max(1, view.getUint32(18, false));
+  const depth = view.getUint16(22, false);
+  const colorMode = view.getUint16(24, false);
+
+  const warnings: string[] = [];
+  if (depth !== 8) {
+    warnings.push(`Kedalaman warna PSD ${depth}-bit dideteksi; hasil terbaik pada 8-bit RGB.`);
+  }
+  if (colorMode !== 3) {
+    warnings.push(`Mode warna PSD (${colorMode}) selain RGB dapat tampil berbeda saat diimpor.`);
+  }
+
+  let cursor = 26;
+  // 1. Color Mode Data Section
+  const colorModeLen = view.getUint32(cursor, false);
+  cursor += 4 + colorModeLen;
+
+  // 2. Image Resources Section
+  const imgResourcesLen = view.getUint32(cursor, false);
+  cursor += 4 + imgResourcesLen;
+
+  const layers: VectorLayer[] = [];
+  const objects: VectorObject[] = [];
+
+  // 3. Layer and Mask Information Section
+  if (cursor + 4 <= bytes.length) {
+    const layerMaskLen = view.getUint32(cursor, false);
+    const layerMaskEnd = Math.min(bytes.length, cursor + 4 + layerMaskLen);
+    cursor += 4;
+
+    if (layerMaskLen > 0 && cursor + 4 <= layerMaskEnd) {
+      const layerInfoLen = view.getUint32(cursor, false);
+      cursor += 4;
+
+      if (layerInfoLen > 0 && cursor + 2 <= layerMaskEnd) {
+        const rawCount = view.getInt16(cursor, false);
+        const layerCount = Math.abs(rawCount);
+        cursor += 2;
+
+        interface PsdLayerMeta {
+          top: number;
+          left: number;
+          bottom: number;
+          right: number;
+          channels: Array<{ id: number; dataLen: number }>;
+          opacity: number;
+          visible: boolean;
+          name: string;
+        }
+
+        const parsedMeta: PsdLayerMeta[] = [];
+
+        for (let i = 0; i < layerCount && cursor + 18 <= layerMaskEnd; i++) {
+          const top = view.getInt32(cursor, false);
+          const left = view.getInt32(cursor + 4, false);
+          const bottom = view.getInt32(cursor + 8, false);
+          const right = view.getInt32(cursor + 12, false);
+          const numCh = view.getUint16(cursor + 16, false);
+          cursor += 18;
+
+          const channels: Array<{ id: number; dataLen: number }> = [];
+          for (let c = 0; c < numCh && cursor + 6 <= layerMaskEnd; c++) {
+            const chId = view.getInt16(cursor, false);
+            const chLen = view.getUint32(cursor + 2, false);
+            channels.push({ id: chId, dataLen: chLen });
+            cursor += 6;
+          }
+
+          if (cursor + 16 > layerMaskEnd) break;
+          // Blend mode sig (4) + key (4)
+          cursor += 8;
+          const opacity = bytes[cursor++];
+          cursor++; // clipping
+          const flags = bytes[cursor++];
+          cursor++; // filler
+          const extraLen = view.getUint32(cursor, false);
+          cursor += 4;
+
+          const extraEnd = Math.min(layerMaskEnd, cursor + extraLen);
+          let layerName = `Layer PSD ${i + 1}`;
+
+          if (cursor + 4 <= extraEnd) {
+            const maskDataLen = view.getUint32(cursor, false);
+            cursor += 4 + maskDataLen;
+          }
+          if (cursor + 4 <= extraEnd) {
+            const blendRangesLen = view.getUint32(cursor, false);
+            cursor += 4 + blendRangesLen;
+          }
+          if (cursor < extraEnd) {
+            const nameLen = bytes[cursor];
+            const pascalTotal = Math.ceil((1 + nameLen) / 4) * 4;
+            if (nameLen > 0 && cursor + 1 + nameLen <= extraEnd) {
+              layerName = bytesToLatin1(bytes.subarray(cursor + 1, cursor + 1 + nameLen)).trim() || layerName;
+            }
+            cursor += pascalTotal;
+          }
+
+          // Check Unicode name ('luni') inside additional layer info
+          while (cursor + 12 <= extraEnd) {
+            const tagSig = String.fromCharCode(
+              bytes[cursor],
+              bytes[cursor + 1],
+              bytes[cursor + 2],
+              bytes[cursor + 3]
+            );
+            if (tagSig !== '8BIM' && tagSig !== '8B64') break;
+            const key = String.fromCharCode(
+              bytes[cursor + 4],
+              bytes[cursor + 5],
+              bytes[cursor + 6],
+              bytes[cursor + 7]
+            );
+            const dataLen = view.getUint32(cursor + 8, false);
+            const dataStart = cursor + 12;
+            if (key === 'luni' && dataStart + 4 <= extraEnd) {
+              const charCount = view.getUint32(dataStart, false);
+              let uni = '';
+              for (let u = 0; u < charCount && dataStart + 4 + u * 2 + 2 <= extraEnd; u++) {
+                uni += String.fromCharCode(view.getUint16(dataStart + 4 + u * 2, false));
+              }
+              if (uni.trim()) layerName = uni.trim();
+            }
+            cursor = dataStart + ((dataLen + 1) & ~1);
+          }
+
+          cursor = extraEnd;
+          parsedMeta.push({
+            top,
+            left,
+            bottom,
+            right,
+            channels,
+            opacity,
+            visible: (flags & 2) === 0,
+            name: layerName,
+          });
+        }
+
+        // Decode channel pixel data for each layer
+        for (let i = 0; i < parsedMeta.length; i++) {
+          const lm = parsedMeta[i];
+          const lw = Math.max(0, lm.right - lm.left);
+          const lh = Math.max(0, lm.bottom - lm.top);
+          const chDataMap = new Map<number, Uint8Array>();
+
+          for (const ch of lm.channels) {
+            if (lw > 0 && lh > 0 && depth === 8 && colorMode === 3) {
+              chDataMap.set(ch.id, decodePsdChannel(bytes, cursor, ch.dataLen, lw, lh));
+            }
+            cursor += ch.dataLen;
+          }
+
+          if (lw > 0 && lh > 0) {
+            const rCh = chDataMap.get(0);
+            const gCh = chDataMap.get(1);
+            const bCh = chDataMap.get(2);
+            const aCh = chDataMap.get(-1);
+            const rgba = new Uint8Array(lw * lh * 4);
+            for (let p = 0; p < lw * lh; p++) {
+              rgba[p * 4] = rCh ? rCh[p] : 0;
+              rgba[p * 4 + 1] = gCh ? gCh[p] : rCh ? rCh[p] : 0;
+              rgba[p * 4 + 2] = bCh ? bCh[p] : rCh ? rCh[p] : 0;
+              rgba[p * 4 + 3] = aCh ? aCh[p] : 255;
+            }
+
+            const layerId = uid('psd_layer');
+            layers.push({
+              id: layerId,
+              name: lm.name,
+              color: LAYER_COLORS[layers.length % LAYER_COLORS.length],
+              visible: lm.visible,
+              locked: false,
+            });
+
+            const imgObj: VectorImage = {
+              id: uid('psd_img'),
+              type: 'image',
+              name: lm.name,
+              x: lm.left,
+              y: lm.top,
+              width: lw,
+              height: lh,
+              href: encodeRgbaToBmpDataUrl(rgba, lw, lh),
+              embedMode: 'embedded',
+              linkStatus: 'ok',
+              sourceFilename: `${lm.name}.bmp`,
+              naturalWidth: lw,
+              naturalHeight: lh,
+              fill: null,
+              stroke: null,
+              strokeWidth: 0,
+              opacity: round2(lm.opacity / 255),
+              rotation: 0,
+              visible: lm.visible,
+              locked: false,
+              layerId,
+              metadata: { psdLayerIndex: i },
+            };
+            objects.push(imgObj);
+          }
+        }
+      }
+    }
+    cursor = layerMaskEnd;
+  }
+
+  // Fallback: decode flattened composite Image Data if no layers were extracted
+  if (objects.length === 0 && cursor + 2 <= bytes.length && depth === 8) {
+    const compression = view.getUint16(cursor, false);
+    cursor += 2;
+    const totalPixels = docWidth * docHeight;
+    const planeBytes = totalPixels;
+    const chArrays: Uint8Array[] = [];
+
+    if (compression === 0) {
+      for (let c = 0; c < Math.min(4, docChannels); c++) {
+        const arr = new Uint8Array(planeBytes);
+        const avail = Math.min(planeBytes, Math.max(0, bytes.length - cursor));
+        arr.set(bytes.subarray(cursor, cursor + avail));
+        chArrays.push(arr);
+        cursor += avail;
+      }
+    } else if (compression === 1) {
+      const scanlineCount = docHeight * docChannels;
+      const countsOffset = cursor;
+      cursor += scanlineCount * 2;
+      for (let c = 0; c < docChannels; c++) {
+        const arr = new Uint8Array(planeBytes);
+        for (let y = 0; y < docHeight; y++) {
+          const rowIdx = c * docHeight + y;
+          if (countsOffset + rowIdx * 2 + 2 > bytes.length) break;
+          const rowLen = view.getUint16(countsOffset + rowIdx * 2, false);
+          const decoded = decodePackBits(bytes.subarray(cursor, cursor + rowLen), docWidth);
+          if (c < 4) arr.set(decoded, y * docWidth);
+          cursor += rowLen;
+        }
+        if (c < 4) chArrays.push(arr);
+      }
+    }
+
+    if (chArrays.length > 0) {
+      const rgba = new Uint8Array(totalPixels * 4);
+      const rCh = chArrays[0];
+      const gCh = chArrays[1] ?? chArrays[0];
+      const bCh = chArrays[2] ?? chArrays[0];
+      const aCh = chArrays[3];
+      for (let p = 0; p < totalPixels; p++) {
+        rgba[p * 4] = rCh[p];
+        rgba[p * 4 + 1] = gCh[p];
+        rgba[p * 4 + 2] = bCh[p];
+        rgba[p * 4 + 3] = aCh ? aCh[p] : 255;
+      }
+      const layerId = 'layer_1';
+      layers.push({
+        id: layerId,
+        name: 'Composite PSD',
+        color: LAYER_COLORS[0],
+        visible: true,
+        locked: false,
+      });
+      objects.push({
+        id: uid('psd_comp'),
+        type: 'image',
+        name: title || 'Composite PSD',
+        x: 0,
+        y: 0,
+        width: docWidth,
+        height: docHeight,
+        href: encodeRgbaToBmpDataUrl(rgba, docWidth, docHeight),
+        embedMode: 'embedded',
+        linkStatus: 'ok',
+        sourceFilename: `${title}.bmp`,
+        naturalWidth: docWidth,
+        naturalHeight: docHeight,
+        fill: null,
+        stroke: null,
+        strokeWidth: 0,
+        opacity: 1,
+        rotation: 0,
+        visible: true,
+        locked: false,
+        layerId,
+      });
+    }
+  }
+
+  if (layers.length === 0) {
+    layers.push({
+      id: 'layer_1',
+      name: 'Layer 1',
+      color: LAYER_COLORS[0],
+      visible: true,
+      locked: false,
+    });
+  }
+
+  return {
+    id: uid('doc'),
+    title,
+    artboard: {
+      name: 'PSD Canvas',
+      width: Math.max(100, docWidth),
+      height: Math.max(100, docHeight),
+      background: '#FFFFFF',
+    },
+    layers,
+    objects,
+    sourceFormat: 'PSD',
+    importWarnings: warnings.length > 0 ? warnings : undefined,
+  };
+}
+
+// ============================================================================
+// 7. CORELDRAW (.CDR) CONTAINER PARSER (Honest ZIP/SVG inspection)
+// ============================================================================
+
+export function parseCdrDocument(bytes: Uint8Array, title: string): VectorDocument {
+  // CorelDRAW X4+ uses ZIP container (starts with PK\x03\x04)
+  if (bytes.length >= 4 && bytes[0] === 0x50 && bytes[1] === 0x4b) {
+    try {
+      const entries = unzipSync(bytes);
+      const names = Object.keys(entries);
+      const svgEntry = names.find((n) => n.toLowerCase().endsWith('.svg'));
+      if (svgEntry) {
+        const svgText = new TextDecoder().decode(entries[svgEntry]);
+        const parsed = parseSvgDocument(svgText, title);
+        return {
+          ...parsed,
+          sourceFormat: 'CDR (SVG Package)',
+        };
+      }
+      const previewEntry = names.find((n) => /\.(png|bmp|jpe?g)$/i.test(n));
+      if (previewEntry) {
+        const ext = previewEntry.split('.').pop()?.toLowerCase() ?? 'png';
+        const mime = ext === 'jpg' || ext === 'jpeg' ? 'image/jpeg' : ext === 'bmp' ? 'image/bmp' : 'image/png';
+        const dataUrl = `data:${mime};base64,${bytesToBase64(entries[previewEntry])}`;
+        return {
+          id: uid('doc'),
+          title,
+          artboard: { name: 'Artboard 1', width: 900, height: 640, background: '#FFFFFF' },
+          layers: [{ id: 'layer_1', name: 'CDR Preview', color: LAYER_COLORS[0], visible: true, locked: false }],
+          objects: [
+            {
+              id: uid('cdr_prev'),
+              type: 'image',
+              name: 'Pratinjau CDR',
+              x: 150,
+              y: 120,
+              width: 600,
+              height: 400,
+              href: dataUrl,
+              embedMode: 'embedded',
+              linkStatus: 'ok',
+              sourceFilename: previewEntry,
+              naturalWidth: 600,
+              naturalHeight: 400,
+              fill: null,
+              stroke: null,
+              strokeWidth: 0,
+              opacity: 1,
+              rotation: 0,
+              visible: true,
+              locked: false,
+              layerId: 'layer_1',
+            },
+          ],
+          sourceFormat: 'CDR (Preview)',
+          importWarnings: [
+            'Kontainer .CDR tidak menyertakan vektor SVG terbuka; hanya gambar pratinjau yang dapat dimuat. Ekspor ke .SVG/.EPS/.PDF dari CorelDRAW untuk editing kurva penuh.',
+          ],
+        };
+      }
+    } catch {
+      // fall through to explicit message
+    }
+  }
+
+  throw new Error(
+    'File .CDR menggunakan format biner proprietary CorelDRAW (RIFF/terkompresi) yang tidak memiliki spesifikasi vektor terbuka. Silakan ekspor dari CorelDRAW ke format .SVG, .EPS, .PDF, atau .AI terlebih dahulu agar kurva tetap 100% dapat diedit.'
+  );
+}
+
 

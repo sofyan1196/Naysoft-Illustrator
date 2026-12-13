@@ -15,6 +15,8 @@ import {
   ArrowLeftRight,
   ArrowUp,
   ChevronDown,
+  ChevronLeft,
+  ChevronRight,
   ChevronsDown,
   ChevronsUp,
   Combine,
@@ -128,6 +130,7 @@ import {
   WIDTH_PROFILE_PRESETS,
   WidthProfilePresetDef,
 } from '../vector/variableStroke';
+import type { DistributeMode } from '../vector/precisionTools';
 
 interface InspectorPanelProps {
   artboard: Artboard;
@@ -162,6 +165,14 @@ interface InspectorPanelProps {
   onDeleteLayer: (id: string) => void;
   onUpdateObjects: (next: VectorObject[]) => void;
   onAlign: (mode: AlignMode, toArtboard?: boolean) => void;
+  onDistribute?: (mode: DistributeMode, toArtboard?: boolean, fixedSpacingPx?: number) => void;
+  onOpenTransformEach?: () => void;
+  onGenerateContour?: (
+    direction: 'outward' | 'inward',
+    steps: number,
+    offsetPx: number,
+    endFillColor?: string | null
+  ) => void;
   onPathfinder: (op: PathfinderOp) => void;
   onFlip: (axis: 'horizontal' | 'vertical') => void;
   onGroup: () => void;
@@ -373,6 +384,9 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
   onDeleteLayer,
   onUpdateObjects,
   onAlign,
+  onDistribute,
+  onOpenTransformEach,
+  onGenerateContour,
   onPathfinder,
   onFlip,
   onGroup,
@@ -478,6 +492,48 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
     setTab(nextTab);
     onTabChange?.(nextTab);
   };
+  type InspectorTabId = 'properties' | 'layers' | 'swatches' | 'assets';
+  const [tabOrder, setTabOrder] = useState<InspectorTabId[]>(() => {
+    try {
+      const raw = localStorage.getItem('vektorai_inspector_tabs_v1');
+      if (raw) {
+        const parsed = JSON.parse(raw) as InspectorTabId[];
+        const valid: InspectorTabId[] = ['properties', 'layers', 'swatches', 'assets'];
+        if (
+          Array.isArray(parsed) &&
+          parsed.length === 4 &&
+          valid.every((t) => parsed.includes(t))
+        ) {
+          return parsed;
+        }
+      }
+    } catch {
+      // ignore storage errors
+    }
+    return ['properties', 'layers', 'swatches', 'assets'];
+  });
+  const [draggingTab, setDraggingTab] = useState<InspectorTabId | null>(null);
+  const [reorderTabsMode, setReorderTabsMode] = useState(false);
+  const [collapsedSections, setCollapsedSections] = useState<Record<string, boolean>>({});
+  const toggleSection = (key: string) =>
+    setCollapsedSections((prev) => ({ ...prev, [key]: !prev[key] }));
+  const updateTabOrder = (nextOrder: InspectorTabId[]) => {
+    setTabOrder(nextOrder);
+    try {
+      localStorage.setItem('vektorai_inspector_tabs_v1', JSON.stringify(nextOrder));
+    } catch {
+      // ignore storage errors
+    }
+  };
+  const moveTab = (id: InspectorTabId, dir: -1 | 1) => {
+    const idx = tabOrder.indexOf(id);
+    const targetIdx = idx + dir;
+    if (idx < 0 || targetIdx < 0 || targetIdx >= tabOrder.length) return;
+    const copy = [...tabOrder];
+    const [removed] = copy.splice(idx, 1);
+    copy.splice(targetIdx, 0, removed);
+    updateTabOrder(copy);
+  };
   const [colorModel, setColorModel] = useState<'rgb' | 'cmyk' | 'hsb' | 'grayscale'>('cmyk');
   const [harmonyMode, setHarmonyMode] = useState<HarmonyMode>('triadic');
   const [editingSwatchId, setEditingSwatchId] = useState<string | null>(null);
@@ -491,6 +547,11 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
   const [layerNameDraft, setLayerNameDraft] = useState('');
   const [alignToArtboard, setAlignToArtboard] = useState(true);
   const [offsetPx, setOffsetPx] = useState(12);
+  const [distributeGapPx, setDistributeGapPx] = useState<string>('');
+  const [contourDir, setContourDir] = useState<'outward' | 'inward'>('outward');
+  const [contourSteps, setContourSteps] = useState(3);
+  const [contourOffset, setContourOffset] = useState(8);
+  const [contourEndColor, setContourEndColor] = useState('#F59E0B');
   const [fontMenuOpen, setFontMenuOpen] = useState(false);
 
   const printSettings = printSettingsProp ?? DEFAULT_PRINT_SETTINGS;
@@ -568,46 +629,87 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
       style={{ width: widthPx }}
       className="bg-[#1C1D21] border-l border-[#32353D] flex flex-col shrink-0 select-none z-20 h-full overflow-hidden"
     >
-      {/* Segmented Tabs */}
-      <div className="p-2 border-b border-[#32353D] shrink-0">
-        <div className="grid grid-cols-4 bg-[#141518] p-0.5 rounded-lg border border-[#2A2D34]">
+      {/* Segmented Reorderable Tabs */}
+      <div className="p-2 border-b border-[#32353D] shrink-0 space-y-1">
+        <div className="flex items-center gap-1">
+          <div className="grid grid-cols-4 flex-1 bg-[#141518] p-0.5 rounded-lg border border-[#2A2D34]">
+            {tabOrder.map((tid) => {
+              const label =
+                tid === 'properties'
+                  ? 'Properti'
+                  : tid === 'layers'
+                  ? `Layer (${layers.length})`
+                  : tid === 'swatches'
+                  ? 'Warna'
+                  : 'Aset';
+              return (
+                <button
+                  key={tid}
+                  type="button"
+                  draggable
+                  onDragStart={() => setDraggingTab(tid)}
+                  onDragOver={(e) => e.preventDefault()}
+                  onDrop={() => {
+                    if (!draggingTab || draggingTab === tid) return;
+                    const copy = [...tabOrder];
+                    const fromIdx = copy.indexOf(draggingTab);
+                    const toIdx = copy.indexOf(tid);
+                    if (fromIdx >= 0 && toIdx >= 0) {
+                      const [moved] = copy.splice(fromIdx, 1);
+                      copy.splice(toIdx, 0, moved);
+                      updateTabOrder(copy);
+                    }
+                    setDraggingTab(null);
+                  }}
+                  onDragEnd={() => setDraggingTab(null)}
+                  onClick={() => handleSetTab(tid)}
+                  title="Klik untuk buka, seret untuk ubah urutan tab"
+                  className={`py-1.5 text-[11px] font-medium rounded-md transition-colors truncate px-1 ${
+                    tab === tid ? 'bg-[#2A2D34] text-white' : 'text-[#9CA3AF] hover:text-white'
+                  }`}
+                >
+                  {label}
+                </button>
+              );
+            })}
+          </div>
           <button
             type="button"
-            onClick={() => handleSetTab('properties')}
-            className={`py-1.5 text-[11px] font-medium rounded-md transition-colors ${
-              tab === 'properties' ? 'bg-[#2A2D34] text-white' : 'text-[#9CA3AF] hover:text-white'
+            aria-label="Atur Urutan Tab Panel"
+            title="Atur urutan tab panel kanan"
+            onClick={() => setReorderTabsMode((v) => !v)}
+            className={`p-1.5 rounded-md border transition-colors shrink-0 ${
+              reorderTabsMode
+                ? 'bg-[#2F80ED] border-[#2F80ED] text-white'
+                : 'bg-[#141518] border-[#2A2D34] text-[#9CA3AF] hover:text-white'
             }`}
           >
-            Properti
-          </button>
-          <button
-            type="button"
-            onClick={() => handleSetTab('layers')}
-            className={`py-1.5 text-[11px] font-medium rounded-md transition-colors ${
-              tab === 'layers' ? 'bg-[#2A2D34] text-white' : 'text-[#9CA3AF] hover:text-white'
-            }`}
-          >
-            Layer ({layers.length})
-          </button>
-          <button
-            type="button"
-            onClick={() => handleSetTab('swatches')}
-            className={`py-1.5 text-[11px] font-medium rounded-md transition-colors ${
-              tab === 'swatches' ? 'bg-[#2A2D34] text-white' : 'text-[#9CA3AF] hover:text-white'
-            }`}
-          >
-            Warna
-          </button>
-          <button
-            type="button"
-            onClick={() => handleSetTab('assets')}
-            className={`py-1.5 text-[11px] font-medium rounded-md transition-colors ${
-              tab === 'assets' ? 'bg-[#2A2D34] text-white' : 'text-[#9CA3AF] hover:text-white'
-            }`}
-          >
-            Aset
+            <ArrowLeftRight className="w-3 h-3" />
           </button>
         </div>
+        {reorderTabsMode && (
+          <div className="flex items-center justify-between gap-1 bg-[#141518] px-2 py-1 rounded border border-[#2A2D34] text-[10px]">
+            <span className="text-[#9CA3AF]">Geser Tab Aktif:</span>
+            <div className="flex items-center gap-1">
+              <button
+                type="button"
+                disabled={tabOrder.indexOf(tab) <= 0}
+                onClick={() => moveTab(tab, -1)}
+                className="px-1.5 py-0.5 rounded bg-[#25272C] hover:bg-[#32353D] disabled:opacity-35 text-[#E5E7EB] flex items-center"
+              >
+                <ChevronLeft className="w-3 h-3" /> Kiri
+              </button>
+              <button
+                type="button"
+                disabled={tabOrder.indexOf(tab) >= tabOrder.length - 1}
+                onClick={() => moveTab(tab, 1)}
+                className="px-1.5 py-0.5 rounded bg-[#25272C] hover:bg-[#32353D] disabled:opacity-35 text-[#E5E7EB] flex items-center"
+              >
+                Kanan <ChevronRight className="w-3 h-3" />
+              </button>
+            </div>
+          </div>
+        )}
       </div>
 
       <div className="flex-1 overflow-y-auto p-3.5 space-y-5">
@@ -1346,7 +1448,14 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                 {/* Align Tools with Reference Toggle */}
                 <div>
                   <div className="flex items-center justify-between mb-1.5">
-                    <span className="text-[11px] font-medium text-[#9CA3AF]">Perataan (Align)</span>
+                    <button
+                      type="button"
+                      onClick={() => toggleSection('align')}
+                      className="text-[11px] font-medium text-[#9CA3AF] hover:text-white flex items-center gap-1"
+                    >
+                      {collapsedSections.align ? <ChevronRight className="w-3 h-3" /> : <ChevronDown className="w-3 h-3" />}
+                      Perataan (Align)
+                    </button>
                     <button
                       type="button"
                       aria-label="Mode Referensi Perataan"
@@ -1358,6 +1467,7 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                         : 'Ke Seleksi'}
                     </button>
                   </div>
+                  {!collapsedSections.align && (
                   <div className="grid grid-cols-6 gap-1 bg-[#141518] p-1 rounded-md border border-[#32353D]">
                     <button
                       type="button"
@@ -1408,16 +1518,71 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                       <AlignEndHorizontal className="w-3.5 h-3.5" />
                     </button>
                   </div>
+                  )}
+                  {!collapsedSections.align && onDistribute && selectedObjs.length >= 2 && (
+                    <div className="mt-2 space-y-1.5">
+                      <div className="flex items-center justify-between text-[10px] text-[#9CA3AF]">
+                        <span>Distribusi &amp; Jarak</span>
+                        <input
+                          aria-label="Jarak Tetap Distribusi (px)"
+                          type="number"
+                          placeholder="Auto"
+                          value={distributeGapPx}
+                          onChange={(e) => setDistributeGapPx(e.target.value)}
+                          title="Kosongkan untuk bagi rata otomatis, atau isi angka px untuk jarak tetap"
+                          className="w-14 bg-[#141518] border border-[#32353D] rounded px-1.5 py-0.5 text-[10px] font-mono-num text-white"
+                        />
+                      </div>
+                      <div className="grid grid-cols-4 gap-1 bg-[#141518] p-1 rounded-md border border-[#32353D]">
+                        {(
+                          [
+                            ['left', 'Dist. Kiri', 'Kiri'],
+                            ['center', 'Dist. Tengah H', 'Tengah H'],
+                            ['right', 'Dist. Kanan', 'Kanan'],
+                            ['space-h', 'Jarak Horizontal Sama Rata', 'Jarak H'],
+                            ['top', 'Dist. Atas', 'Atas'],
+                            ['middle', 'Dist. Tengah V', 'Tengah V'],
+                            ['bottom', 'Dist. Bawah', 'Bawah'],
+                            ['space-v', 'Jarak Vertikal Sama Rata', 'Jarak V'],
+                          ] as const
+                        ).map(([mode, title, lbl]) => {
+                          const parsedGap =
+                            distributeGapPx.trim() !== '' && Number.isFinite(Number(distributeGapPx))
+                              ? Number(distributeGapPx)
+                              : undefined;
+                          return (
+                            <button
+                              key={mode}
+                              type="button"
+                              title={title}
+                              onClick={() => onDistribute(mode, alignToArtboard && !parsedGap, parsedGap)}
+                              className="py-1 px-1 rounded hover:bg-[#2A2D34] text-[10px] text-[#D1D5DB] truncate"
+                            >
+                              {lbl}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  )}
                 </div>
 
                 {/* Pathfinder Boolean Operations (Illustrator signature!) */}
                 <div className="pt-2 border-t border-[#32353D]">
                   <div className="flex items-center justify-between mb-1.5">
-                    <span className="text-[11px] font-medium text-[#9CA3AF]">Pathfinder</span>
+                    <button
+                      type="button"
+                      onClick={() => toggleSection('pathfinder')}
+                      className="text-[11px] font-medium text-[#9CA3AF] hover:text-white flex items-center gap-1"
+                    >
+                      {collapsedSections.pathfinder ? <ChevronRight className="w-3 h-3" /> : <ChevronDown className="w-3 h-3" />}
+                      Pathfinder
+                    </button>
                     {nonTextSelectedCount < 2 && (
                       <span className="text-[10px] text-[#6B7280]">Pilih 2+ bentuk</span>
                     )}
                   </div>
+                  {!collapsedSections.pathfinder && (
                   <div className="grid grid-cols-4 gap-1.5">
                     <button
                       type="button"
@@ -1475,6 +1640,7 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                       <span>Exclude</span>
                     </button>
                   </div>
+                  )}
                 </div>
 
                 {/* Anchor Point Controls (Direct Selection) */}
@@ -1517,8 +1683,25 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                 {primary && primaryBounds && (
                   <div className="pt-2 border-t border-[#32353D]">
                     <div className="flex items-center justify-between mb-2">
-                      <span className="text-[11px] font-medium text-[#9CA3AF]">Transformasi</span>
+                      <button
+                        type="button"
+                        onClick={() => toggleSection('transform')}
+                        className="text-[11px] font-medium text-[#9CA3AF] hover:text-white flex items-center gap-1"
+                      >
+                        {collapsedSections.transform ? <ChevronRight className="w-3 h-3" /> : <ChevronDown className="w-3 h-3" />}
+                        Transformasi
+                      </button>
                       <div className="flex items-center gap-1">
+                        {onOpenTransformEach && (
+                          <button
+                            type="button"
+                            title="Transform Each (Ctrl+Alt+Shift+D)"
+                            onClick={onOpenTransformEach}
+                            className="px-1.5 py-0.5 rounded bg-[#25272C] hover:bg-[#32353D] text-[10px] text-[#60A5FA]"
+                          >
+                            Each...
+                          </button>
+                        )}
                         <button
                           type="button"
                           aria-label="Balik Horizontal"
@@ -1539,6 +1722,7 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                         </button>
                       </div>
                     </div>
+                    {!collapsedSections.transform && (
                     <div className="grid grid-cols-2 gap-2">
                       <div>
                         <label htmlFor="prop-x" className="block text-[10px] text-[#9CA3AF] mb-0.5">
@@ -1640,13 +1824,21 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                         />
                       </div>
                     </div>
+                    )}
                   </div>
                 )}
 
                 {/* Appearance: Fill (Solid / Linear / Radial Gradient) & Stroke */}
                 <div className="pt-2 border-t border-[#32353D] space-y-3">
                   <div className="flex items-center justify-between">
-                    <span className="text-[11px] font-medium text-[#9CA3AF]">Tampilan & Gradien</span>
+                    <button
+                      type="button"
+                      onClick={() => toggleSection('appearance')}
+                      className="text-[11px] font-medium text-[#9CA3AF] hover:text-white flex items-center gap-1"
+                    >
+                      {collapsedSections.appearance ? <ChevronRight className="w-3 h-3" /> : <ChevronDown className="w-3 h-3" />}
+                      Tampilan & Gradien
+                    </button>
                     <div className="flex bg-[#141518] p-0.5 rounded border border-[#32353D] text-[10px]">
                       <button
                         type="button"
@@ -1678,6 +1870,8 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                     </div>
                   </div>
 
+                  {!collapsedSections.appearance && (
+                  <>
                   {!refObj?.gradient ? (
                     <div className="space-y-2">
                       <div className="flex items-center justify-between gap-2">
@@ -2537,6 +2731,8 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                       />
                     </div>
                   </div>
+                  </>
+                  )}
                 </div>
 
                 {primary?.type === 'rect' && (
@@ -3560,9 +3756,16 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
 
                 {/* Arrange (4 levels), Group, Clipping Mask & Offset Path */}
                 <div className="pt-2 border-t border-[#32353D] space-y-2">
-                  <span className="block text-[11px] font-medium text-[#9CA3AF]">
+                  <button
+                    type="button"
+                    onClick={() => toggleSection('arrange')}
+                    className="text-[11px] font-medium text-[#9CA3AF] hover:text-white flex items-center gap-1"
+                  >
+                    {collapsedSections.arrange ? <ChevronRight className="w-3 h-3" /> : <ChevronDown className="w-3 h-3" />}
                     Susunan, Grup & Mask
-                  </span>
+                  </button>
+                  {!collapsedSections.arrange && (
+                  <div className="space-y-2">
                   <div className="grid grid-cols-4 gap-1">
                     <button
                       type="button"
@@ -3663,6 +3866,78 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                         className="flex-1 py-1 px-2 rounded bg-[#25272C] hover:bg-[#32353D] text-[11px] text-[#E5E7EB]"
                       >
                         Offset Path ({offsetPx >= 0 ? `+${offsetPx}` : offsetPx}px)
+                      </button>
+                    </div>
+                  )}
+
+                  {nonTextSelectedCount > 0 && onGenerateContour && (
+                    <div className="bg-[#141518] p-2 rounded border border-[#32353D] space-y-1.5">
+                      <div className="flex items-center justify-between text-[10px] text-[#9CA3AF]">
+                        <span className="font-medium text-[#E5E7EB]">Kontur Konsentris</span>
+                        <div className="flex gap-1">
+                          <button
+                            type="button"
+                            onClick={() => setContourDir('outward')}
+                            className={`px-1.5 py-0.5 rounded ${
+                              contourDir === 'outward'
+                                ? 'bg-[#2F80ED] text-white'
+                                : 'bg-[#25272C] text-[#9CA3AF]'
+                            }`}
+                          >
+                            Luar
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setContourDir('inward')}
+                            className={`px-1.5 py-0.5 rounded ${
+                              contourDir === 'inward'
+                                ? 'bg-[#2F80ED] text-white'
+                                : 'bg-[#25272C] text-[#9CA3AF]'
+                            }`}
+                          >
+                            Dalam
+                          </button>
+                        </div>
+                      </div>
+                      <div className="grid grid-cols-3 gap-1.5 items-center">
+                        <label className="text-[9px] text-[#9CA3AF]">
+                          Langkah
+                          <input
+                            type="number"
+                            min={1}
+                            max={12}
+                            value={contourSteps}
+                            onChange={(e) => setContourSteps(Math.max(1, Math.min(12, Number(e.target.value) || 1)))}
+                            className="w-full mt-0.5 bg-[#1C1D21] border border-[#32353D] rounded px-1.5 py-0.5 text-[11px] font-mono-num text-white"
+                          />
+                        </label>
+                        <label className="text-[9px] text-[#9CA3AF]">
+                          Offset (px)
+                          <input
+                            type="number"
+                            min={1}
+                            max={80}
+                            value={contourOffset}
+                            onChange={(e) => setContourOffset(Math.max(1, Number(e.target.value) || 1))}
+                            className="w-full mt-0.5 bg-[#1C1D21] border border-[#32353D] rounded px-1.5 py-0.5 text-[11px] font-mono-num text-white"
+                          />
+                        </label>
+                        <label className="text-[9px] text-[#9CA3AF]">
+                          Warna Akhir
+                          <input
+                            type="color"
+                            value={contourEndColor}
+                            onChange={(e) => setContourEndColor(e.target.value.toUpperCase())}
+                            className="w-full mt-0.5 h-6 bg-[#1C1D21] border border-[#32353D] rounded p-0.5 cursor-pointer"
+                          />
+                        </label>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => onGenerateContour(contourDir, contourSteps, contourOffset, contourEndColor)}
+                        className="w-full py-1 px-2 rounded bg-[#25272C] hover:bg-[#32353D] text-[11px] text-[#E5E7EB]"
+                      >
+                        Buat {contourSteps} Lapis Kontur
                       </button>
                     </div>
                   )}
@@ -3810,12 +4085,21 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                       </p>
                     </div>
                   )}
+                  </div>
+                  )}
 
                   {/* Advanced Vector Engine Actions (Compound, Outline Stroke, Expand, Blend, Path Editing) */}
                   <div className="pt-2 border-t border-[#32353D] space-y-2">
-                    <span className="block text-[11px] font-medium text-[#9CA3AF]">
+                    <button
+                      type="button"
+                      onClick={() => toggleSection('pathEngine')}
+                      className="text-[11px] font-medium text-[#9CA3AF] hover:text-white flex items-center gap-1"
+                    >
+                      {collapsedSections.pathEngine ? <ChevronRight className="w-3 h-3" /> : <ChevronDown className="w-3 h-3" />}
                       Path Engine & Compound
-                    </span>
+                    </button>
+                    {!collapsedSections.pathEngine && (
+                    <div className="space-y-2">
 
                     <div className="grid grid-cols-2 gap-1.5">
                       <button
@@ -3923,15 +4207,22 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                         </button>
                       </div>
                     )}
+                    </div>
+                    )}
                   </div>
 
                   {/* Distorsi & Envelope Distort Card */}
                   {nonTextSelectedCount > 0 && (
                     <div className="pt-2 border-t border-[#32353D] space-y-2">
                       <div className="flex items-center justify-between gap-1">
-                        <span className="text-[11px] font-medium text-[#A855F7] flex items-center gap-1">
+                        <button
+                          type="button"
+                          onClick={() => toggleSection('distort')}
+                          className="text-[11px] font-medium text-[#A855F7] hover:text-white flex items-center gap-1"
+                        >
+                          {collapsedSections.distort ? <ChevronRight className="w-3 h-3" /> : <ChevronDown className="w-3 h-3" />}
                           <Scaling className="w-3 h-3" /> Distorsi & Envelope
-                        </span>
+                        </button>
                         <button
                           type="button"
                           onClick={() => onMakeEnvelopeMesh(3, 3)}
@@ -3940,6 +4231,8 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                           Mesh Kisi 3×3
                         </button>
                       </div>
+                      {!collapsedSections.distort && (
+                      <div className="space-y-2">
 
                       <select
                         aria-label="Preset Envelope Warp"
@@ -4056,6 +4349,8 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                           </div>
                         </div>
                       )}
+                      </div>
+                      )}
                     </div>
                   )}
 
@@ -4063,15 +4358,22 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                   {primary && primary.type !== 'text' && primary.type !== 'image' && primary.type !== 'symbol' && (
                     <div className="pt-2 border-t border-[#32353D] space-y-2">
                       <div className="flex items-center justify-between gap-1">
-                        <span className="text-[11px] font-medium text-[#F97316] flex items-center gap-1">
+                        <button
+                          type="button"
+                          onClick={() => toggleSection('gradientMesh')}
+                          className="text-[11px] font-medium text-[#F97316] hover:text-white flex items-center gap-1"
+                        >
+                          {collapsedSections.gradientMesh ? <ChevronRight className="w-3 h-3" /> : <ChevronDown className="w-3 h-3" />}
                           <Grid3X3 className="w-3 h-3" /> Gradient Mesh
-                        </span>
+                        </button>
                         {primary.gradientMesh && (
                           <span className="text-[10px] font-mono-num text-[#9CA3AF]">
                             {primary.gradientMesh.rows}×{primary.gradientMesh.cols}
                           </span>
                         )}
                       </div>
+                      {!collapsedSections.gradientMesh && (
+                      <>
 
                       {primary.gradientMesh ? (() => {
                         const gm = primary.gradientMesh;
@@ -4210,6 +4512,8 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                         >
                           Buat Gradient Mesh (3×3)
                         </button>
+                      )}
+                      </>
                       )}
                     </div>
                   )}

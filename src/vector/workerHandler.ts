@@ -2,6 +2,7 @@ import {
   PrintExportOptions,
   exportToAi,
   exportToDxf,
+  exportToEps,
   exportToJson,
   exportToPdf,
   exportToPdfX,
@@ -19,7 +20,7 @@ import {
   VectorObject,
 } from './types';
 
-export type WorkerExportFormat = 'svg' | 'pdf' | 'pdfx' | 'dxf' | 'plt' | 'ai' | 'json';
+export type WorkerExportFormat = 'svg' | 'eps' | 'pdf' | 'pdfx' | 'dxf' | 'plt' | 'ai' | 'json';
 
 export type WorkerRequest =
   | {
@@ -95,6 +96,8 @@ export function executeWorkerRequest(req: WorkerRequest): WorkerResponse {
       let data: string | Uint8Array;
       if (format === 'svg') {
         data = exportToSvg(doc, activeArtboard, printOpts);
+      } else if (format === 'eps') {
+        data = exportToEps(doc, printOpts);
       } else if (format === 'dxf') {
         data = exportToDxf(doc);
       } else if (format === 'plt') {

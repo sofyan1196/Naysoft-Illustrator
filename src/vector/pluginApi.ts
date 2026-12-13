@@ -265,6 +265,94 @@ if (sel.length === 0) {
   },
 ];
 
+export const MARKETPLACE_PLUGINS: VektorPluginManifest[] = [
+  {
+    id: 'mkt_isometric_grid',
+    name: 'Grid Isometrik 30° Otomatis',
+    version: '1.1.0',
+    author: 'Komunitas VektorAI',
+    category: 'Otomasi',
+    description: 'Menghasilkan kisi panduan isometrik 30° pada artboard aktif untuk desain ikon & kemasan 3D.',
+    code: `const ab = api.getArtboard();
+const created = [];
+const step = 48;
+for (let i = -ab.height; i <= ab.width + ab.height; i += step) {
+  const d = 'M ' + (ab.x + i) + ' ' + ab.y + ' L ' + (ab.x + i + ab.height * 1.732) + ' ' + (ab.y + ab.height);
+  created.push(api.addObject({
+    type: 'path',
+    name: 'Iso Grid +30',
+    points: [{ x: ab.x + i, y: ab.y }, { x: ab.x + i + ab.height * 1.732, y: ab.y + ab.height }],
+    closed: false,
+    fill: null,
+    stroke: '#38BDF8',
+    strokeWidth: 0.5,
+    opacity: 0.45,
+  }));
+}
+api.setSelection(created);
+api.notify(created.length + ' garis kisi isometrik 30° ditambahkan.');`,
+  },
+  {
+    id: 'mkt_bleed_crop_frame',
+    name: 'Bingkai Bleed & Safe Area Cetak',
+    version: '1.0.2',
+    author: 'Prepress Guild',
+    category: 'Produksi',
+    description: 'Menambahkan garis referensi Trim, Bleed (+3mm), dan Safe Margin (-5mm) sebagai objek vektor.',
+    code: `const ab = api.getArtboard();
+const bleed = 8.5;
+const safe = 14.17;
+const bId = api.addRect({ x: ab.x - bleed, y: ab.y - bleed, width: ab.width + bleed * 2, height: ab.height + bleed * 2, fill: null, stroke: '#EF4444', strokeWidth: 0.75, name: 'Guide Bleed 3mm' });
+const tId = api.addRect({ x: ab.x, y: ab.y, width: ab.width, height: ab.height, fill: null, stroke: '#111827', strokeWidth: 0.75, name: 'Guide Trim Box' });
+const sId = api.addRect({ x: ab.x + safe, y: ab.y + safe, width: Math.max(20, ab.width - safe * 2), height: Math.max(20, ab.height - safe * 2), fill: null, stroke: '#10B981', strokeWidth: 0.75, name: 'Guide Safe Area 5mm' });
+api.setSelection([bId, tId, sId]);
+api.notify('Bingkai Bleed, Trim, dan Safe Area cetak dibuat.');`,
+  },
+  {
+    id: 'mkt_batch_rename',
+    name: 'Penomoran Nama Objek Berurutan',
+    version: '1.0.0',
+    author: 'Studio Workflow',
+    category: 'Otomasi',
+    description: 'Merapikan nama seluruh objek terpilih menjadi "Asset-01", "Asset-02", dst. untuk ekspor layer rapi.',
+    code: `const sel = api.getSelectedObjects();
+const targets = sel.length > 0 ? sel : api.getObjects();
+if (targets.length === 0) {
+  api.notify('Tidak ada objek untuk dinamai ulang.');
+} else {
+  targets.forEach((o, idx) => {
+    api.updateObject(o.id, { name: 'Asset-' + String(idx + 1).padStart(2, '0') });
+  });
+  api.notify(targets.length + ' objek berhasil dinamai ulang secara berurutan.');
+}`,
+  },
+  {
+    id: 'mkt_cmyk_swatch_audit',
+    name: 'Audit Warna CMYK Seleksi',
+    version: '1.2.0',
+    author: 'ColorLab ID',
+    category: 'Warna & Swatch',
+    description: 'Memeriksa nilai CMYK setiap objek terpilih dan menuliskan ringkasan persentase tinta.',
+    code: `const sel = api.getSelectedObjects();
+if (sel.length === 0) {
+  api.notify('Pilih minimal satu objek berwarna untuk diaudit CMYK-nya.');
+} else {
+  const b = api.getObjectBounds(sel[0]);
+  const hex = sel[0].fill || sel[0].stroke || '#000000';
+  const [c, m, y, k] = api.hexToCmyk(hex);
+  const tac = c + m + y + k;
+  const noteId = api.addText({
+    x: b.x, y: b.y + b.height + 16,
+    text: hex.toUpperCase() + ' → C' + c + ' M' + m + ' Y' + y + ' K' + k + ' (TAC ' + tac + '%)',
+    fontSize: 10, fontWeight: '600', fill: tac > 295 ? '#DC2626' : '#0F172A',
+    name: 'Audit CMYK'
+  });
+  api.setSelection([noteId]);
+  api.notify('Audit CMYK selesai: TAC ' + tac + '%');
+}`,
+  },
+];
+
 export function loadCustomPlugins(): VektorPluginManifest[] {
   try {
     if (typeof localStorage === 'undefined') return [];

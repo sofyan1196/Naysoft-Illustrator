@@ -1,6 +1,7 @@
 export type ToolId =
   | 'select'
   | 'direct'
+  | 'groupSelect'
   | 'pen'
   | 'curvature'
   | 'pencil'
@@ -12,6 +13,7 @@ export type ToolId =
   | 'blend'
   | 'line'
   | 'rect'
+  | 'roundedRect'
   | 'ellipse'
   | 'polygon'
   | 'star'
@@ -29,6 +31,7 @@ export type ToolId =
   | 'liquify'
   | 'gradientMesh'
   | 'symbolSprayer'
+  | 'measure'
   | 'hand'
   | 'zoom';
 
@@ -502,6 +505,8 @@ export interface VectorDocument {
   assetManifest?: DocumentAssetManifest;
   sourceFormat?: string;
   importWarnings?: string[];
+  cloudProjectId?: string;
+  collabRoomId?: string;
 }
 
 export interface BoundingBox {

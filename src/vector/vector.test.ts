@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { zlibSync } from 'fflate';
+import { zipSync, zlibSync } from 'fflate';
 import {
   alignObjects,
   arrangeObjects,
@@ -88,6 +88,7 @@ import {
   encodeRgbaToTiff,
   exportToAi,
   exportToDxf,
+  exportToEps,
   exportToJson,
   exportToPdf,
   exportToPdfX,
@@ -179,8 +180,29 @@ import {
 import {
   BUILTIN_PLUGINS,
   executePlugin,
+  MARKETPLACE_PLUGINS,
   VektorPluginManifest,
 } from './pluginApi';
+import {
+  applyIdempotentDelta,
+  computeObjectDelta,
+  pickCollabColor,
+  sanitizeRoomId,
+} from './collabSync';
+import {
+  buildFirestoreSafeId,
+  isValidFirestoreDocId,
+  prepareFirestoreDocumentPayload,
+  stripUndefinedDeep,
+} from './cloudWorkspace';
+import {
+  applyPowerDuplicateDelta,
+  computeSelectionDelta,
+  createDimensionCalloutObjects,
+  distributeObjects,
+  generateContourSeries,
+  transformEachObjects,
+} from './precisionTools';
 
 test('svgPathToSubpaths parses cubic Bezier and line commands accurately', () => {
   const subpaths = svgPathToSubpaths('M 10 20 L 110 20 C 130 20, 130 80, 110 80 Z');
@@ -2494,6 +2516,415 @@ test('phase10 prepress: exempts CutContour from hairline stroke and catches miss
   assert.ok(cutIssue, 'Expected CUTCONTOUR_MISSING_OVERPRINT issue');
   assert.equal(cutIssue?.fixAction, 'fixCutContourOverprint');
 });
+
+test('phase6 eps: exports valid PostScript Level 2 EPSF-3.0 and round-trips via parseVectorFile and worker', () => {
+  const doc = createStarterDocument();
+  const epsText = exportToEps(doc);
+  assert.ok(epsText.startsWith('%!PS-Adobe-3.0 EPSF-3.0'));
+  assert.ok(epsText.includes('%%BoundingBox:'));
+  assert.ok(epsText.includes('%AI5_BeginLayer'));
+  assert.ok(!epsText.includes('undefined'), 'EPS output must not contain undefined operators');
+  assert.ok(epsText.includes('%%EOF'));
+
+  const reimported = parseVectorFile(new TextEncoder().encode(epsText), 'roundtrip.eps');
+  assert.equal(reimported.sourceFormat, 'EPS');
+  assert.ok(reimported.objects.length >= 1, 'Expected parsed EPS paths/shapes');
+
+  const workerRes = executeWorkerRequest({
+    id: 'w_eps',
+    type: 'export',
+    format: 'eps',
+    doc,
+  });
+  assert.equal(workerRes.ok, true);
+  if (workerRes.ok && workerRes.payload.type === 'export') {
+    assert.ok(typeof workerRes.payload.data === 'string' && workerRes.payload.data.includes('%!PS-Adobe-3.0 EPSF-3.0'));
+  }
+});
+
+test('phase6 psd: decodes layered 8BPS RGB 8-bit PSD and composite flattened fallback into BMP VectorImage layers', () => {
+  const pushU16 = (arr: number[], val: number) => {
+    arr.push((val >> 8) & 0xff, val & 0xff);
+  };
+  const pushU32 = (arr: number[], val: number) => {
+    arr.push((val >>> 24) & 0xff, (val >>> 16) & 0xff, (val >>> 8) & 0xff, val & 0xff);
+  };
+  const pushStr = (arr: number[], str: string) => {
+    for (let i = 0; i < str.length; i++) arr.push(str.charCodeAt(i) & 0xff);
+  };
+
+  // 1) Layered 2x2 PSD
+  const layered: number[] = [];
+  pushStr(layered, '8BPS');
+  pushU16(layered, 1); // version
+  layered.push(0, 0, 0, 0, 0, 0); // reserved
+  pushU16(layered, 3); // channels
+  pushU32(layered, 2); // height
+  pushU32(layered, 2); // width
+  pushU16(layered, 8); // depth
+  pushU16(layered, 3); // RGB mode
+  pushU32(layered, 0); // Color Mode Data length
+  pushU32(layered, 0); // Image Resources length
+
+  // Layer record + channel pixels
+  const layerRecord: number[] = [];
+  pushU32(layerRecord, 0); // top
+  pushU32(layerRecord, 0); // left
+  pushU32(layerRecord, 2); // bottom
+  pushU32(layerRecord, 2); // right
+  pushU16(layerRecord, 4); // 4 channels (R, G, B, Alpha)
+  for (const chId of [0, 1, 2, -1]) {
+    const signedId = chId < 0 ? 0xffff : chId;
+    pushU16(layerRecord, signedId);
+    pushU32(layerRecord, 6); // 2 byte compression (0) + 4 pixels
+  }
+  pushStr(layerRecord, '8BIMnorm');
+  layerRecord.push(200, 0, 0, 0); // opacity, clipping, flags=visible, filler
+  pushU32(layerRecord, 12); // extraLen = 4 + 4 + 4
+  pushU32(layerRecord, 0); // mask len
+  pushU32(layerRecord, 0); // blend ranges len
+  layerRecord.push(2, 'B'.charCodeAt(0), 'G'.charCodeAt(0), 0); // Pascal name padded to 4 bytes
+
+  const channelBytes: number[] = [];
+  for (const val of [255, 64, 32, 255]) {
+    pushU16(channelBytes, 0); // raw compression
+    channelBytes.push(val, val, val, val);
+  }
+
+  const layerInfoPayload = [0, 1, ...layerRecord, ...channelBytes];
+  pushU32(layered, 4 + layerInfoPayload.length); // layerMaskLen
+  pushU32(layered, layerInfoPayload.length); // layerInfoLen
+  layered.push(...layerInfoPayload);
+
+  const parsedLayered = parseVectorFile(new Uint8Array(layered), 'mockup.psd');
+  assert.equal(parsedLayered.sourceFormat, 'PSD');
+  assert.equal(parsedLayered.layers.length, 1);
+  assert.equal(parsedLayered.layers[0].name, 'BG');
+  assert.equal(parsedLayered.objects.length, 1);
+  assert.equal(parsedLayered.objects[0].type, 'image');
+  if (parsedLayered.objects[0].type === 'image') {
+    assert.ok(parsedLayered.objects[0].href.startsWith('data:image/bmp;base64,'));
+    assert.equal(parsedLayered.objects[0].width, 2);
+    assert.equal(parsedLayered.objects[0].height, 2);
+  }
+
+  // 2) Flattened composite 2x2 PSD (no Layer & Mask data)
+  const flat: number[] = [];
+  pushStr(flat, '8BPS');
+  pushU16(flat, 1);
+  flat.push(0, 0, 0, 0, 0, 0);
+  pushU16(flat, 3);
+  pushU32(flat, 2);
+  pushU32(flat, 2);
+  pushU16(flat, 8);
+  pushU16(flat, 3);
+  pushU32(flat, 0); // Color Mode Data
+  pushU32(flat, 0); // Image Resources
+  pushU32(flat, 0); // Layer & Mask empty
+  pushU16(flat, 0); // Composite compression=0 (raw)
+  flat.push(255, 255, 255, 255, 0, 0, 0, 0, 128, 128, 128, 128);
+
+  const parsedFlat = parseVectorFile(new Uint8Array(flat), 'flattened.psd');
+  assert.equal(parsedFlat.sourceFormat, 'PSD');
+  assert.equal(parsedFlat.layers[0].name, 'Composite PSD');
+  assert.equal(parsedFlat.objects.length, 1);
+});
+
+test('phase6 cdr: extracts embedded SVG inside ZIP CDR packages and rejects raw proprietary RIFF CDR clearly', () => {
+  const svgContent = `<svg xmlns="http://www.w3.org/2000/svg" width="400" height="300"><rect x="20" y="30" width="120" height="80" fill="#2F80ED" /></svg>`;
+  const zippedCdr = zipSync({
+    'content/riffData.cdr': new Uint8Array([0x52, 0x49, 0x46, 0x46]),
+    'content/drawing.svg': new TextEncoder().encode(svgContent),
+  });
+
+  const parsedCdr = parseVectorFile(zippedCdr, 'kemasan.cdr');
+  assert.equal(parsedCdr.sourceFormat, 'CDR (SVG Package)');
+  assert.equal(parsedCdr.objects.length, 1);
+  assert.equal(parsedCdr.objects[0].type, 'rect');
+
+  const rawRiffCdr = new Uint8Array([0x52, 0x49, 0x46, 0x46, 0x20, 0x00, 0x00, 0x00, 0x43, 0x44, 0x52]);
+  assert.throws(
+    () => parseVectorFile(rawRiffCdr, 'binary.cdr'),
+    /format biner proprietary CorelDRAW/i
+  );
+});
+
+test('phase9 marketplace: executes all catalog marketplace plugins cleanly without errors', () => {
+  assert.ok(MARKETPLACE_PLUGINS.length >= 4);
+  const doc = createStarterDocument();
+  const selIds = doc.objects.slice(0, 2).map((o) => o.id);
+  const activeAb = doc.artboards?.[0] ?? {
+    id: 'ab_1',
+    name: doc.artboard.name,
+    x: 0,
+    y: 0,
+    width: doc.artboard.width,
+    height: doc.artboard.height,
+    background: doc.artboard.background,
+  };
+  const layerId = doc.layers[0].id;
+  for (const plugin of MARKETPLACE_PLUGINS) {
+    const res = executePlugin(plugin, doc, selIds, activeAb, layerId);
+    assert.equal(res.ok, true, `Plugin ${plugin.id} failed: ${res.error}`);
+    assert.ok(res.notice.length > 0, `Plugin ${plugin.id} should return a notice`);
+    assert.ok(res.objects.length >= 0);
+  }
+});
+
+test('phase9 collabSync: computeObjectDelta and applyIdempotentDelta are idempotent and preserve concurrent additions', () => {
+  const doc = createStarterDocument();
+  const base = doc.objects.slice(0, 2);
+  const addedRect = {
+    ...base[0],
+    id: 'collab_rect_new',
+    name: 'Collab Rect',
+  };
+  const updatedFirst = {
+    ...base[0],
+    name: 'Edited Remote Name',
+  };
+  const next = [updatedFirst, addedRect];
+
+  const delta = computeObjectDelta(base, next);
+  assert.deepEqual(delta.deletes, [base[1].id]);
+  assert.equal(delta.upserts.length, 2);
+
+  // Applying the same delta twice must be idempotent without duplicating IDs
+  const once = applyIdempotentDelta(base, delta.upserts, delta.deletes, delta.orderIds);
+  const twice = applyIdempotentDelta(once, delta.upserts, delta.deletes, delta.orderIds);
+  assert.equal(once.length, 2);
+  assert.equal(twice.length, 2);
+  assert.equal(twice[0].name, 'Edited Remote Name');
+  assert.equal(twice[1].id, 'collab_rect_new');
+
+  // Preserve a third object created concurrently by another peer
+  const concurrent = { ...base[0], id: 'peer_c_shape', name: 'Concurrent Peer Shape' };
+  const merged = applyIdempotentDelta(
+    [...base, concurrent],
+    delta.upserts,
+    delta.deletes,
+    delta.orderIds
+  );
+  assert.ok(merged.some((o) => o.id === 'peer_c_shape'));
+  assert.equal(sanitizeRoomId('Ruang Tim #1!!'), 'Ruang-Tim--1--');
+  assert.ok(pickCollabColor('user_123').startsWith('#'));
+});
+
+test('phase9 cloudWorkspace: stripUndefinedDeep and prepareFirestoreDocumentPayload sanitize nested payloads safely', () => {
+  const cleaned = stripUndefinedDeep({
+    a: 1,
+    b: undefined,
+    c: [1, undefined, { d: undefined, e: 'ok' }],
+    f: Number.POSITIVE_INFINITY,
+  });
+  assert.equal('b' in cleaned, false);
+  assert.deepEqual(cleaned.c, [1, { e: 'ok' }]);
+  assert.equal(cleaned.f, 0);
+
+  const safeId = buildFirestoreSafeId('proj', 'doc/invalid@id!');
+  assert.equal(isValidFirestoreDocId(safeId), true);
+
+  const doc = createStarterDocument();
+  const prepared = prepareFirestoreDocumentPayload(doc);
+  assert.equal(prepared.payload.schemaVersion, 2);
+  assert.ok(prepared.byteSize > 0 && prepared.byteSize < 950_000);
+});
+
+test('phase11 precisionTools: distributeObjects supports edge/center distribution and fixed spacing', () => {
+  const baseRect = (id: string, x: number, y: number, width: number, height: number) => ({
+    id,
+    name: id,
+    type: 'rect' as const,
+    x,
+    y,
+    width,
+    height,
+    rx: 0,
+    fill: '#2F80ED',
+    stroke: '#111827',
+    strokeWidth: 1,
+    opacity: 1,
+    rotation: 0,
+    visible: true,
+    locked: false,
+    layerId: 'layer_1',
+  });
+
+  const rects = [
+    baseRect('r1', 0, 10, 20, 20),
+    baseRect('r2', 30, 80, 20, 30),
+    baseRect('r3', 100, 200, 20, 10),
+  ];
+  const ids = ['r1', 'r2', 'r3'];
+
+  const spacedH = distributeObjects(rects, ids, 'space-h');
+  assert.equal((spacedH[0] as any).x, 0);
+  assert.equal((spacedH[1] as any).x, 50);
+  assert.equal((spacedH[2] as any).x, 100);
+
+  const fixedV = distributeObjects(rects, ['r1', 'r2'], 'space-v', undefined, false, 15);
+  assert.equal((fixedV[0] as any).y, 10);
+  assert.equal((fixedV[1] as any).y, 45);
+
+  const leftDist = distributeObjects(
+    [baseRect('a', 10, 0, 20, 20), baseRect('b', 25, 0, 20, 20), baseRect('c', 90, 0, 20, 20)],
+    ['a', 'b', 'c'],
+    'left'
+  );
+  assert.equal((leftDist[1] as any).x, 50);
+});
+
+test('phase11 precisionTools: transformEachObjects transforms around individual centers and supports copy mode', () => {
+  const r1 = {
+    id: 't1',
+    name: 'Box 1',
+    type: 'rect' as const,
+    x: 0,
+    y: 0,
+    width: 20,
+    height: 20,
+    rx: 0,
+    fill: '#2F80ED',
+    stroke: null,
+    strokeWidth: 0,
+    opacity: 1,
+    rotation: 0,
+    visible: true,
+    locked: false,
+    layerId: 'layer_1',
+  };
+  const r2 = {
+    ...r1,
+    id: 't2',
+    name: 'Box 2',
+    x: 100,
+    y: 0,
+    width: 40,
+    height: 20,
+  };
+
+  const scaled = transformEachObjects([r1, r2], ['t1', 't2'], {
+    scaleXPercent: 50,
+    scaleYPercent: 50,
+    moveX: 0,
+    moveY: 0,
+    rotateDeg: 15,
+    reflectX: false,
+    reflectY: false,
+  });
+
+  const o1 = scaled.objects[0] as any;
+  const o2 = scaled.objects[1] as any;
+  // Centers (10,10) and (120,10) preserved independently
+  assert.equal(o1.width, 10);
+  assert.equal(o1.x + o1.width / 2, 10);
+  assert.equal(o1.rotation, 15);
+  assert.equal(o2.width, 20);
+  assert.equal(o2.x + o2.width / 2, 120);
+
+  const copied = transformEachObjects([r1, r2], ['t1', 't2'], {
+    scaleXPercent: 100,
+    scaleYPercent: 100,
+    moveX: 25,
+    moveY: 10,
+    rotateDeg: 0,
+    reflectX: false,
+    reflectY: false,
+    copy: true,
+  });
+  assert.equal(copied.objects.length, 4);
+  assert.equal(copied.selectedIds.length, 2);
+  assert.equal((copied.objects[0] as any).x, 0);
+  assert.equal((copied.objects[2] as any).x, 25);
+});
+
+test('phase11 precisionTools: computeSelectionDelta and applyPowerDuplicateDelta repeat cumulative steps', () => {
+  const before = [
+    {
+      id: 'p1',
+      name: 'Step 0',
+      type: 'rect' as const,
+      x: 10,
+      y: 20,
+      width: 40,
+      height: 20,
+      rx: 0,
+      fill: '#2F80ED',
+      stroke: null,
+      strokeWidth: 0,
+      opacity: 1,
+      rotation: 0,
+      visible: true,
+      locked: false,
+      layerId: 'layer_1',
+    },
+  ];
+  const after = [
+    {
+      ...before[0],
+      x: 40,
+      y: 35,
+      rotation: 15,
+    },
+  ];
+
+  const delta = computeSelectionDelta(before, after, ['p1']);
+  assert.ok(delta);
+  assert.equal(delta!.dx, 30);
+  assert.equal(delta!.dy, 15);
+  assert.equal(delta!.dRotation, 15);
+
+  const dup = applyPowerDuplicateDelta(after, ['p1'], delta!);
+  assert.equal(dup.objects.length, 2);
+  assert.equal(dup.newIds.length, 1);
+  const clone = dup.objects[1] as any;
+  assert.equal(clone.x, 70);
+  assert.equal(clone.y, 50);
+  assert.equal(clone.rotation, 30);
+});
+
+test('phase11 precisionTools: generateContourSeries and createDimensionCalloutObjects build valid vector geometry', () => {
+  const sourceRect = {
+    id: 'src_rect',
+    name: 'Logo Box',
+    type: 'rect' as const,
+    x: 100,
+    y: 100,
+    width: 80,
+    height: 50,
+    rx: 0,
+    fill: '#0000FF',
+    stroke: '#111827',
+    strokeWidth: 2,
+    opacity: 1,
+    rotation: 0,
+    visible: true,
+    locked: false,
+    layerId: 'layer_1',
+  };
+
+  const outward = generateContourSeries(sourceRect, {
+    direction: 'outward',
+    steps: 3,
+    offsetPx: 10,
+    endFillColor: '#FF0000',
+  });
+  assert.equal(outward.length, 3);
+  // Outward contours ordered back-to-front (largest outer contour first)
+  assert.equal(outward[0].fill, '#ff0000');
+  const outerW = Math.max(...outward[0].points.map((p) => p.x)) - Math.min(...outward[0].points.map((p) => p.x));
+  const innerW = Math.max(...outward[2].points.map((p) => p.x)) - Math.min(...outward[2].points.map((p) => p.x));
+  assert.ok(outerW > innerW);
+
+  const dimObjects = createDimensionCalloutObjects({ x: 0, y: 0 }, { x: 96, y: 0 }, 'in', 'layer_1');
+  assert.equal(dimObjects.length, 6);
+  const textObj = dimObjects.find((o) => o.type === 'text') as VectorText | undefined;
+  assert.ok(textObj);
+  assert.ok(textObj!.text.includes('in'));
+  assert.equal(dimObjects.every((o) => o.groupId === textObj!.groupId), true);
+});
+
+
 
 
 

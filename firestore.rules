@@ -1,0 +1,335 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // Core primitives
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isOwner(ownerUid) {
+      return isSignedIn() && request.auth.uid == ownerUid;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    // Entity validation blueprints
+    function isValidUserPublic(data, userId) {
+      return data.keys().hasAll(['uid', 'displayName', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'displayName', 'photoUrl', 'workspacePreset', 'createdAt', 'updatedAt'])
+        && data.uid == request.auth.uid
+        && data.uid == userId
+        && isValidId(data.uid)
+        && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 120
+        && (!data.keys().hasAny(['photoUrl']) || (data.photoUrl is string && data.photoUrl.size() <= 512))
+        && (!data.keys().hasAny(['workspacePreset']) || data.workspacePreset in ['essentials', 'illustration', 'typography', 'print'])
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidUserPrivate(data, userId) {
+      return data.keys().hasAll(['uid', 'email', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'email', 'createdAt', 'updatedAt'])
+        && data.uid == request.auth.uid
+        && data.uid == userId
+        && isValidId(data.uid)
+        && data.email is string && data.email.size() >= 3 && data.email.size() <= 180
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidCloudProject(data) {
+      return data.keys().hasAll([
+          'ownerId',
+          'ownerName',
+          'title',
+          'schemaVersion',
+          'artboardSummary',
+          'objectCount',
+          'layerCount',
+          'collabRoomId',
+          'visibility',
+          'documentPayload',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId',
+          'ownerName',
+          'title',
+          'schemaVersion',
+          'artboardSummary',
+          'objectCount',
+          'layerCount',
+          'collabRoomId',
+          'visibility',
+          'documentPayload',
+          'createdAt',
+          'updatedAt'
+        ])
+        && isValidId(data.ownerId)
+        && data.ownerName is string && data.ownerName.size() >= 1 && data.ownerName.size() <= 120
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 140
+        && data.schemaVersion is number && data.schemaVersion >= 1 && data.schemaVersion <= 20
+        && data.artboardSummary is string && data.artboardSummary.size() >= 1 && data.artboardSummary.size() <= 64
+        && data.objectCount is number && data.objectCount >= 0 && data.objectCount <= 20000
+        && data.layerCount is number && data.layerCount >= 1 && data.layerCount <= 500
+        && data.collabRoomId is string && data.collabRoomId.size() >= 1 && data.collabRoomId.size() <= 64 && data.collabRoomId.matches('^[a-zA-Z0-9_\\-]+$')
+        && data.visibility in ['private', 'shared']
+        && data.documentPayload is map
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidVersionSnapshot(data, projectId) {
+      return data.keys().hasAll(['projectId', 'ownerId', 'label', 'reason', 'objectCount', 'documentPayload', 'createdAt'])
+        && data.keys().hasOnly(['projectId', 'ownerId', 'label', 'reason', 'objectCount', 'documentPayload', 'createdAt'])
+        && data.projectId == projectId
+        && isValidId(data.projectId)
+        && isValidId(data.ownerId)
+        && data.label is string && data.label.size() >= 1 && data.label.size() <= 100
+        && data.reason in ['manual', 'cloud-sync', 'restore']
+        && data.objectCount is number && data.objectCount >= 0 && data.objectCount <= 20000
+        && data.documentPayload is map
+        && data.createdAt is timestamp;
+    }
+
+    function isValidProjectMember(data, projectId, memberUid) {
+      return data.keys().hasAll(['projectId', 'memberUid', 'displayName', 'role', 'addedBy', 'createdAt'])
+        && data.keys().hasOnly(['projectId', 'memberUid', 'displayName', 'role', 'addedBy', 'createdAt'])
+        && data.projectId == projectId
+        && data.memberUid == memberUid
+        && isValidId(data.projectId)
+        && isValidId(data.memberUid)
+        && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 120
+        && data.role in ['editor', 'viewer']
+        && isValidId(data.addedBy)
+        && data.createdAt is timestamp;
+    }
+
+    function isValidSharedAsset(data) {
+      return data.keys().hasAll(['ownerId', 'authorName', 'assetType', 'name', 'category', 'visibility', 'tags', 'payload', 'downloads', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['ownerId', 'authorName', 'assetType', 'name', 'category', 'visibility', 'tags', 'payload', 'downloads', 'createdAt', 'updatedAt'])
+        && isValidId(data.ownerId)
+        && data.authorName is string && data.authorName.size() >= 1 && data.authorName.size() <= 100
+        && data.assetType in ['symbol', 'swatch_palette', 'graphic_style']
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 100
+        && data.category is string && data.category.size() >= 1 && data.category.size() <= 60
+        && data.visibility in ['public', 'private']
+        && data.tags is list && data.tags.size() <= 8
+        && (data.tags.size() == 0 || (data.tags[0] is string && data.tags[0].size() <= 32))
+        && data.payload is map
+        && data.downloads is number && data.downloads >= 0
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isProjectOwner(projectId) {
+      return isSignedIn()
+        && exists(/databases/$(database)/documents/cloudProjects/$(projectId))
+        && get(/databases/$(database)/documents/cloudProjects/$(projectId)).data.ownerId == request.auth.uid;
+    }
+
+    function isProjectEditor(projectId) {
+      return isSignedIn()
+        && exists(/databases/$(database)/documents/cloudProjects/$(projectId)/members/$(request.auth.uid))
+        && get(/databases/$(database)/documents/cloudProjects/$(projectId)/members/$(request.auth.uid)).data.role == 'editor';
+    }
+
+    function isProjectMember(projectId) {
+      return isSignedIn()
+        && exists(/databases/$(database)/documents/cloudProjects/$(projectId)/members/$(request.auth.uid));
+    }
+
+    // 1. User profiles (Public non-PII vs Isolated Private PII)
+    match /users/{userId} {
+      allow get: if isValidId(userId) && isSignedIn();
+      allow list: if isSignedIn() && existing().uid == request.auth.uid;
+      allow create: if isVerifiedUser()
+        && isValidId(userId)
+        && isOwner(userId)
+        && isValidUserPublic(incoming(), userId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isVerifiedUser()
+        && isValidId(userId)
+        && isOwner(userId)
+        && isValidUserPublic(incoming(), userId)
+        && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'photoUrl', 'workspacePreset', 'updatedAt'])
+        && incoming().uid == existing().uid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time;
+      allow delete: if isVerifiedUser() && isValidId(userId) && isOwner(userId);
+
+      match /private/{docId} {
+        allow get: if isValidId(userId) && isValidId(docId) && isOwner(userId);
+        allow list: if isOwner(userId);
+        allow create: if isVerifiedUser()
+          && isValidId(userId)
+          && isValidId(docId)
+          && isOwner(userId)
+          && isValidUserPrivate(incoming(), userId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time;
+        allow update: if isVerifiedUser()
+          && isValidId(userId)
+          && isValidId(docId)
+          && isOwner(userId)
+          && isValidUserPrivate(incoming(), userId)
+          && incoming().diff(existing()).affectedKeys().hasOnly(['email', 'updatedAt'])
+          && incoming().uid == existing().uid
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time;
+        allow delete: if isVerifiedUser() && isValidId(userId) && isValidId(docId) && isOwner(userId);
+      }
+    }
+
+    // 2. Cloud Projects + Subcollections (Versions & Members)
+    match /cloudProjects/{projectId} {
+      allow get: if isValidId(projectId) && isSignedIn()
+        && (existing().ownerId == request.auth.uid || existing().visibility == 'shared' || isProjectMember(projectId));
+      allow list: if isSignedIn()
+        && (existing().ownerId == request.auth.uid || existing().visibility == 'shared');
+      allow create: if isVerifiedUser()
+        && isValidId(projectId)
+        && isValidCloudProject(incoming())
+        && incoming().ownerId == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isVerifiedUser()
+        && isValidId(projectId)
+        && isValidCloudProject(incoming())
+        && (
+          (
+            isOwner(existing().ownerId)
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'ownerName',
+              'title',
+              'schemaVersion',
+              'artboardSummary',
+              'objectCount',
+              'layerCount',
+              'collabRoomId',
+              'visibility',
+              'documentPayload',
+              'updatedAt'
+            ])
+          ) || (
+            (existing().visibility == 'shared' || isProjectEditor(projectId))
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'title',
+              'artboardSummary',
+              'objectCount',
+              'layerCount',
+              'documentPayload',
+              'updatedAt'
+            ])
+          )
+        )
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time;
+      allow delete: if isVerifiedUser() && isValidId(projectId) && isOwner(existing().ownerId);
+
+      match /versions/{versionId} {
+        allow get: if isValidId(projectId) && isValidId(versionId) && isProjectOwner(projectId);
+        allow list: if isProjectOwner(projectId);
+        allow create: if isVerifiedUser()
+          && isValidId(projectId)
+          && isValidId(versionId)
+          && isValidVersionSnapshot(incoming(), projectId)
+          && incoming().ownerId == request.auth.uid
+          && incoming().createdAt == request.time
+          && isProjectOwner(projectId);
+        allow update: if false;
+        allow delete: if isVerifiedUser() && isValidId(projectId) && isValidId(versionId) && isProjectOwner(projectId);
+      }
+
+      match /members/{memberUid} {
+        allow get: if isValidId(projectId) && isValidId(memberUid)
+          && (isProjectOwner(projectId) || isOwner(memberUid));
+        allow list: if isProjectOwner(projectId);
+        allow create: if isVerifiedUser()
+          && isValidId(projectId)
+          && isValidId(memberUid)
+          && isValidProjectMember(incoming(), projectId, memberUid)
+          && incoming().addedBy == request.auth.uid
+          && incoming().createdAt == request.time
+          && isProjectOwner(projectId);
+        allow update: if isVerifiedUser()
+          && isValidId(projectId)
+          && isValidId(memberUid)
+          && isValidProjectMember(incoming(), projectId, memberUid)
+          && incoming().diff(existing()).affectedKeys().hasOnly(['role', 'displayName'])
+          && incoming().projectId == existing().projectId
+          && incoming().memberUid == existing().memberUid
+          && incoming().addedBy == existing().addedBy
+          && incoming().createdAt == existing().createdAt
+          && isProjectOwner(projectId);
+        allow delete: if isVerifiedUser() && isValidId(projectId) && isValidId(memberUid)
+          && (isProjectOwner(projectId) || isOwner(memberUid));
+      }
+    }
+
+    // 3. Shared Cloud Assets Library
+    match /sharedAssets/{assetId} {
+      allow get: if isValidId(assetId) && isSignedIn()
+        && (existing().visibility == 'public' || existing().ownerId == request.auth.uid);
+      allow list: if isSignedIn()
+        && (existing().visibility == 'public' || existing().ownerId == request.auth.uid);
+      allow create: if isVerifiedUser()
+        && isValidId(assetId)
+        && isValidSharedAsset(incoming())
+        && incoming().ownerId == request.auth.uid
+        && incoming().downloads == 0
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isVerifiedUser()
+        && isValidId(assetId)
+        && isValidSharedAsset(incoming())
+        && (
+          (
+            isOwner(existing().ownerId)
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'authorName',
+              'name',
+              'category',
+              'visibility',
+              'tags',
+              'payload',
+              'updatedAt'
+            ])
+            && incoming().downloads == existing().downloads
+          ) || (
+            existing().visibility == 'public'
+            && incoming().diff(existing()).affectedKeys().hasOnly(['downloads', 'updatedAt'])
+            && incoming().downloads == existing().downloads + 1
+          )
+        )
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time;
+      allow delete: if isVerifiedUser() && isValidId(assetId) && isOwner(existing().ownerId);
+    }
+  }
+}

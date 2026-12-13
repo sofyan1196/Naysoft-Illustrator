@@ -4,12 +4,13 @@ Dokumen ini merangkum seluruh fitur, shortcut, mesin geometri, format file, sert
 
 ---
 
-## 1. Alat Menggambar & Editing (32 Tool di Left ToolRail)
+## 1. Alat Menggambar & Editing (35 Tool di Left ToolRail)
 
 | Tool | Shortcut | Fungsi Utama |
 | --- | --- | --- |
 | **Selection Tool** | `V` | Seleksi tunggal/jamak (`Shift+Klik`), marquee drag, pindah, resize 8 arah, rotasi bebas, geser sudut (*Corner Radius* drag widget untuk persegi). |
 | **Direct Selection Tool** | `A` | Edit titik *anchor* Bezier, seret *handle* kurva (`handleIn` / `handleOut`), ubah *corner ↔ smooth*, tambah titik di segmen, hapus titik anchor. |
+| **Group Selection Tool** | `Shift+A` | Klik pertama memilih objek individu di dalam grup/nested group; klik kedua memilih seluruh anggota grup tanpa memecah grup (*Ungroup*). |
 | **Pen Tool (Bezier)** | `P` | Klik untuk segmen lurus, klik-seret untuk kurva Bezier kubik simetris, tutup path di titik awal atau double-click/Enter untuk selesai. |
 | **Curvature Tool** | `Shift+\`` | Menempatkan dan menyambung titik kurva Catmull-Rom halus secara instan tanpa menarik handle manual. |
 | **Pencil Smooth Tool** | `N` | Gambar bebas lalu disederhanakan & dihaluskan otomatis menjadi kurva Bezier (`simplifyAndSmoothPoints`). |
@@ -28,6 +29,7 @@ Dokumen ini merangkum seluruh fitur, shortcut, mesin geometri, format file, sert
 | **Symbol Sprayer Tool** | `Shift+S` | Menyemprotkan instance simbol vektor dari pustaka **Assets** ke kanvas dengan ukuran, rotasi, dan kepadatan dinamis. |
 | **Line Segment Tool** | `\` | Menggambar garis vektor lurus antar dua titik. |
 | **Rectangle Tool** | `M` | Membuat kotak/persegi panjang (tahan `Shift` untuk bujur sangkar, `Alt` dari titik tengah) dengan *Corner Radius* (`rx`). |
+| **Rounded Rectangle Tool** | `Shift+N` | Membuat persegi panjang sudut membulat instan dengan kalkulasi *Corner Radius* adaptif. |
 | **Ellipse Tool** | `L` | Membuat lingkaran/elips (tahan `Shift` untuk lingkaran sempurna). |
 | **Polygon Tool** | `G` | Membuat poligon simetris dengan jumlah sisi yang dapat diatur (`3–16` sisi). |
 | **Star Tool** | `S` | Membuat bentuk bintang vektor dengan rasio radius dalam & luar. |
@@ -37,6 +39,7 @@ Dokumen ini merangkum seluruh fitur, shortcut, mesin geometri, format file, sert
 | **Type on Path Tool** | `Shift+T` | Klik bentuk atau kurva vektor untuk menempelkan teks mengikuti garis path (*Offset*, *Flip Sisi*, *Align*). |
 | **Gradient Tool** | `U` | *Gradient Annotator* interaktif di kanvas untuk menggeser arah/sudut gradien langsung pada objek. |
 | **Eyedropper Tool** | `I` | Mengambil sampel warna Fill, Stroke, dan ketebalan garis dari objek mana saja di kanvas. |
+| **Measure & Dimension Tool** | `Shift+D` | Mengukur jarak, ΔX, ΔY, & sudut antar dua titik dengan *vertex snap* (`Shift` kunci 45°), serta menghasilkan objek garis dimensi CAD permanen sesuai unit dokumen. |
 | **Artboard Tool** | `Shift+O` | Menggeser posisi artboard, mengubah ukuran artboard di kanvas, atau menggambar artboard baru pada *pasteboard*. |
 | **Hand Tool** | `H` | Menggeser (*pan*) area kerja kanvas. |
 | **Zoom Tool** | `Z` | Memperbesar tampilan kanvas (`Klik`) atau memperkecil (`Alt+Klik`), plus zoom via scroll/tombol. |
@@ -93,12 +96,17 @@ Dokumen ini merangkum seluruh fitur, shortcut, mesin geometri, format file, sert
   - Penggaris atas & kiri (`Top/Left Rulers`); seret langsung dari penggaris untuk menurunkan **Cyan Guide** horizontal/vertikal ke kanvas.
   - Drag guide untuk menggeser, double-click untuk menghapus, atau atur lewat menu **Tampilan** (`Tampilkan Guides Ctrl+;`, `Kunci Guides`, `Hapus Semua Guides`).
 - **Smart Guides, Grid & Snap**:
-  - Penyelarasan magnetis otomatis ke tepi/tengah objek lain, pusat artboard, grid kanvas, serta Ruler Guides.
-- **Mode Outline Wireframe & Multi-Dokumen Tab**:
-  - Beralih antara mode pratinjau penuh dan wireframe (`Outline`), serta membuka/berpindah antar beberapa dokumen di tab atas (`ControlBar`).
-- **Manajemen Layer & Z-Order**:
+  - Penyelarasan magnetis otomatis ke tepi/tengah objek lain, pusat artboard, grid kanvas, Ruler Guides, **Snap to Pixel** (bulatkan ke kisi piksel penuh), dan **Snap to Point** (indikator *anchor snap* cyan).
+- **Mode Outline, Pixel Preview, Mode Presentasi & Kustomisasi Workspace**:
+  - Beralih antara pratinjau vektor, wireframe (**Outline**), **Pixel Preview** (`Ctrl+Alt+P`, anti-alias kisi piksel), serta **Mode Presentasi** (`Shift+F` layar penuh kanvas tanpa panel).
+  - Toolbar kiri dapat dikustomisasi (tampilkan/sembunyikan tool), tab panel **Inspector** dapat diatur ulang urutannya (drag-and-drop / tombol kiri-kanan) serta bagian-bagiannya bisa dilipat (*collapsible*), dan mendukung multi-dokumen tab.
+- **Susunan, Presisi Tata Letak & Transformasi (`src/vector/precisionTools.ts`)**:
   - Tambah layer, ganti nama (klik ganda), sembunyikan/tampilkan, kunci/buka kunci, serta daftar objek di tiap layer (lengkap dengan badge `Mask ·`, `Clip ·`, `Grup ·`).
   - Susunan 4 tingkat (`Paling Depan`, `Majukan +1`, `Mundurkan -1`, `Paling Belakang`), `Group` / `Ungroup`, `Flip Horizontal / Vertical`, `Konversi ke Path Bezier`, serta Perataan (`Align`) dengan opsi **Ke Artboard** atau **Ke Seleksi**.
+  - **Distribusi Objek & Jarak (`Distribute`)**: 8 mode distribusi (kiri/tengah/kanan/atas/tengah-V/bawah, jarak sama horizontal/vertikal) lengkap dengan input jarak tetap (*fixed spacing px*).
+  - **Transform Each (`Ctrl+Alt+Shift+D`)**: Transformasi skala, geser, rotasi, pantul (*reflect*), variasi acak (*Randomize*), dan duplikasi (*Copy*) secara mandiri di pusat masing-masing objek terpilih.
+  - **Power Duplicate (`Ctrl+D`)**: Mengulang delta posisi, skala, dan rotasi dari transformasi terakhir secara berantai saat menggandakan objek.
+  - **Kontur Konsentris**: Generator 1–12 lapis kontur keluar/dalam ala CorelDRAW lengkap dengan interpolasi warna akhir.
 - **Swatches, Spot Color & Manajemen Warna ICC (`src/vector/colorManagement.ts`)**:
   - Konversi kalibrasi **sRGB ↔ CIE XYZ (Bradford D65↔D50) ↔ CIE Lab ↔ CMYK** dengan profil ICC (`Coated FOGRA39`, `SWOP v2`, `Uncoated FOGRA29`, `Japan Color 2001`, `sRGB`), upload file `.icc`/`.icm` kustom, *Rendering Intent*, peringatan **Out-of-Gamut**, dan **Soft Proofing** (`Ctrl+Alt+Y`).
   - **Model Warna Lengkap**: Slider **CMYK**, **RGB**, **HSB**, **Grayscale**, Hex, plus opsi **Overprint Fill / Overprint Stroke** dengan simulasi *Overprint Preview*.
@@ -114,10 +122,11 @@ Dokumen ini merangkum seluruh fitur, shortcut, mesin geometri, format file, sert
 
 - **Import / Buka File (`src/vector/fileParsers.ts`)**:
   - `.AI` (PDF-stream terkompresi `FlateDecode` via `fflate`, maupun legacy PostScript + payload VektorAI lossless).
-  - `.SVG`, `.EPS`, `.PDF`, `.DXF` (AutoCAD R12+), `.PLT` (HPGL Cutting Plotter `SP1`/`SP2`), dan `.JSON` skema v2 (*drag-and-drop* ke kanvas atau lewat modal Buka File).
+  - `.SVG`, `.EPS`, `.PDF`, `.PSD` (pembaca biner `8BPS` RGB 8-bit berlapis maupun komposit ke gambar tersemat), `.CDR` (unpacking kontainer ZIP CorelDRAW berisi `.svg`/pratinjau serta pesan jujur untuk biner proprietary RIFF), `.DXF` (AutoCAD R12+), `.PLT` (HPGL Cutting Plotter `SP1`/`SP2`), dan `.JSON` skema v2 (*drag-and-drop* ke kanvas atau lewat modal Buka File).
   - Tersedia 3 file contoh bawaan untuk uji coba langsung.
 - **Ekspor (`src/vector/fileExporters.ts`)**:
   - **`.AI`**: Format PDF-kompatibel dengan layer, kurva Bezier, teks, opsi `/TrimBox`, `/BleedBox`, *Overprint* (`/GSop`), dan tanda cetak.
+  - **`.EPS`**: Eksportir **PostScript Level 2 (`EPSF-3.0`)** sejati dengan `%%BoundingBox`, `%%HiResBoundingBox`, `%AI5_BeginLayer`, kurva Bezier, dash/cap/join, dan teks.
   - **`.SVG`**: Standar vektor dengan `<defs>` gradien, `<filter>` efek, `<clipPath>`, `fill-rule` (`evenodd`/`nonzero`), `<tspan>`, dan `<g id="PrintMarks">` opsional.
   - **`.PDF` & `.PDF/X`**: PDF 1.4 vektor multi-halaman maupun **PDF/X-1a:2001** & **PDF/X-4** dengan *ICC OutputIntent*, `/TrimBox`, `/BleedBox`, dan *Mode Siap Cetak*.
   - **`.DXF` & `.PLT`**: Ekspor AutoCAD **`.dxf`** R12 POLYLINE untuk CNC/Laser, serta **`.plt`** HPGL (`40 unit/mm`, `SP1` CutContour, `SP2` Crease, opsi *CutContour-only*) untuk mesin plotter Roland/Mimaki/Graphtec.
@@ -128,9 +137,9 @@ Dokumen ini merangkum seluruh fitur, shortcut, mesin geometri, format file, sert
 
 ## 5. Daftar Pintasan Keyboard (Shortcuts)
 
-- **File & Edit**: `Ctrl+N` (Baru), `Ctrl+O` (Buka), `Ctrl+E` (Ekspor), `Ctrl+F` (Cari & Ganti Teks), `Ctrl+Z` (Undo), `Ctrl+Y` / `Ctrl+Shift+Z` (Redo), `Ctrl+X/C/V` (Cut/Copy/Paste), `Ctrl+Shift+V` (Paste in Place), `Ctrl+D` (Duplikat), `Ctrl+A` (Pilih Semua), `Ctrl+Shift+A` (Batal Pilih), `Del/Backspace` (Hapus), Panah (`+Shift` 10px) geser objek.
-- **Tool Lanjutan**: `Shift+M` (Shape Builder), `K` (Knife), `Shift+E` (Eraser), `B` (Brush Tool), `Shift+W` (Width Tool), `Shift+L` (Live Paint Tool), `W` (Blend Tool), `E` (Free Transform), `Shift+R` (Liquify), `Shift+U` (Gradient Mesh), `Shift+T` (Type on Path).
-- **Objek, Path, Teks & Susunan**: `Ctrl+G` (Group), `Ctrl+Shift+G` (Ungroup), `Ctrl+8` (Make Compound Path), `Ctrl+Alt+8` (Release Compound Path), `Ctrl+Shift+O` (Convert Text to Outlines), `Ctrl+Alt+B` (Make Live Blend), `Ctrl+J` (Join Selected Paths), `Ctrl+7` (Buat Clipping Mask), `Ctrl+Alt+7` (Lepas Clipping Mask), `Ctrl+Shift+]` / `Ctrl+]` / `Ctrl+[` / `Ctrl+Shift+[` (Susunan Z-order), `Ctrl+2` / `Ctrl+Alt+2` (Kunci / Buka Kunci).
+- **File & Edit**: `Ctrl+N` (Baru), `Ctrl+O` (Buka), `Ctrl+E` (Ekspor), `Ctrl+F` (Cari & Ganti Teks), `Ctrl+Z` (Undo), `Ctrl+Y` / `Ctrl+Shift+Z` (Redo), `Ctrl+X/C/V` (Cut/Copy/Paste), `Ctrl+Shift+V` (Paste in Place), `Ctrl+D` (Duplikat / Power Duplicate), `Ctrl+A` (Pilih Semua), `Ctrl+Shift+A` (Batal Pilih), `Del/Backspace` (Hapus), Panah (`+Shift` 10px) geser objek.
+- **Tool Lanjutan**: `Shift+M` (Shape Builder), `K` (Knife), `Shift+E` (Eraser), `B` (Brush Tool), `Shift+W` (Width Tool), `Shift+L` (Live Paint Tool), `W` (Blend Tool), `E` (Free Transform), `Shift+R` (Liquify), `Shift+U` (Gradient Mesh), `Shift+T` (Type on Path), `Shift+D` (Measure & Dimension).
+- **Objek, Path, Teks & Susunan**: `Ctrl+G` (Group), `Ctrl+Shift+G` (Ungroup), `Ctrl+Alt+Shift+D` (Transform Each), `Ctrl+8` (Make Compound Path), `Ctrl+Alt+8` (Release Compound Path), `Ctrl+Shift+O` (Convert Text to Outlines), `Ctrl+Alt+B` (Make Live Blend), `Ctrl+J` (Join Selected Paths), `Ctrl+7` (Buat Clipping Mask), `Ctrl+Alt+7` (Lepas Clipping Mask), `Ctrl+Shift+]` / `Ctrl+]` / `Ctrl+[` / `Ctrl+Shift+[` (Susunan Z-order), `Ctrl+2` / `Ctrl+Alt+2` (Kunci / Buka Kunci).
 - **Tampilan & Warna**: `Ctrl+0` (Sesuaikan Layar), `Ctrl+;` (Tampilkan/Sembunyikan Guides), `Ctrl+Alt+Y` (Toggle Soft Proofing ICC), `X` (Tukar Fill/Stroke), `D` (Reset Hitam/Putih), `/` (Hapus Warna Aktif).
 
 ---
@@ -154,19 +163,21 @@ Dokumen ini merangkum seluruh fitur, shortcut, mesin geometri, format file, sert
 - `src/vector/colorManagement.ts` & `src/vector/prepress.ts`: Engine manajemen warna ICC Lab/CMYK beserta LUT parser `mft1`/`mft2`/`mAB `, `.icc`/`.icm` & `.ase`, Global/Spot swatches (`CutContour`), Color Harmony, Separations, unit cetak, & Preflight Checker.
 - `src/vector/assets.ts`, `src/vector/imageTrace.ts`, & `src/vector/documentSerializer.ts`: Pustaka Symbol/Pattern/Graphic Style, bitmap-to-vector Image Trace, & migrator skema v2.
 - `src/vector/spatialIndex.ts`, `src/vector/workspaceStorage.ts`, `src/vector/vectorWorker.ts`, `src/vector/workerClient.ts`, & `src/vector/workerHandler.ts`: Quadtree spatial indexing, Viewport Culling, IndexedDB autosave + snapshot recovery, & WebWorker background pipeline.
-- `src/vector/printSign.ts`, `src/vector/barcodeQr.ts`, & `src/vector/pluginApi.ts`: CutContour Spot Overprint, Step-and-Repeat & Auto-Nesting 2D bin-packing, 4 template Die-Line kemasan parametrik, generator Barcode (`Code 128B` / `EAN-13`) & QR Code (`ISO/IEC 18004` Reed-Solomon) vektor murni, & Plugin API sandbox.
+- `src/vector/printSign.ts`, `src/vector/barcodeQr.ts`, `src/vector/pluginApi.ts`, & `src/vector/precisionTools.ts`: CutContour Spot Overprint, Step-and-Repeat & Auto-Nesting 2D bin-packing, 4 template Die-Line kemasan parametrik, generator Barcode (`Code 128B` / `EAN-13`) & QR Code (`ISO/IEC 18004` Reed-Solomon) vektor murni, Plugin API + Katalog Ekstensi, serta Presisi Tata Letak (**Distribute**, **Transform Each**, **Power Duplicate**, **Kontur Konsentris**, & **CAD Dimension Callouts**).
+- `src/vector/firebaseClient.ts`, `src/vector/cloudWorkspace.ts`, `src/vector/collabSync.ts`, `src/vector/collabClient.ts`, & `server.ts`: Autentikasi Google Firebase, Cloud Sync & Backup Riwayat Versi Firestore, Pustaka Aset Cloud Bersama, serta server Express + WebSocket (`/ws/collab`) untuk kolaborasi live & kursor multi-pengguna.
 - `src/vector/samples.ts`: Dokumen pemula (*Poster Geometris Nusantara*) & sampel file uji.
-- `src/vector/vector.test.ts`: Unit test (`node:test`) menyeluruh untuk seluruh modul vektor.
-- `src/components/`: `TopBar.tsx`, `ControlBar.tsx`, `ToolRail.tsx`, `ArtboardCanvas.tsx`, `InspectorPanel.tsx`, `FileModals.tsx`, `TypeModals.tsx`, `PrepressModals.tsx`, `AssetsTraceModal.tsx`, `WorkspaceModals.tsx`, `RecoveryPerformanceModal.tsx`, dan `PrintSignPluginModals.tsx`.
+- `src/vector/vector.test.ts` & `firestore.rules.test.ts`: Unit test (`node:test`) menyeluruh untuk seluruh modul vektor & aturan keamanan Firestore.
+- `src/components/`: `TopBar.tsx`, `ControlBar.tsx`, `ToolRail.tsx`, `ArtboardCanvas.tsx`, `InspectorPanel.tsx`, `FileModals.tsx`, `TypeModals.tsx`, `PrepressModals.tsx`, `AssetsTraceModal.tsx`, `WorkspaceModals.tsx`, `RecoveryPerformanceModal.tsx`, `PrintSignPluginModals.tsx`, `CloudCollabModal.tsx`, `TransformEachModal.tsx`, dan `ErrorBoundary.tsx`.
 
 ---
 
-## 7. Ringkasan Status Implementasi (Fase 0–10 Selesai)
+## 7. Ringkasan Status Implementasi (Fase 0–11 Selesai 100%)
 
-Seluruh **Fase 0 hingga Fase 10** telah selesai diimplementasikan dan terverifikasi (`60/60` unit test `node:test`, kompilasi `vite build`, dan typecheck `tsc --noEmit` nol error):
-1. **Fase 1–5**: Mesin Vektor Inti, Artistic Tools (`Width`/`Brush`/`Live Paint`), Distortion & Gradient Mesh, Tipografi Profesional, serta Color Management & Prepress Print.
-2. **Fase 6**: Asset Library (`Symbol`/`Graphic Style`/`Pattern Maker`), Image Trace, & Skema Dokumen v2.
-3. **Fase 7**: UI/UX Top Menu 9 Kategori, Command Search (`Ctrl+K`), Workspace Presets, Theme Light/Dark, Tool `Curvature`/`Blob Brush`/`Spiral`, serta ekspor `.PDF/X`, `.DXF`, `.JPG`, & `.TIFF`.
-4. **Fase 8**: Quadtree Spatial Indexing, Viewport Culling, IndexedDB Snapshot/Crash Recovery, History Depth, & WebWorker compute.
-5. **Fase 9**: Spot `CutContour` + `DieCut`, Step-and-Repeat & Auto-Nesting, 4 Template Die-Line Kemasan, ICC LUT `A2B0`/`B2A0`, & Plugin API Sandbox.
-6. **Fase 10**: Ekspor & Impor Plotter HPGL `.PLT`, Generator Barcode (`Code 128B`/`EAN-13`) & QR Code (`ISO/IEC 18004`) Vektor Murni, Audit Overprint CutContour di Preflight, & Sinkronisasi Dokumentasi.
+Seluruh **Fase 0 hingga Fase 11** telah selesai diimplementasikan dan terverifikasi unit test (`node:test`), kompilasi `vite build`, `tsc --noEmit`, dan audit ESLint aturan Firestore:
+1. **Fase 0–5**: Audit fondasi, Mesin Vektor Inti, Artistic Tools (`Width`/`Brush`/`Live Paint`), Distortion & Gradient Mesh, Tipografi Profesional, serta Color Management & Prepress Print.
+2. **Fase 6**: Asset Library (`Symbol`/`Graphic Style`/`Pattern Maker`), Image Trace, Skema Dokumen v2, ekspor `.EPS` PostScript Level 2, serta impor `.PSD` layer (`8BPS`) dan `.CDR` (kontainer ZIP/SVG).
+3. **Fase 7**: UI/UX Top Menu 9 Kategori, Command Search (`Ctrl+K`), Workspace Presets, Dark/Light Theme, **Group Selection (`Shift+A`)**, **Rounded Rectangle (`Shift+N`)**, **Pixel Preview**, **Snap to Pixel / Snap to Point**, **Mode Presentasi (`Shift+F`)**, **Custom Toolbar**, Panel Inspector **Reorderable & Collapsible**, serta ekspor `.PDF/X`, `.DXF`, `.JPG`, & `.TIFF`.
+4. **Fase 8**: Quadtree Spatial Indexing, Viewport Culling, IndexedDB Snapshot/Crash Recovery, History Depth, & WebWorker compute (termasuk worker `.eps`).
+5. **Fase 9 (Platform, Cloud Sync & Kolaborasi Live)**: Autentikasi Google & **Cloud Sync** Firestore (`cloudProjects`), **Version History Backup Cloud** (`/versions`), **Pustaka Aset Cloud Bersama** (`sharedAssets`), **Kolaborasi Live Multi-Pengguna Real-Time** via WebSocket (`server.ts` `/ws/collab` + kursor & seleksi live di kanvas), **Plugin API Sandbox + Katalog Ekstensi**, serta fitur **Print & Sign** (`CutContour`, Step-and-Repeat & Auto-Nesting, 4 Template Die-Line Kemasan, ICC LUT `A2B0`/`B2A0`).
+6. **Fase 10**: Ekspor & Impor Plotter HPGL `.PLT`, Generator Barcode (`Code 128B`/`EAN-13`) & QR Code (`ISO/IEC 18004`) Vektor Murni, Audit Overprint `CutContour` di Preflight, & Sinkronisasi Dokumentasi.
+7. **Fase 11 (Presisi Tata Letak, Transform Each, Power Duplicate & Dimensi CAD)**: 8 mode **Distribusi Objek** + jarak tetap (`px`), dialog **Transform Each (`Ctrl+Alt+Shift+D`)** dengan Randomize & Copy, **Power Duplicate (`Ctrl+D`)** berantai, generator **Kontur Konsentris** multi-langkah dengan gradasi warna, serta **Measure & Dimension Tool (`Shift+D`)** beserta pembuatan objek Garis Dimensi CAD permanen.

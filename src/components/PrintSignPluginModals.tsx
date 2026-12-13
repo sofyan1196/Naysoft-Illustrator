@@ -25,6 +25,7 @@ import {
 } from '../vector/barcodeQr';
 import {
   BUILTIN_PLUGINS,
+  MARKETPLACE_PLUGINS,
   SAMPLE_CUSTOM_PLUGIN_CODE,
   VektorPluginManifest,
 } from '../vector/pluginApi';
@@ -902,6 +903,7 @@ export const PluginManagerModal: React.FC<PluginManagerModalProps> = ({
   onRunPlugin,
 }) => {
   const [selectedId, setSelectedId] = useState<string>(BUILTIN_PLUGINS[0].id);
+  const [viewMode, setViewMode] = useState<'installed' | 'marketplace'>('installed');
   const [editingNew, setEditingNew] = useState<boolean>(false);
   const [draftName, setDraftName] = useState<string>('Plugin Bingkai Otomatis');
   const [draftDesc, setDraftDesc] = useState<string>('Membuat bingkai pembatas rapi di sekitar objek terpilih.');
@@ -909,7 +911,10 @@ export const PluginManagerModal: React.FC<PluginManagerModalProps> = ({
   const [statusFeedback, setStatusFeedback] = useState<{ ok: boolean; text: string } | null>(null);
 
   const allPlugins = [...BUILTIN_PLUGINS, ...customPlugins];
-  const selectedPlugin = allPlugins.find((p) => p.id === selectedId) ?? BUILTIN_PLUGINS[0];
+  const selectedPlugin =
+    allPlugins.find((p) => p.id === selectedId) ??
+    MARKETPLACE_PLUGINS.find((p) => p.id === selectedId) ??
+    BUILTIN_PLUGINS[0];
 
   useEffect(() => {
     if (isOpen) setStatusFeedback(null);
@@ -918,6 +923,7 @@ export const PluginManagerModal: React.FC<PluginManagerModalProps> = ({
   if (!isOpen) return null;
 
   const handleCreateNew = () => {
+    setViewMode('installed');
     setEditingNew(true);
     setDraftName('Otomasi Kustom Baru');
     setDraftDesc('Skrip otomasi VektorAI Studio API');
@@ -960,10 +966,10 @@ export const PluginManagerModal: React.FC<PluginManagerModalProps> = ({
             <Code2 className="w-4 h-4 text-[#A855F7]" />
             <div>
               <h2 className="text-sm font-semibold text-white">
-                Plugin API &amp; Otomasi Studio
+                Plugin API, Otomasi &amp; Katalog Ekstensi
               </h2>
               <p className="text-[11px] text-[#9CA3AF]">
-                Jalankan plugin produksi bawaan atau tulis skrip otomasi JavaScript (mendukung Undo/Redo atomik)
+                Jalankan plugin bawaan, pasang ekstensi dari katalog, atau tulis skrip JavaScript (Undo/Redo atomik)
               </p>
             </div>
           </div>
@@ -980,9 +986,33 @@ export const PluginManagerModal: React.FC<PluginManagerModalProps> = ({
         <div className="flex-1 min-h-0 grid grid-cols-1 md:grid-cols-12">
           {/* Left sidebar list */}
           <div className="md:col-span-5 border-b md:border-b-0 md:border-r border-[#32353D] p-3 overflow-y-auto space-y-2 bg-[#17181C]">
+            <div className="grid grid-cols-2 gap-1 bg-[#141518] p-1 rounded-lg border border-[#2A2D34]">
+              <button
+                type="button"
+                onClick={() => setViewMode('installed')}
+                className={`py-1 rounded text-[11px] font-medium transition-colors ${
+                  viewMode === 'installed' ? 'bg-[#2A2D34] text-white' : 'text-[#9CA3AF] hover:text-white'
+                }`}
+              >
+                Terpasang ({allPlugins.length})
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setViewMode('marketplace');
+                  setEditingNew(false);
+                }}
+                className={`py-1 rounded text-[11px] font-medium transition-colors ${
+                  viewMode === 'marketplace' ? 'bg-[#2A2D34] text-white' : 'text-[#9CA3AF] hover:text-white'
+                }`}
+              >
+                Katalog ({MARKETPLACE_PLUGINS.length})
+              </button>
+            </div>
+
             <div className="flex items-center justify-between px-1">
               <span className="text-[10px] font-semibold uppercase tracking-wider text-[#9CA3AF]">
-                Daftar Plugin ({allPlugins.length})
+                {viewMode === 'installed' ? 'Daftar Plugin Aktif' : 'Katalog Ekstensi Siap Pasang'}
               </span>
               <button
                 type="button"
@@ -993,71 +1023,131 @@ export const PluginManagerModal: React.FC<PluginManagerModalProps> = ({
               </button>
             </div>
 
-            {allPlugins.map((plg) => {
-              const active = !editingNew && selectedPlugin.id === plg.id;
-              return (
-                <div
-                  key={plg.id}
-                  onClick={() => {
-                    setEditingNew(false);
-                    setSelectedId(plg.id);
-                    setDraftName(plg.name);
-                    setDraftDesc(plg.description);
-                    setDraftCode(plg.code);
-                    setStatusFeedback(null);
-                  }}
-                  className={`p-2.5 rounded-lg border cursor-pointer transition-colors ${
-                    active
-                      ? 'bg-[#25272C] border-[#A855F7]/70 text-white'
-                      : 'bg-[#1C1D21] border-[#32353D] text-[#D1D5DB] hover:border-[#4B5563]'
-                  }`}
-                >
-                  <div className="flex items-start justify-between gap-2">
-                    <div className="min-w-0">
-                      <div className="text-xs font-medium truncate">{plg.name}</div>
-                      <div className="text-[10px] text-[#9CA3AF] mt-0.5 line-clamp-2">
-                        {plg.description}
+            {viewMode === 'marketplace' &&
+              MARKETPLACE_PLUGINS.map((ext) => {
+                const alreadyInstalled = customPlugins.some(
+                  (c) => c.id === ext.id || c.name === ext.name
+                );
+                return (
+                  <div
+                    key={ext.id}
+                    onClick={() => {
+                      setEditingNew(false);
+                      setSelectedId(ext.id);
+                      setStatusFeedback(null);
+                    }}
+                    className={`p-2.5 rounded-lg border cursor-pointer transition-colors ${
+                      selectedPlugin.id === ext.id
+                        ? 'bg-[#25272C] border-[#A855F7]/70 text-white'
+                        : 'bg-[#1C1D21] border-[#32353D] text-[#D1D5DB] hover:border-[#4B5563]'
+                    }`}
+                  >
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="min-w-0">
+                        <div className="text-xs font-medium truncate">{ext.name}</div>
+                        <div className="text-[10px] text-[#9CA3AF] mt-0.5 line-clamp-2">
+                          {ext.description}
+                        </div>
                       </div>
+                      <span className="shrink-0 text-[10px] px-1.5 py-0.5 rounded bg-[#141518] border border-[#32353D] text-[#38BDF8]">
+                        {ext.category}
+                      </span>
                     </div>
-                    <span className="shrink-0 text-[10px] px-1.5 py-0.5 rounded bg-[#141518] border border-[#32353D] text-[#C084FC]">
-                      {plg.category}
-                    </span>
+                    <div className="mt-2 flex items-center justify-between gap-2">
+                      <span className="text-[10px] text-[#6B7280]">
+                        {ext.author} · v{ext.version}
+                      </span>
+                      <button
+                        type="button"
+                        disabled={alreadyInstalled}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          onSaveCustomPlugin({ ...ext, builtin: false });
+                          setViewMode('installed');
+                          setSelectedId(ext.id);
+                          setDraftName(ext.name);
+                          setDraftDesc(ext.description);
+                          setDraftCode(ext.code);
+                          setStatusFeedback({
+                            ok: true,
+                            text: `Ekstensi "${ext.name}" berhasil dipasang ke daftar plugin.`,
+                          });
+                        }}
+                        className="px-2.5 py-1 rounded bg-emerald-600 hover:bg-emerald-500 disabled:bg-[#25272C] disabled:text-[#6B7280] text-white text-[11px] font-medium"
+                      >
+                        {alreadyInstalled ? 'Terpasang' : 'Pasang'}
+                      </button>
+                    </div>
                   </div>
-                  <div className="mt-2 flex items-center justify-between gap-2">
-                    <span className="text-[10px] text-[#6B7280]">
-                      {plg.builtin ? 'Bawaan Studio' : 'Plugin Kustom'} · v{plg.version}
-                    </span>
-                    <div className="flex items-center gap-1">
-                      {!plg.builtin && (
+                );
+              })}
+
+            {viewMode === 'installed' &&
+              allPlugins.map((plg) => {
+                const active = !editingNew && selectedPlugin.id === plg.id;
+                return (
+                  <div
+                    key={plg.id}
+                    onClick={() => {
+                      setEditingNew(false);
+                      setSelectedId(plg.id);
+                      setDraftName(plg.name);
+                      setDraftDesc(plg.description);
+                      setDraftCode(plg.code);
+                      setStatusFeedback(null);
+                    }}
+                    className={`p-2.5 rounded-lg border cursor-pointer transition-colors ${
+                      active
+                        ? 'bg-[#25272C] border-[#A855F7]/70 text-white'
+                        : 'bg-[#1C1D21] border-[#32353D] text-[#D1D5DB] hover:border-[#4B5563]'
+                    }`}
+                  >
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="min-w-0">
+                        <div className="text-xs font-medium truncate">{plg.name}</div>
+                        <div className="text-[10px] text-[#9CA3AF] mt-0.5 line-clamp-2">
+                          {plg.description}
+                        </div>
+                      </div>
+                      <span className="shrink-0 text-[10px] px-1.5 py-0.5 rounded bg-[#141518] border border-[#32353D] text-[#C084FC]">
+                        {plg.category}
+                      </span>
+                    </div>
+                    <div className="mt-2 flex items-center justify-between gap-2">
+                      <span className="text-[10px] text-[#6B7280]">
+                        {plg.builtin ? 'Bawaan Studio' : 'Plugin Kustom'} · v{plg.version}
+                      </span>
+                      <div className="flex items-center gap-1">
+                        {!plg.builtin && (
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              onDeleteCustomPlugin(plg.id);
+                              setSelectedId(BUILTIN_PLUGINS[0].id);
+                            }}
+                            title="Hapus plugin kustom"
+                            className="p-1 rounded text-[#9CA3AF] hover:text-red-400"
+                          >
+                            <Trash2 className="w-3 h-3" />
+                          </button>
+                        )}
                         <button
                           type="button"
                           onClick={(e) => {
                             e.stopPropagation();
-                            onDeleteCustomPlugin(plg.id);
-                            setSelectedId(BUILTIN_PLUGINS[0].id);
+                            const res = onRunPlugin(plg);
+                            setStatusFeedback({ ok: res.ok, text: res.notice });
                           }}
-                          title="Hapus plugin kustom"
-                          className="p-1 rounded text-[#9CA3AF] hover:text-red-400"
+                          className="px-2 py-1 rounded bg-[#2F80ED] hover:bg-[#2563EB] text-white text-[11px] font-medium flex items-center gap-1"
                         >
-                          <Trash2 className="w-3 h-3" />
+                          <Play className="w-3 h-3" /> Jalankan
                         </button>
-                      )}
-                      <button
-                        type="button"
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          const res = onRunPlugin(plg);
-                          setStatusFeedback({ ok: res.ok, text: res.notice });
-                        }}
-                        className="px-2 py-1 rounded bg-[#2F80ED] hover:bg-[#2563EB] text-white text-[11px] font-medium flex items-center gap-1"
-                      >
-                        <Play className="w-3 h-3" /> Jalankan
-                      </button>
+                      </div>
                     </div>
                   </div>
-                </div>
-              );
-            })}
+                );
+              })}
           </div>
 
           {/* Right editor / inspector */}

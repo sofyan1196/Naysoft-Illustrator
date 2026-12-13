@@ -14,6 +14,7 @@ import {
   Minus,
   MousePointer,
   MousePointer2,
+  MousePointerClick,
   MoveHorizontal,
   PaintBucket,
   Paintbrush,
@@ -21,12 +22,14 @@ import {
   Pencil,
   Pipette,
   RotateCw,
+  Ruler,
   Scaling,
   Scissors,
   Search,
   Slice,
   Spline,
   Square,
+  SquareRoundCorner,
   Stamp,
   Star,
   Type,
@@ -45,6 +48,7 @@ interface ToolRailProps {
   onSwapFillStroke: () => void;
   onResetColors: () => void;
   onClearActiveColor: () => void;
+  hiddenTools?: ToolId[];
 }
 
 const TOOL_GROUPS: Array<{
@@ -56,6 +60,7 @@ const TOOL_GROUPS: Array<{
     items: [
       { id: 'select', label: 'Selection Tool (V)', icon: <MousePointer className="w-4 h-4" /> },
       { id: 'direct', label: 'Direct Selection Tool (A)', icon: <MousePointer2 className="w-4 h-4" /> },
+      { id: 'groupSelect', label: 'Group Selection Tool (Shift+A)', icon: <MousePointerClick className="w-4 h-4" /> },
     ],
   },
   {
@@ -73,6 +78,7 @@ const TOOL_GROUPS: Array<{
     items: [
       { id: 'line', label: 'Line Segment Tool (\\)', icon: <Minus className="w-4 h-4 -rotate-45" /> },
       { id: 'rect', label: 'Rectangle Tool (M)', icon: <Square className="w-4 h-4" /> },
+      { id: 'roundedRect', label: 'Rounded Rectangle Tool (Shift+N)', icon: <SquareRoundCorner className="w-4 h-4" /> },
       { id: 'ellipse', label: 'Ellipse Tool (L)', icon: <Circle className="w-4 h-4" /> },
       { id: 'polygon', label: 'Polygon Tool (G)', icon: <Hexagon className="w-4 h-4" /> },
       { id: 'star', label: 'Star Tool (S)', icon: <Star className="w-4 h-4" /> },
@@ -108,6 +114,7 @@ const TOOL_GROUPS: Array<{
       { id: 'gradient', label: 'Gradient Tool (U)', icon: <Blend className="w-4 h-4" /> },
       { id: 'gradientMesh', label: 'Gradient Mesh Tool (Shift+U)', icon: <Grid3X3 className="w-4 h-4" /> },
       { id: 'eyedropper', label: 'Eyedropper Tool (I)', icon: <Pipette className="w-4 h-4" /> },
+      { id: 'measure', label: 'Measure & Dimension Tool (Shift+D)', icon: <Ruler className="w-4 h-4" /> },
       { id: 'artboard', label: 'Artboard Tool (Shift+O)', icon: <Crop className="w-4 h-4" /> },
       { id: 'hand', label: 'Hand Tool Pan (H)', icon: <Hand className="w-4 h-4" /> },
       { id: 'zoom', label: 'Zoom Tool (Z)', icon: <Search className="w-4 h-4" /> },
@@ -125,42 +132,48 @@ export const ToolRail: React.FC<ToolRailProps> = ({
   onSwapFillStroke,
   onResetColors,
   onClearActiveColor,
+  hiddenTools = [],
 }) => {
+  const hiddenSet = new Set(hiddenTools);
   return (
     <aside
       aria-label="Alat Menggambar Vektor"
       className="w-12 sm:w-[70px] bg-[#1C1D21] border-r border-[#32353D] flex flex-col items-center py-2 justify-between shrink-0 select-none z-20 overflow-y-auto"
     >
       <div className="w-full px-1.5 space-y-2">
-        {TOOL_GROUPS.map((grp, gIdx) => (
-          <div key={grp.title} className={gIdx > 0 ? 'pt-1.5 border-t border-[#2A2D34]' : ''}>
-            <div className="hidden sm:block text-[8px] uppercase tracking-wider text-[#6B7280] text-center mb-1 truncate">
-              {grp.title}
+        {TOOL_GROUPS.map((grp, gIdx) => {
+          const visibleItems = grp.items.filter((t) => !hiddenSet.has(t.id) || t.id === activeTool);
+          if (visibleItems.length === 0) return null;
+          return (
+            <div key={grp.title} className={gIdx > 0 ? 'pt-1.5 border-t border-[#2A2D34]' : ''}>
+              <div className="hidden sm:block text-[8px] uppercase tracking-wider text-[#6B7280] text-center mb-1 truncate">
+                {grp.title}
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-1">
+                {visibleItems.map((tool) => {
+                  const isActive = activeTool === tool.id;
+                  return (
+                    <button
+                      key={tool.id}
+                      type="button"
+                      aria-label={tool.label}
+                      title={tool.label}
+                      aria-pressed={isActive}
+                      onClick={() => onSelectTool(tool.id)}
+                      className={`h-7 rounded flex items-center justify-center transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2F80ED] ${
+                        isActive
+                          ? 'bg-[#2F80ED] text-white shadow-sm'
+                          : 'text-[#9CA3AF] hover:bg-[#2A2D34] hover:text-[#F3F4F6]'
+                      }`}
+                    >
+                      {tool.icon}
+                    </button>
+                  );
+                })}
+              </div>
             </div>
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-1">
-              {grp.items.map((tool) => {
-                const isActive = activeTool === tool.id;
-                return (
-                  <button
-                    key={tool.id}
-                    type="button"
-                    aria-label={tool.label}
-                    title={tool.label}
-                    aria-pressed={isActive}
-                    onClick={() => onSelectTool(tool.id)}
-                    className={`h-7 rounded flex items-center justify-center transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2F80ED] ${
-                      isActive
-                        ? 'bg-[#2F80ED] text-white shadow-sm'
-                        : 'text-[#9CA3AF] hover:bg-[#2A2D34] hover:text-[#F3F4F6]'
-                    }`}
-                  >
-                    {tool.icon}
-                  </button>
-                );
-              })}
-            </div>
-          </div>
-        ))}
+          );
+        })}
       </div>
 
       {/* Classic Illustrator Fill / Stroke Box + None */}

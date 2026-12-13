@@ -2,7 +2,6 @@ import React, { useRef, useState } from 'react';
 import {
   AlertCircle,
   Download,
-  FileCode2,
   FileImage,
   FileText,
   FolderOpen,
@@ -64,7 +63,7 @@ export const OpenFileModal: React.FC<OpenFileModalProps> = ({
               Buka File Adobe Illustrator & Vektor
             </h2>
             <p className="text-xs text-[#9CA3AF] mt-0.5">
-              Mendukung file .AI (PDF-stream &amp; Legacy PostScript), .SVG, .EPS, .PDF, .DXF, .PLT, dan .JSON
+              Mendukung file .AI, .SVG, .EPS, .PDF, .DXF, .PLT, .PSD (Layer), .CDR (SVG Package), &amp; .JSON
             </p>
           </div>
           <button
@@ -105,15 +104,15 @@ export const OpenFileModal: React.FC<OpenFileModalProps> = ({
           >
             <Upload className="w-8 h-8 text-[#FF9A00] mx-auto mb-2.5" />
             <p className="text-sm font-medium text-[#F3F4F6]">
-              Seret file .AI, .SVG, .EPS, .PDF, .DXF, atau .PLT ke sini
+              Seret file .AI, .SVG, .EPS, .PDF, .DXF, .PLT, atau .PSD ke sini
             </p>
             <p className="text-xs text-[#9CA3AF] mt-1 mb-4">
-              Semua path Bezier, layer, warna RGB/CMYK, dan teks akan dikonversi ke kanvas yang bisa diedit
+              Semua path Bezier, layer, warna RGB/CMYK, layer PSD, dan teks akan dikonversi ke kanvas yang bisa diedit
             </p>
             <input
               ref={inputRef}
               type="file"
-              accept=".ai,.svg,.eps,.pdf,.dxf,.plt,.json,image/svg+xml,application/pdf,application/postscript,application/dxf"
+              accept=".ai,.svg,.eps,.pdf,.dxf,.plt,.psd,.cdr,.json,image/svg+xml,application/pdf,application/postscript,application/dxf,image/vnd.adobe.photoshop"
               onChange={(e) => void handleFiles(e.target.files)}
               className="hidden"
             />
@@ -180,6 +179,7 @@ export const OpenFileModal: React.FC<OpenFileModalProps> = ({
 export type ExportFormatId =
   | 'ai'
   | 'svg'
+  | 'eps'
   | 'pdf'
   | 'pdfx'
   | 'dxf'
@@ -285,27 +285,47 @@ export const ExportModal: React.FC<ExportModalProps> = ({
             <Download className="w-4 h-4 text-[#9CA3AF]" />
           </button>
 
-          <button
-            type="button"
-            onClick={() => {
-              onExport('svg', 2, printOpts);
-              onClose();
-            }}
-            className="w-full p-3 rounded-lg bg-[#23252B] hover:bg-[#2B2E36] border border-[#32353D] hover:border-[#2F80ED]/60 flex items-center justify-between text-left transition-colors"
-          >
-            <div className="flex items-center gap-3">
-              <div className="w-9 h-9 rounded-md bg-[#17253B] border border-[#2F80ED]/40 flex items-center justify-center text-[#60A5FA]">
-                <FileCode2 className="w-4 h-4" />
-              </div>
-              <div>
-                <div className="text-sm font-medium text-white">Scalable Vector Graphics (.svg)</div>
-                <div className="text-xs text-[#9CA3AF]">
-                  Standar web &amp; cetak vektor dengan grup layer terpisah
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+            <button
+              type="button"
+              onClick={() => {
+                onExport('svg', 2, printOpts);
+                onClose();
+              }}
+              className="p-3 rounded-lg bg-[#23252B] hover:bg-[#2B2E36] border border-[#32353D] hover:border-[#2F80ED]/60 flex items-center justify-between text-left transition-colors"
+            >
+              <div className="flex items-center gap-2.5">
+                <div className="w-9 h-9 rounded-md bg-[#17253B] border border-[#2F80ED]/40 flex items-center justify-center text-[#60A5FA] font-bold text-[11px] shrink-0">
+                  SVG
+                </div>
+                <div>
+                  <div className="text-xs font-medium text-white">Vektor SVG (.svg)</div>
+                  <div className="text-[10px] text-[#9CA3AF]">Standar web &amp; editor vektor</div>
                 </div>
               </div>
-            </div>
-            <Download className="w-4 h-4 text-[#9CA3AF]" />
-          </button>
+              <Download className="w-3.5 h-3.5 text-[#9CA3AF]" />
+            </button>
+
+            <button
+              type="button"
+              onClick={() => {
+                onExport('eps', 2, printOpts);
+                onClose();
+              }}
+              className="p-3 rounded-lg bg-[#23252B] hover:bg-[#2B2E36] border border-[#32353D] hover:border-purple-500/60 flex items-center justify-between text-left transition-colors"
+            >
+              <div className="flex items-center gap-2.5">
+                <div className="w-9 h-9 rounded-md bg-[#241838] border border-purple-500/40 flex items-center justify-center text-purple-300 font-bold text-[11px] shrink-0">
+                  EPS
+                </div>
+                <div>
+                  <div className="text-xs font-medium text-white">PostScript (.eps)</div>
+                  <div className="text-[10px] text-[#9CA3AF]">EPSF-3.0 untuk Illustrator &amp; Corel</div>
+                </div>
+              </div>
+              <Download className="w-3.5 h-3.5 text-[#9CA3AF]" />
+            </button>
+          </div>
 
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
             <button

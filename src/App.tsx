@@ -1,10 +1,13 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import type { User } from 'firebase/auth';
 import { ArtboardCanvas } from './components/ArtboardCanvas';
+import { CloudCollabModal, CloudCollabTab } from './components/CloudCollabModal';
 import { ControlBar } from './components/ControlBar';
 import { ExportFormatId, ExportModal, NewDocModal, OpenFileModal } from './components/FileModals';
 import { InspectorPanel } from './components/InspectorPanel';
 import { ToolRail } from './components/ToolRail';
 import { TopBar } from './components/TopBar';
+import { TransformEachModal } from './components/TransformEachModal';
 import { FindReplaceModal, FontManagerModal } from './components/TypeModals';
 import { PrepressModalTab, PrintSetupPreflightModal } from './components/PrepressModals';
 import { ImageTraceModal, PatternMakerModal } from './components/AssetsTraceModal';
@@ -14,11 +17,14 @@ import {
   HelpOverviewModal,
   ShortcutActionId,
   ShortcutSettingsModal,
+  ToolbarSettingsModal,
   WORKSPACE_PRESETS,
   WorkspacePresetId,
   formatEventCombo,
   loadCustomShortcuts,
+  loadHiddenTools,
   saveCustomShortcuts,
+  saveHiddenTools,
 } from './components/WorkspaceModals';
 import {
   RecoveryModalTab,
@@ -42,6 +48,14 @@ import {
   wasPreviousSessionUnclean,
 } from './vector/workspaceStorage';
 import { runWorkerTask } from './vector/workerClient';
+import { signInWithGoogle, signOutFirebase, subscribeToAuth } from './vector/firebaseClient';
+import { syncUserProfile } from './vector/cloudWorkspace';
+import { CollabConnectionStatus, CollabSessionClient } from './vector/collabClient';
+import {
+  CollabParticipant,
+  applyIdempotentDelta,
+  computeObjectDelta,
+} from './vector/collabSync';
 import {
   DEFAULT_SYMBOL_LIBRARY,
   applyGraphicStyleToObjects,
@@ -75,6 +89,7 @@ import {
   encodeRgbaToTiff,
   exportToAi,
   exportToDxf,
+  exportToEps,
   exportToJson,
   exportToPdf,
   exportToPdfX,
@@ -193,9 +208,20 @@ import {
   loadCustomPlugins,
   saveCustomPlugins,
 } from './vector/pluginApi';
+import {
+  DistributeMode,
+  PowerDuplicateDelta,
+  TransformEachOptions,
+  applyPowerDuplicateDelta,
+  computeSelectionDelta,
+  distributeObjects,
+  generateContourSeries,
+  transformEachObjects,
+} from './vector/precisionTools';
 
 const TOOL_LABELS: Record<ToolId, string> = {
   select: 'Selection Tool (V) — Seret untuk memindahkan, mengubah ukuran, atau Shift+Klik multi-pilih',
+  groupSelect: 'Group Selection Tool (Shift+A) — Klik objek di dalam grup, klik kedua untuk seluruh grup',
   direct: 'Direct Selection Tool (A) — Seret titik anchor atau handle Bezier',
   pen: 'Pen Tool (P) — Klik untuk titik sudut, seret untuk kurva Bezier halus',
   curvature: 'Curvature Tool (Shift+C) — Klik titik berturut-turut untuk membentuk kurva halus otomatis',
@@ -214,11 +240,13 @@ const TOOL_LABELS: Record<ToolId, string> = {
   gradientMesh: 'Gradient Mesh Tool (Shift+U) — Klik objek atau seret titik mesh untuk gradasi warna 2D',
   line: 'Line Segment Tool (\\) — Seret untuk membuat garis lurus',
   rect: 'Rectangle Tool (M) — Seret untuk membuat persegi atau kotak',
+  roundedRect: 'Rounded Rectangle Tool (Shift+N) — Seret untuk membuat kotak bersudut membulat',
   ellipse: 'Ellipse Tool (L) — Seret untuk membuat lingkaran atau elips',
   polygon: 'Polygon Tool (G) — Seret untuk membuat segienam',
   star: 'Star Tool (S) — Seret untuk membuat bentuk bintang',
   spiral: 'Spiral Tool (Shift+P) — Seret dari pusat keluar untuk menggambar kurva spiral vektor',
   symbolSprayer: 'Symbol Sprayer Tool (Shift+S) — Klik atau seret pada kanvas untuk menyemprot instance simbol',
+  measure: 'Measure & Dimension Tool (Shift+D) — Seret untuk mengukur jarak presisi & buat garis dimensi CAD',
   text: 'Type Tool (T) — Klik pada kanvas untuk menulis teks vektor',
   areaType: 'Area Type Tool — Seret kotak bingkai untuk membuat teks paragraf yang membungkus otomatis',
   typeOnPath: 'Type on Path Tool (Shift+T) — Klik bentuk atau kurva vektor untuk menempelkan teks mengikuti garis path',
@@ -383,6 +411,10 @@ export default function App() {
   const [pan, setPan] = useState<{ x: number; y: number }>({ x: 80, y: 40 });
   const [showGrid, setShowGrid] = useState<boolean>(false);
   const [snapToGrid, setSnapToGrid] = useState<boolean>(false);
+  const [snapToPixel, setSnapToPixel] = useState<boolean>(false);
+  const [snapToPoint, setSnapToPoint] = useState<boolean>(false);
+  const [pixelPreview, setPixelPreview] = useState<boolean>(false);
+  const [presentationMode, setPresentationMode] = useState<boolean>(false);
   const [showRulers, setShowRulers] = useState<boolean>(true);
   const [outlineMode, setOutlineMode] = useState<boolean>(false);
   const [smartGuides, setSmartGuides] = useState<boolean>(true);
@@ -411,6 +443,8 @@ export default function App() {
     }
   });
   const [customShortcuts, setCustomShortcuts] = useState<Record<ShortcutActionId, string>>(loadCustomShortcuts);
+  const [hiddenTools, setHiddenTools] = useState<ToolId[]>(loadHiddenTools);
+  const [toolbarModalOpen, setToolbarModalOpen] = useState(false);
   const [commandSearchOpen, setCommandSearchOpen] = useState(false);
   const [shortcutModalOpen, setShortcutModalOpen] = useState(false);
   const [helpModalOpen, setHelpModalOpen] = useState(false);
@@ -420,6 +454,25 @@ export default function App() {
   const [printSignTab, setPrintSignTab] = useState<PrintSignTab>('cutContour');
   const [pluginModalOpen, setPluginModalOpen] = useState(false);
   const [customPlugins, setCustomPlugins] = useState<VektorPluginManifest[]>(loadCustomPlugins);
+  const [cloudUser, setCloudUser] = useState<User | null>(null);
+  const [authReady, setAuthReady] = useState(false);
+  const [cloudModalOpen, setCloudModalOpen] = useState(false);
+  const [cloudModalTab, setCloudModalTab] = useState<CloudCollabTab>('cloudSync');
+  const [collabStatus, setCollabStatus] = useState<CollabConnectionStatus>('disconnected');
+  const [collabRoomId, setCollabRoomId] = useState('');
+  const [collabParticipants, setCollabParticipants] = useState<CollabParticipant[]>([]);
+  const collabClientRef = useRef<CollabSessionClient | null>(null);
+  const isApplyingRemoteRef = useRef(false);
+  const docRef = useRef(doc);
+  docRef.current = doc;
+  const activeToolRef = useRef(activeTool);
+  activeToolRef.current = activeTool;
+  const selectedIdsRef = useRef(selectedIds);
+  selectedIdsRef.current = selectedIds;
+  const lastCollabCursorRef = useRef<{ x: number | null; y: number | null }>({ x: null, y: null });
+  const [transformEachOpen, setTransformEachOpen] = useState(false);
+  const powerDuplicateSeedRef = useRef<{ ids: string[]; baseObjects: VectorObject[] } | null>(null);
+  const powerDuplicateDeltaRef = useRef<PowerDuplicateDelta | null>(null);
   const [historyDepth, setHistoryDepth] = useState<number>(loadHistoryDepth);
   const [viewportVisibleCount, setViewportVisibleCount] = useState<number>(doc.objects.length);
   const [crashRecoveryPayload, setCrashRecoveryPayload] = useState<WorkspacePayload | null>(null);
@@ -429,6 +482,148 @@ export default function App() {
     activeDocId,
   });
   latestStateRef.current = { documents, activeDocId };
+
+  // Firebase Auth subscription & Cloud Profile sync
+  useEffect(() => {
+    const unsub = subscribeToAuth((user) => {
+      setCloudUser(user);
+      setAuthReady(true);
+      if (user) {
+        void syncUserProfile(user, 'essentials').catch(() => {});
+      }
+    });
+    return unsub;
+  }, []);
+
+  const handleJoinCollabRoom = useCallback(
+    (rawRoomId: string, displayName: string) => {
+      collabClientRef.current?.disconnect();
+      const targetDocId = docRef.current.id;
+      const client = new CollabSessionClient({
+        roomId: rawRoomId,
+        userId: cloudUser?.uid ?? `guest_${Math.random().toString(36).slice(2, 8)}`,
+        displayName,
+        initialSnapshot: {
+          objects: docRef.current.objects,
+          layers: docRef.current.layers,
+          artboard: { id: 'ab_1', x: 0, y: 0, ...docRef.current.artboard },
+        },
+        callbacks: {
+          onStatusChange: (status) => setCollabStatus(status),
+          onParticipantsChange: (parts) => setCollabParticipants(parts),
+          onRemoteCursor: () => {},
+          onFullSync: (payload) => {
+            setCollabRoomId(payload.roomId);
+            if (payload.objects.length > 0 || payload.artboard) {
+              isApplyingRemoteRef.current = true;
+              setDocuments((prev) =>
+                prev.map((d) =>
+                  d.id === targetDocId
+                    ? {
+                        ...d,
+                        collabRoomId: payload.roomId,
+                        objects: payload.objects.length > 0 ? payload.objects : d.objects,
+                        layers: payload.layers.length > 0 ? payload.layers : d.layers,
+                        artboard: payload.artboard
+                          ? {
+                              name: payload.artboard.name,
+                              width: payload.artboard.width,
+                              height: payload.artboard.height,
+                              background: payload.artboard.background,
+                            }
+                          : d.artboard,
+                      }
+                    : d
+                )
+              );
+              if (payload.objects.length > 0) {
+                setHistories((prev) => ({
+                  ...prev,
+                  [targetDocId]: { stack: [payload.objects], idx: 0 },
+                }));
+              }
+              isApplyingRemoteRef.current = false;
+            } else {
+              setDocuments((prev) =>
+                prev.map((d) =>
+                  d.id === targetDocId ? { ...d, collabRoomId: payload.roomId } : d
+                )
+              );
+            }
+          },
+          onRemoteDelta: (payload) => {
+            isApplyingRemoteRef.current = true;
+            setDocuments((prev) =>
+              prev.map((d) => {
+                if (d.id !== targetDocId) return d;
+                const nextObjs = applyIdempotentDelta(
+                  d.objects,
+                  payload.upserts,
+                  payload.deletes,
+                  payload.orderIds
+                );
+                return {
+                  ...d,
+                  objects: nextObjs,
+                  layers:
+                    payload.layers && payload.layers.length > 0
+                      ? payload.layers
+                      : d.layers,
+                  artboard: payload.artboard
+                    ? {
+                        name: payload.artboard.name,
+                        width: payload.artboard.width,
+                        height: payload.artboard.height,
+                        background: payload.artboard.background,
+                      }
+                    : d.artboard,
+                };
+              })
+            );
+            isApplyingRemoteRef.current = false;
+          },
+          onError: (msg) => setNoticeBanner(msg),
+        },
+      });
+      collabClientRef.current = client;
+      setCollabRoomId(client.roomId);
+      client.connect();
+    },
+    [cloudUser?.uid]
+  );
+
+  const handleLeaveCollabRoom = useCallback(() => {
+    collabClientRef.current?.disconnect();
+    collabClientRef.current = null;
+    setCollabParticipants([]);
+    setCollabStatus('disconnected');
+  }, []);
+
+  // Auto-join collaboration room if URL contains ?collab=ROOM_ID
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const params = new URLSearchParams(window.location.search);
+    const roomParam = params.get('collab');
+    if (roomParam && roomParam.trim().length >= 2) {
+      handleJoinCollabRoom(roomParam, cloudUser?.displayName || 'Kolaborator');
+      setNoticeBanner(`Menghubungkan ke sesi kolaborasi "${roomParam}"...`);
+    }
+    return () => {
+      collabClientRef.current?.disconnect();
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  useEffect(() => {
+    if (collabStatus === 'connected' && collabClientRef.current) {
+      collabClientRef.current.sendCursor(
+        lastCollabCursorRef.current.x,
+        lastCollabCursorRef.current.y,
+        selectedIds,
+        activeTool
+      );
+    }
+  }, [collabStatus, selectedIds, activeTool]);
 
   useEffect(() => {
     document.documentElement.classList.toggle('dark', themeMode === 'dark');
@@ -588,6 +783,18 @@ export default function App() {
     (nextObjects: VectorObject[], nextSelected?: string[]) => {
       const synced = recomputeBlends(nextObjects);
       updateActiveDoc((d) => ({ ...d, objects: synced }));
+      if (collabClientRef.current && !isApplyingRemoteRef.current) {
+        const delta = computeObjectDelta(doc.objects, synced);
+        const orderChanged =
+          delta.orderIds.join(',') !== doc.objects.map((o) => o.id).join(',');
+        if (delta.upserts.length > 0 || delta.deletes.length > 0 || orderChanged) {
+          collabClientRef.current.sendDelta({
+            upserts: delta.upserts,
+            deletes: delta.deletes,
+            orderIds: delta.orderIds,
+          });
+        }
+      }
       setHistories((prev) => {
         const cur = prev[doc.id] ?? { stack: [doc.objects], idx: 0 };
         const sliced = cur.stack.slice(0, cur.idx + 1);
@@ -601,6 +808,20 @@ export default function App() {
       if (commitCounterRef.current % 15 === 0) {
         const nextDocs = documents.map((d) => (d.id === doc.id ? { ...d, objects: synced } : d));
         void saveRecoverySnapshot(nextDocs, doc.id, 'auto');
+      }
+      if (
+        powerDuplicateSeedRef.current &&
+        powerDuplicateSeedRef.current.ids.length > 0 &&
+        powerDuplicateSeedRef.current.ids.every((id) => nextSelected?.includes(id) ?? selectedIdsRef.current.includes(id))
+      ) {
+        const computed = computeSelectionDelta(
+          powerDuplicateSeedRef.current.baseObjects,
+          synced,
+          powerDuplicateSeedRef.current.ids
+        );
+        if (computed) {
+          powerDuplicateDeltaRef.current = computed;
+        }
       }
       if (nextSelected !== undefined) {
         setSelectedIds(nextSelected);
@@ -623,8 +844,16 @@ export default function App() {
     const restored = activeHist.stack[nextIdx];
     setHistories((prev) => ({ ...prev, [doc.id]: { ...activeHist, idx: nextIdx } }));
     updateActiveDoc((d) => ({ ...d, objects: restored }));
+    if (collabClientRef.current && !isApplyingRemoteRef.current) {
+      const delta = computeObjectDelta(doc.objects, restored);
+      collabClientRef.current.sendDelta({
+        upserts: delta.upserts,
+        deletes: delta.deletes,
+        orderIds: delta.orderIds,
+      });
+    }
     setSelectedIds([]);
-  }, [activeHist, doc.id, updateActiveDoc]);
+  }, [activeHist, doc.id, doc.objects, updateActiveDoc]);
 
   const handleRedo = useCallback(() => {
     if (activeHist.idx >= activeHist.stack.length - 1) return;
@@ -632,8 +861,16 @@ export default function App() {
     const restored = activeHist.stack[nextIdx];
     setHistories((prev) => ({ ...prev, [doc.id]: { ...activeHist, idx: nextIdx } }));
     updateActiveDoc((d) => ({ ...d, objects: restored }));
+    if (collabClientRef.current && !isApplyingRemoteRef.current) {
+      const delta = computeObjectDelta(doc.objects, restored);
+      collabClientRef.current.sendDelta({
+        upserts: delta.upserts,
+        deletes: delta.deletes,
+        orderIds: delta.orderIds,
+      });
+    }
     setSelectedIds([]);
-  }, [activeHist, doc.id, updateActiveDoc]);
+  }, [activeHist, doc.id, doc.objects, updateActiveDoc]);
 
   const handleDeleteSelected = useCallback(() => {
     if (selectedIds.length === 0) return;
@@ -643,6 +880,23 @@ export default function App() {
 
   const handleDuplicateSelected = useCallback(() => {
     if (selectedIds.length === 0) return;
+
+    // Power Duplicate: repeat cumulative delta when duplicating the previously duplicated & transformed selection
+    if (
+      powerDuplicateDeltaRef.current &&
+      powerDuplicateSeedRef.current &&
+      selectedIds.length === powerDuplicateSeedRef.current.ids.length &&
+      selectedIds.every((id) => powerDuplicateSeedRef.current?.ids.includes(id))
+    ) {
+      const res = applyPowerDuplicateDelta(doc.objects, selectedIds, powerDuplicateDeltaRef.current);
+      if (res.newIds.length > 0) {
+        powerDuplicateSeedRef.current = { ids: res.newIds, baseObjects: res.objects };
+        commitObjects(res.objects, res.newIds);
+        setNoticeBanner('Power Duplicate diterapkan!');
+        return;
+      }
+    }
+
     const clones: VectorObject[] = [];
     const newIds: string[] = [];
     for (const o of doc.objects) {
@@ -657,7 +911,10 @@ export default function App() {
         });
       }
     }
-    commitObjects([...doc.objects, ...clones], newIds);
+    const nextObjects = [...doc.objects, ...clones];
+    powerDuplicateDeltaRef.current = null;
+    powerDuplicateSeedRef.current = { ids: newIds, baseObjects: nextObjects };
+    commitObjects(nextObjects, newIds);
   }, [doc.objects, selectedIds, commitObjects]);
 
   const handleGroupSelected = useCallback(() => {
@@ -879,6 +1136,62 @@ export default function App() {
       commitObjects(alignObjects(doc.objects, selectedIds, mode, activeArtboardItem, refBox));
     },
     [doc.objects, activeArtboardItem, selectedIds, commitObjects]
+  );
+
+  const handleDistribute = useCallback(
+    (mode: DistributeMode, toArtboard = false, fixedSpacingPx?: number) => {
+      if (selectedIds.length < 2) return;
+      const next = distributeObjects(
+        doc.objects,
+        selectedIds,
+        mode,
+        activeArtboardItem,
+        toArtboard,
+        fixedSpacingPx
+      );
+      if (next !== doc.objects) {
+        commitObjects(next);
+        setNoticeBanner('Objek didistribusikan merata.');
+      }
+    },
+    [doc.objects, selectedIds, activeArtboardItem, commitObjects]
+  );
+
+  const handleApplyTransformEach = useCallback(
+    (options: TransformEachOptions) => {
+      if (selectedIds.length === 0) return;
+      const res = transformEachObjects(doc.objects, selectedIds, options);
+      commitObjects(res.objects, res.selectedIds);
+      setNoticeBanner(options.copy ? 'Salinan Transform Each dibuat.' : 'Transform Each diterapkan.');
+    },
+    [doc.objects, selectedIds, commitObjects]
+  );
+
+  const handleGenerateContour = useCallback(
+    (direction: 'outward' | 'inward', steps: number, offsetPx: number, endFillColor?: string | null) => {
+      const targets = doc.objects.filter(
+        (o) => selectedIds.includes(o.id) && o.type !== 'text' && o.type !== 'image' && o.type !== 'symbol'
+      );
+      if (targets.length === 0) return;
+      const created: VectorObject[] = [];
+      for (const t of targets) {
+        created.push(
+          ...generateContourSeries(t, {
+            direction,
+            steps,
+            offsetPx,
+            endFillColor: endFillColor ?? null,
+          })
+        );
+      }
+      if (created.length > 0) {
+        const nextObjects =
+          direction === 'outward' ? [...created, ...doc.objects] : [...doc.objects, ...created];
+        commitObjects(nextObjects, created.map((c) => c.id));
+        setNoticeBanner(`${created.length} lapis kontur konsentris dibuat.`);
+      }
+    },
+    [doc.objects, selectedIds, commitObjects]
   );
 
   const handleFlipSelected = useCallback(
@@ -2262,12 +2575,12 @@ export default function App() {
         URL.revokeObjectURL(url);
       };
 
-      if (format === 'ai' || format === 'pdf' || format === 'pdfx' || format === 'dxf' || format === 'plt' || format === 'svg' || format === 'json') {
+      if (format === 'ai' || format === 'eps' || format === 'pdf' || format === 'pdfx' || format === 'dxf' || format === 'plt' || format === 'svg' || format === 'json') {
         void (async () => {
           try {
             const { payload } = await runWorkerTask<{
               type: 'export';
-              format: 'ai' | 'pdf' | 'pdfx' | 'dxf' | 'plt' | 'svg' | 'json';
+              format: 'ai' | 'eps' | 'pdf' | 'pdfx' | 'dxf' | 'plt' | 'svg' | 'json';
               data: string | Uint8Array;
             }>({
               type: 'export',
@@ -2280,6 +2593,9 @@ export default function App() {
             if (format === 'ai' && raw instanceof Uint8Array) {
               triggerDownload(new Blob([raw.buffer as ArrayBuffer], { type: 'application/postscript' }), `${safeName}.ai`);
               setNoticeBanner(`File "${safeName}.ai" berhasil diekspor.`);
+            } else if (format === 'eps' && raw instanceof Uint8Array) {
+              triggerDownload(new Blob([raw.buffer as ArrayBuffer], { type: 'application/postscript' }), `${safeName}.eps`);
+              setNoticeBanner(`File PostScript "${safeName}.eps" berhasil diekspor.`);
             } else if (format === 'pdf' && raw instanceof Uint8Array) {
               triggerDownload(new Blob([raw.buffer as ArrayBuffer], { type: 'application/pdf' }), `${safeName}.pdf`);
               setNoticeBanner(`Dokumen "${safeName}.pdf" (${docArtboards.length} halaman) berhasil diekspor.`);
@@ -2305,6 +2621,10 @@ export default function App() {
             if (format === 'ai') {
               const bytes = exportToAi(doc, printOpts);
               triggerDownload(new Blob([bytes.buffer as ArrayBuffer], { type: 'application/postscript' }), `${safeName}.ai`);
+            } else if (format === 'eps') {
+              const epsText = exportToEps(doc, printOpts);
+              triggerDownload(new Blob([epsText], { type: 'application/postscript' }), `${safeName}.eps`);
+              setNoticeBanner(`File PostScript EPS "${safeName}.eps" berhasil diekspor.`);
             } else if (format === 'pdf') {
               const bytes = exportToPdf(doc, printOpts);
               triggerDownload(new Blob([bytes.buffer as ArrayBuffer], { type: 'application/pdf' }), `${safeName}.pdf`);
@@ -2451,10 +2771,13 @@ export default function App() {
     { id: 'cmd_new', label: 'Buat Dokumen Baru', category: 'File', shortcut: 'Ctrl+N', action: () => setNewDocModal(true) },
     { id: 'cmd_open', label: 'Buka File (.AI, .SVG, .PDF, .DXF, .JSON)', category: 'File', shortcut: 'Ctrl+O', action: () => setOpenFileModal(true) },
     { id: 'cmd_save', label: 'Simpan Cepat Proyek (.vektor.json)', category: 'File', shortcut: 'Ctrl+S', action: () => handleExport('json') },
-    { id: 'cmd_export', label: 'Ekspor Dokumen (AI / PDF/X / DXF / PLT / TIFF / JPG)', category: 'File', shortcut: 'Ctrl+E', action: () => setExportModal(true) },
+    { id: 'cmd_export', label: 'Ekspor Dokumen (AI / EPS / PDF/X / DXF / PLT / TIFF)', category: 'File', shortcut: 'Ctrl+E', action: () => setExportModal(true) },
+    { id: 'cmd_export_eps', label: 'Ekspor Cepat ke PostScript (.eps)', category: 'Ekspor', action: () => handleExport('eps') },
     { id: 'cmd_export_dxf', label: 'Ekspor Cepat ke AutoCAD (.dxf)', category: 'Ekspor', action: () => handleExport('dxf') },
     { id: 'cmd_export_plt', label: 'Ekspor Cepat ke Plotter HPGL (.plt)', category: 'Ekspor', action: () => handleExport('plt') },
     { id: 'cmd_export_pdfx', label: 'Ekspor Cepat ke PDF/X-1a:2001', category: 'Ekspor', action: () => handleExport('pdfx', 2, { pdfxStandard: 'PDF/X-1a:2001', includeBleed: true }) },
+    { id: 'cmd_pixel_preview', label: 'Tampilan: Pixel Preview (Piksel Tajam)', category: 'Tampilan', shortcut: 'Ctrl+Alt+P', action: () => setPixelPreview((v) => !v) },
+    { id: 'cmd_presentation', label: 'Tampilan: Mode Presentasi Layar Penuh', category: 'Tampilan', shortcut: 'Shift+F', action: () => setPresentationMode((v) => !v) },
     { id: 'cmd_undo', label: 'Undo', category: 'Edit', shortcut: 'Ctrl+Z', disabled: activeHist.idx <= 0, action: handleUndo },
     { id: 'cmd_redo', label: 'Redo', category: 'Edit', shortcut: 'Ctrl+Y', disabled: activeHist.idx >= activeHist.stack.length - 1, action: handleRedo },
     { id: 'cmd_sel_same_fill', label: 'Seleksi: Fill Warna Sama', category: 'Seleksi', disabled: selectedIds.length === 0, action: handleSelectSameFill },
@@ -2465,6 +2788,7 @@ export default function App() {
     { id: 'cmd_fx_blur', label: 'Efek: Terapkan Gaussian Blur', category: 'Efek', disabled: selectedIds.length === 0, action: handleQuickGaussianBlur },
     { id: 'cmd_theme', label: `Beralih ke Mode ${themeMode === 'dark' ? 'Terang' : 'Gelap'}`, category: 'Jendela', action: () => setThemeMode((t) => (t === 'dark' ? 'light' : 'dark')) },
     { id: 'cmd_shortcuts', label: 'Kustomisasi Shortcut Keyboard', category: 'Jendela', action: () => setShortcutModalOpen(true) },
+    { id: 'cmd_toolbar', label: 'Kustomisasi Toolbar Kiri', category: 'Jendela', action: () => setToolbarModalOpen(true) },
     { id: 'cmd_recovery', label: 'Riwayat Simpan IndexedDB & Pemulihan', category: 'File', action: () => { setRecoveryModalTab('recovery'); setRecoveryModalOpen(true); } },
     { id: 'cmd_history_depth', label: 'Atur Kedalaman History Undo/Redo', category: 'Edit', action: () => { setRecoveryModalTab('history'); setRecoveryModalOpen(true); } },
     { id: 'cmd_benchmark', label: 'Uji Benchmark Performa (100–10.000 Objek)', category: 'Bantuan', action: () => { setRecoveryModalTab('benchmark'); setRecoveryModalOpen(true); } },
@@ -2475,6 +2799,13 @@ export default function App() {
     { id: 'cmd_dieline', label: 'Buat Template Die-Line Kemasan (Box/Hangtag)', category: 'Produksi', action: () => { setPrintSignTab('dieline'); setPrintSignOpen(true); } },
     { id: 'cmd_barcode', label: 'Buat Barcode (Code128/EAN-13) & QR Code Vektor', category: 'Produksi', action: () => { setPrintSignTab('barcode'); setPrintSignOpen(true); } },
     { id: 'cmd_plugins', label: 'Manajer Plugin & Otomasi Studio', category: 'Jendela', action: () => setPluginModalOpen(true) },
+    { id: 'cmd_cloud_sync', label: 'Sinkron Cloud & Riwayat Backup Versi', category: 'Cloud', action: () => { setCloudModalTab('cloudSync'); setCloudModalOpen(true); } },
+    { id: 'cmd_cloud_assets', label: 'Pustaka Aset Cloud Bersama (Simbol/Palet)', category: 'Cloud', action: () => { setCloudModalTab('sharedAssets'); setCloudModalOpen(true); } },
+    { id: 'cmd_cloud_collab', label: 'Kolaborasi Live Multi-Pengguna (WebSocket)', category: 'Cloud', action: () => { setCloudModalTab('collab'); setCloudModalOpen(true); } },
+    { id: 'cmd_transform_each', label: 'Transform Each (Skala/Rotasi Tiap Objek)', category: 'Objek', shortcut: 'Ctrl+Alt+Shift+D', disabled: selectedIds.length === 0, action: () => setTransformEachOpen(true) },
+    { id: 'cmd_dist_h', label: 'Distribusi Jarak Horizontal Sama Rata', category: 'Objek', disabled: selectedIds.length < 2, action: () => handleDistribute('space-h', false) },
+    { id: 'cmd_dist_v', label: 'Distribusi Jarak Vertikal Sama Rata', category: 'Objek', disabled: selectedIds.length < 2, action: () => handleDistribute('space-v', false) },
+    { id: 'cmd_contour', label: 'Buat Kontur Konsentris (3 Lapis Luar)', category: 'Objek', disabled: selectedIds.length === 0, action: () => handleGenerateContour('outward', 3, 8, '#F59E0B') },
     ...(Object.keys(TOOL_LABELS) as ToolId[]).map((tid) => ({
       id: `cmd_tool_${tid}`,
       label: `Alat: ${TOOL_LABELS[tid].split('—')[0].trim()}`,
@@ -2509,6 +2840,21 @@ export default function App() {
 
       const meta = e.metaKey || e.ctrlKey;
 
+      if (e.key === 'Escape' && presentationMode) {
+        e.preventDefault();
+        setPresentationMode(false);
+        return;
+      }
+      if (!meta && e.shiftKey && e.key.toLowerCase() === 'f') {
+        e.preventDefault();
+        setPresentationMode((v) => !v);
+        return;
+      }
+      if (meta && e.altKey && e.key.toLowerCase() === 'p') {
+        e.preventDefault();
+        setPixelPreview((v) => !v);
+        return;
+      }
       if (meta && e.key.toLowerCase() === 'z' && !e.shiftKey) {
         e.preventDefault();
         handleUndo();
@@ -2565,7 +2911,11 @@ export default function App() {
       }
       if (meta && e.key.toLowerCase() === 'd') {
         e.preventDefault();
-        handleDuplicateSelected();
+        if (e.altKey && e.shiftKey) {
+          if (selectedIds.length > 0) setTransformEachOpen(true);
+        } else {
+          handleDuplicateSelected();
+        }
         return;
       }
       if (meta && e.key === '7') {
@@ -2731,6 +3081,7 @@ export default function App() {
     commitObjects,
     handleExport,
     customShortcuts,
+    presentationMode,
   ]);
 
   useEffect(() => {
@@ -2746,6 +3097,7 @@ export default function App() {
 
   return (
     <div className="studio-shell h-screen w-screen flex flex-col bg-[#141518] text-[#F3F4F6] overflow-hidden">
+      {!presentationMode && (
       <TopBar
         title={doc.title}
         sourceFormat={doc.sourceFormat}
@@ -2810,6 +3162,14 @@ export default function App() {
         onToggleGrid={() => setShowGrid((v) => !v)}
         snapToGrid={snapToGrid}
         onToggleSnap={() => setSnapToGrid((v) => !v)}
+        snapToPixel={snapToPixel}
+        onToggleSnapToPixel={() => setSnapToPixel((v) => !v)}
+        snapToPoint={snapToPoint}
+        onToggleSnapToPoint={() => setSnapToPoint((v) => !v)}
+        pixelPreview={pixelPreview}
+        onTogglePixelPreview={() => setPixelPreview((v) => !v)}
+        presentationMode={presentationMode}
+        onTogglePresentationMode={() => setPresentationMode((v) => !v)}
         showRulers={showRulers}
         onToggleRulers={() => setShowRulers((v) => !v)}
         showGuides={showGuides}
@@ -2898,9 +3258,22 @@ export default function App() {
           setPrintSignOpen(true);
         }}
         onOpenPluginModal={() => setPluginModalOpen(true)}
+        onOpenToolbarSettings={() => setToolbarModalOpen(true)}
+        cloudUserEmail={cloudUser?.email ?? null}
+        collabConnected={collabStatus === 'connected'}
+        collabParticipantCount={collabParticipants.length}
+        onOpenCloudModal={(tab = 'cloudSync') => {
+          setCloudModalTab(tab);
+          setCloudModalOpen(true);
+        }}
+        onDistribute={handleDistribute}
+        onOpenTransformEach={() => setTransformEachOpen(true)}
+        onGenerateContour={(dir, steps, offset) => handleGenerateContour(dir, steps, offset, '#F59E0B')}
       />
+      )}
 
       {/* Illustrator Document Tabs + Contextual Control Bar */}
+      {!presentationMode && (
       <ControlBar
         documents={documents}
         activeDocId={doc.id}
@@ -2988,9 +3361,11 @@ export default function App() {
         smartGuides={smartGuides}
         onToggleSmartGuides={() => setSmartGuides((v) => !v)}
       />
+      )}
 
       {/* Main Studio Workspace */}
       <div className="flex-1 flex min-h-0 relative">
+        {!presentationMode && (
         <ToolRail
           activeTool={activeTool}
           onSelectTool={setActiveTool}
@@ -3001,9 +3376,20 @@ export default function App() {
           onSwapFillStroke={handleSwapFillStroke}
           onResetColors={handleResetColors}
           onClearActiveColor={handleClearActiveColor}
+          hiddenTools={hiddenTools}
         />
+        )}
 
         <main className="flex-1 flex flex-col min-w-0 relative">
+          {presentationMode && (
+            <button
+              type="button"
+              onClick={() => setPresentationMode(false)}
+              className="absolute top-3 right-3 z-40 px-3 py-1.5 rounded-lg bg-[#1C1D21]/90 hover:bg-[#2F80ED] border border-[#32353D] text-xs font-medium text-white shadow-xl transition-colors"
+            >
+              Keluar Mode Presentasi (Esc / Shift+F)
+            </button>
+          )}
           {noticeBanner && (
             <div
               role="status"
@@ -3043,6 +3429,9 @@ export default function App() {
             pan={pan}
             showGrid={showGrid}
             snapToGrid={snapToGrid}
+            snapToPixel={snapToPixel}
+            snapToPoint={snapToPoint}
+            pixelPreview={pixelPreview}
             showRulers={showRulers}
             outlineMode={outlineMode}
             smartGuidesEnabled={smartGuides}
@@ -3065,7 +3454,16 @@ export default function App() {
               }
               setActiveTool('select');
             }}
-            onCursorMove={setCursorPos}
+            onCursorMove={(pos) => {
+              setCursorPos(pos);
+              lastCollabCursorRef.current = { x: pos.x, y: pos.y };
+              collabClientRef.current?.sendCursor(
+                pos.x,
+                pos.y,
+                selectedIdsRef.current,
+                activeToolRef.current
+              );
+            }}
             onSwitchTool={setActiveTool}
             onDropFiles={(files) => void handleDropFiles(files)}
             onGroupSelected={handleGroupSelected}
@@ -3094,11 +3492,13 @@ export default function App() {
             activeSymbolId={activeSymbolId}
             onOpenImageTraceForSelection={() => setImageTraceOpen(true)}
             onViewportCountChange={setViewportVisibleCount}
+            remoteParticipants={collabParticipants}
+            localCollabClientId={collabClientRef.current?.clientId ?? null}
           />
         </main>
 
         {/* Desktop Right Inspector (Collapsible & Resizable 260-460px) */}
-        {!inspectorCollapsed && (
+        {!presentationMode && !inspectorCollapsed && (
           <div className="hidden lg:flex h-full relative">
             <div
               role="separator"
@@ -3193,6 +3593,9 @@ export default function App() {
               }}
               onUpdateObjects={commitObjects}
               onAlign={handleAlign}
+              onDistribute={handleDistribute}
+              onOpenTransformEach={() => setTransformEachOpen(true)}
+              onGenerateContour={handleGenerateContour}
               onPathfinder={handlePathfinder}
               onFlip={handleFlipSelected}
               onGroup={handleGroupSelected}
@@ -3354,6 +3757,9 @@ export default function App() {
               }}
               onUpdateObjects={commitObjects}
               onAlign={handleAlign}
+              onDistribute={handleDistribute}
+              onOpenTransformEach={() => setTransformEachOpen(true)}
+              onGenerateContour={handleGenerateContour}
               onPathfinder={handlePathfinder}
               onFlip={handleFlipSelected}
               onGroup={handleGroupSelected}
@@ -3452,7 +3858,7 @@ export default function App() {
       </div>
 
       {/* Bottom Studio Context Bar */}
-      {(() => {
+      {!presentationMode && (() => {
         const selBounds = selectedObjects.length > 0 ? getMultiBounds(selectedObjects) : null;
         const activeIcc = getIccProfile(docPrintSettings.iccProfileId, doc.customIccProfiles ?? []);
         const unitLabel = UNIT_LABELS[docPrintSettings.unit];
@@ -3621,6 +4027,16 @@ export default function App() {
         }}
       />
 
+      <ToolbarSettingsModal
+        isOpen={toolbarModalOpen}
+        onClose={() => setToolbarModalOpen(false)}
+        hiddenTools={hiddenTools}
+        onChangeHiddenTools={(next) => {
+          setHiddenTools(next);
+          saveHiddenTools(next);
+        }}
+      />
+
       <HelpOverviewModal
         isOpen={helpModalOpen}
         onClose={() => setHelpModalOpen(false)}
@@ -3730,6 +4146,83 @@ export default function App() {
         onSaveCustomPlugin={handleSaveCustomPlugin}
         onDeleteCustomPlugin={handleDeleteCustomPlugin}
         onRunPlugin={handleRunPlugin}
+      />
+
+      <CloudCollabModal
+        isOpen={cloudModalOpen}
+        initialTab={cloudModalTab}
+        onClose={() => setCloudModalOpen(false)}
+        user={cloudUser}
+        authReady={authReady}
+        onSignInGoogle={async () => {
+          await signInWithGoogle();
+        }}
+        onSignOut={async () => {
+          await signOutFirebase();
+          setNoticeBanner('Berhasil keluar dari akun Cloud.');
+        }}
+        activeDoc={doc}
+        onDocCloudLinked={(cloudProjectId, roomId) => {
+          updateActiveDoc((d) => ({ ...d, cloudProjectId, collabRoomId: roomId }));
+        }}
+        onOpenDocumentInTab={(loadedDoc) => {
+          const normalized = normalizeDocument(loadedDoc);
+          setDocuments((prev) => [...prev, normalized]);
+          setHistories((prev) => ({
+            ...prev,
+            [normalized.id]: { stack: [normalized.objects], idx: 0 },
+          }));
+          setActiveDocId(normalized.id);
+          setSelectedIds([]);
+          setActiveLayerId(normalized.layers[0]?.id ?? 'layer_1');
+          fitArtboard(normalized.artboard);
+        }}
+        onRestoreVersionToActiveDoc={(restoredDoc) => {
+          const normalized = normalizeDocument(restoredDoc);
+          updateActiveDoc(() => ({ ...normalized, id: doc.id }));
+          setHistories((prev) => ({
+            ...prev,
+            [doc.id]: { stack: [normalized.objects], idx: 0 },
+          }));
+          setSelectedIds([]);
+          fitArtboard(normalized.artboard);
+        }}
+        onImportSharedSymbol={(sym) => {
+          const nextSym = { ...sym, id: uid('sym') };
+          updateActiveDoc((d) => ({
+            ...d,
+            symbols: [...(d.symbols ?? []), nextSym],
+          }));
+          setActiveSymbolId(nextSym.id);
+        }}
+        onImportSharedSwatches={(swatches) => {
+          updateActiveDoc((d) => {
+            const existingNames = new Set((d.swatches ?? []).map((s) => s.name));
+            const unique = swatches
+              .filter((s) => !existingNames.has(s.name))
+              .map((s) => ({ ...s, id: uid('sw') }));
+            return { ...d, swatches: [...(d.swatches ?? []), ...unique] };
+          });
+        }}
+        onImportSharedGraphicStyle={(style) => {
+          updateActiveDoc((d) => ({
+            ...d,
+            graphicStyles: [...(d.graphicStyles ?? []), { ...style, id: uid('gs') }],
+          }));
+        }}
+        collabStatus={collabStatus}
+        collabRoomId={collabRoomId}
+        collabParticipants={collabParticipants}
+        onJoinCollabRoom={handleJoinCollabRoom}
+        onLeaveCollabRoom={handleLeaveCollabRoom}
+        onNotify={(msg) => setNoticeBanner(msg)}
+      />
+
+      <TransformEachModal
+        isOpen={transformEachOpen}
+        selectedCount={selectedIds.length}
+        onClose={() => setTransformEachOpen(false)}
+        onApply={handleApplyTransformEach}
       />
     </div>
   );

@@ -96,6 +96,8 @@ import {
   VectorObject,
   VectorPath,
 } from '../vector/types';
+import type { CollabParticipant } from '../vector/collabSync';
+import { createDimensionCalloutObjects } from '../vector/precisionTools';
 
 interface ArtboardCanvasProps {
   artboard: Artboard;
@@ -119,6 +121,9 @@ interface ArtboardCanvasProps {
   pan: { x: number; y: number };
   showGrid: boolean;
   snapToGrid: boolean;
+  snapToPixel?: boolean;
+  snapToPoint?: boolean;
+  pixelPreview?: boolean;
   showRulers: boolean;
   outlineMode: boolean;
   smartGuidesEnabled: boolean;
@@ -163,6 +168,8 @@ interface ArtboardCanvasProps {
   activeSymbolId?: string;
   onOpenImageTraceForSelection?: () => void;
   onViewportCountChange?: (visibleCount: number) => void;
+  remoteParticipants?: CollabParticipant[];
+  localCollabClientId?: string | null;
 }
 
 type DragMode =
@@ -190,7 +197,7 @@ type DragMode =
     }
   | {
       type: 'draw';
-      tool: 'rect' | 'ellipse' | 'polygon' | 'star' | 'line' | 'spiral';
+      tool: 'rect' | 'roundedRect' | 'ellipse' | 'polygon' | 'star' | 'line' | 'spiral';
       startX: number;
       startY: number;
       currX: number;
@@ -333,6 +340,13 @@ type DragMode =
       workingObjects: VectorObject[];
       lastPt: { x: number; y: number };
       createdIds: string[];
+    }
+  | {
+      type: 'measure';
+      startX: number;
+      startY: number;
+      currX: number;
+      currY: number;
     };
 
 const GRID_SIZE = 20;
@@ -369,6 +383,9 @@ export const ArtboardCanvas: React.FC<ArtboardCanvasProps> = ({
   pan,
   showGrid,
   snapToGrid,
+  snapToPixel = false,
+  snapToPoint = false,
+  pixelPreview = false,
   showRulers,
   outlineMode,
   smartGuidesEnabled,
@@ -413,6 +430,8 @@ export const ArtboardCanvas: React.FC<ArtboardCanvasProps> = ({
   activeSymbolId,
   onOpenImageTraceForSelection,
   onViewportCountChange,
+  remoteParticipants = [],
+  localCollabClientId = null,
 }) => {
   const printSettings = printSettingsProp ?? DEFAULT_PRINT_SETTINGS;
   const swatches = swatchesProp ?? DEFAULT_SWATCHES;
@@ -488,12 +507,17 @@ export const ArtboardCanvas: React.FC<ArtboardCanvasProps> = ({
     initialObjects: VectorObject[];
   } | null>(null);
   const [activeGuides, setActiveGuides] = useState<SmartGuide[]>([]);
+  const [pointSnapTarget, setPointSnapTarget] = useState<{ x: number; y: number } | null>(null);
   const [spacePressed, setSpacePressed] = useState(false);
   const [editingTextId, setEditingTextId] = useState<string | null>(null);
   const [editingTextValue, setEditingTextValue] = useState('');
   const [fileDragOver, setFileDragOver] = useState(false);
   const [contextMenu, setContextMenu] = useState<{ x: number; y: number } | null>(null);
   const [hudBadge, setHudBadge] = useState<{ clientX: number; clientY: number; label: string } | null>(null);
+  const [lastMeasure, setLastMeasure] = useState<{
+    p1: { x: number; y: number };
+    p2: { x: number; y: number };
+  } | null>(null);
 
   const layerMap = useMemo(() => {
     const m = new Map<string, VectorLayer>();
@@ -544,18 +568,67 @@ export const ArtboardCanvas: React.FC<ArtboardCanvasProps> = ({
 
   const selectionBox = useMemo(() => getMultiBounds(selectedObjects), [selectedObjects]);
 
+  const findNearestVertex = useCallback(
+    (pt: { x: number; y: number }): { x: number; y: number } | null => {
+      const threshold = 10 / Math.max(0.1, zoom);
+      let bestDist = threshold;
+      let bestPt: { x: number; y: number } | null = null;
+      for (const o of culledVisibleObjects.slice(0, 150)) {
+        const candidates: Array<{ x: number; y: number }> = [];
+        if (o.type === 'path') {
+          for (const p of o.points) candidates.push({ x: p.x, y: p.y });
+        } else if (o.type === 'polygon') {
+          const verts = getPolygonVertices(o.cx, o.cy, o.radius, o.sides, o.isStar, o.innerRadius);
+          candidates.push(...verts, { x: o.cx, y: o.cy });
+        } else {
+          const ob = getObjectBounds(o);
+          candidates.push(
+            { x: ob.x, y: ob.y },
+            { x: ob.x + ob.width, y: ob.y },
+            { x: ob.x, y: ob.y + ob.height },
+            { x: ob.x + ob.width, y: ob.y + ob.height },
+            { x: ob.x + ob.width / 2, y: ob.y + ob.height / 2 }
+          );
+        }
+        for (const c of candidates) {
+          const d = Math.hypot(c.x - pt.x, c.y - pt.y);
+          if (d < bestDist) {
+            bestDist = d;
+            bestPt = c;
+          }
+        }
+      }
+      return bestPt;
+    },
+    [culledVisibleObjects, zoom]
+  );
+
   const toArtboardCoords = useCallback(
     (clientX: number, clientY: number, applySnap = false) => {
       const rect = containerRef.current?.getBoundingClientRect();
       if (!rect) return { x: 0, y: 0 };
       const rawX = (clientX - rect.left - pan.x) / zoom;
       const rawY = (clientY - rect.top - pan.y) / zoom;
+      const snappedX = applySnap
+        ? snapToGrid
+          ? snapVal(rawX, GRID_SIZE, true)
+          : snapToPixel
+          ? Math.round(rawX)
+          : rawX
+        : rawX;
+      const snappedY = applySnap
+        ? snapToGrid
+          ? snapVal(rawY, GRID_SIZE, true)
+          : snapToPixel
+          ? Math.round(rawY)
+          : rawY
+        : rawY;
       return {
-        x: round2(applySnap ? snapVal(rawX, GRID_SIZE, snapToGrid) : rawX),
-        y: round2(applySnap ? snapVal(rawY, GRID_SIZE, snapToGrid) : rawY),
+        x: round2(snappedX),
+        y: round2(snappedY),
       };
     },
-    [pan, zoom, snapToGrid]
+    [pan, zoom, snapToGrid, snapToPixel]
   );
 
   const fitCurvatureAnchors = (pts: AnchorPoint[], closed: boolean): AnchorPoint[] => {
@@ -690,7 +763,11 @@ export const ArtboardCanvas: React.FC<ArtboardCanvasProps> = ({
       return;
     }
 
-    const pt = toArtboardCoords(e.clientX, e.clientY, activeTool !== 'select' && activeTool !== 'zoom');
+    const pt = toArtboardCoords(
+      e.clientX,
+      e.clientY,
+      activeTool !== 'select' && activeTool !== 'groupSelect' && activeTool !== 'zoom'
+    );
 
     if (activeTool === 'zoom') {
       const factor = e.altKey ? 0.8 : 1.25;
@@ -890,6 +967,21 @@ export const ArtboardCanvas: React.FC<ArtboardCanvasProps> = ({
       return;
     }
 
+    if (activeTool === 'measure') {
+      const snappedStart = snapToPoint ? findNearestVertex(pt) : null;
+      const sx = snappedStart ? snappedStart.x : pt.x;
+      const sy = snappedStart ? snappedStart.y : pt.y;
+      setLastMeasure({ p1: { x: sx, y: sy }, p2: { x: sx, y: sy } });
+      setDrag({
+        type: 'measure',
+        startX: sx,
+        startY: sy,
+        currX: sx,
+        currY: sy,
+      });
+      return;
+    }
+
     if (activeTool === 'symbolSprayer') {
       const symDef =
         symbols.find((s) => s.id === activeSymbolId) ?? symbols[0] ?? DEFAULT_SYMBOL_LIBRARY[0];
@@ -908,6 +1000,7 @@ export const ArtboardCanvas: React.FC<ArtboardCanvasProps> = ({
 
     if (
       activeTool === 'rect' ||
+      activeTool === 'roundedRect' ||
       activeTool === 'ellipse' ||
       activeTool === 'polygon' ||
       activeTool === 'star' ||
@@ -997,7 +1090,7 @@ export const ArtboardCanvas: React.FC<ArtboardCanvasProps> = ({
       return;
     }
 
-    if (activeTool === 'select' || activeTool === 'direct' || activeTool === 'freeTransform') {
+    if (activeTool === 'select' || activeTool === 'groupSelect' || activeTool === 'direct' || activeTool === 'freeTransform') {
       if (!e.shiftKey) {
         onSelectIds([]);
         onSelectAnchor(null);
@@ -1091,6 +1184,7 @@ export const ArtboardCanvas: React.FC<ArtboardCanvasProps> = ({
     if (
       spacePressed ||
       (activeTool !== 'select' &&
+        activeTool !== 'groupSelect' &&
         activeTool !== 'direct' &&
         activeTool !== 'freeTransform' &&
         activeTool !== 'eyedropper' &&
@@ -1154,13 +1248,23 @@ export const ArtboardCanvas: React.FC<ArtboardCanvasProps> = ({
       return;
     }
 
-    // Group-aware selection
+    // Group-aware selection (Group Selection tool isolates member first, expands on 2nd click)
     const groupSiblings = obj.groupId
       ? objects.filter((o) => o.groupId === obj.groupId && !isObjectLocked(o)).map((o) => o.id)
       : [obj.id];
 
     let nextSelected = selectedIds;
-    if (e.shiftKey) {
+    if (activeTool === 'groupSelect') {
+      if (e.shiftKey) {
+        nextSelected = selectedIds.includes(obj.id)
+          ? selectedIds.filter((id) => id !== obj.id)
+          : [...selectedIds, obj.id];
+      } else if (obj.groupId && selectedIds.length === 1 && selectedIds[0] === obj.id) {
+        nextSelected = groupSiblings;
+      } else if (!selectedIds.includes(obj.id) || selectedIds.length > 1) {
+        nextSelected = [obj.id];
+      }
+    } else if (e.shiftKey) {
       const already = groupSiblings.every((id) => selectedIds.includes(id));
       nextSelected = already
         ? selectedIds.filter((id) => !groupSiblings.includes(id))
@@ -1501,6 +1605,42 @@ export const ArtboardCanvas: React.FC<ArtboardCanvasProps> = ({
       return;
     }
 
+    if (drag.type === 'measure') {
+      let cx = pt.x;
+      let cy = pt.y;
+      if (snapToPoint) {
+        const snapV = findNearestVertex(pt);
+        if (snapV) {
+          cx = snapV.x;
+          cy = snapV.y;
+          setPointSnapTarget(snapV);
+        } else {
+          setPointSnapTarget(null);
+        }
+      }
+      if (e.shiftKey) {
+        const dx = cx - drag.startX;
+        const dy = cy - drag.startY;
+        const dist = Math.hypot(dx, dy);
+        const angle = Math.round(Math.atan2(dy, dx) / (Math.PI / 4)) * (Math.PI / 4);
+        cx = round2(drag.startX + Math.cos(angle) * dist);
+        cy = round2(drag.startY + Math.sin(angle) * dist);
+      }
+      const dx = cx - drag.startX;
+      const dy = cy - drag.startY;
+      const distPx = Math.hypot(dx, dy);
+      const deg = round2(((Math.atan2(dy, dx) * 180) / Math.PI + 360) % 360);
+      const unitLbl = UNIT_LABELS[printSettings.unit];
+      setDrag({ ...drag, currX: cx, currY: cy });
+      setLastMeasure({ p1: { x: drag.startX, y: drag.startY }, p2: { x: cx, y: cy } });
+      setHudBadge({
+        clientX: e.clientX,
+        clientY: e.clientY,
+        label: `D: ${formatUnitValue(distPx, printSettings.unit)} ${unitLbl} · ΔX: ${formatUnitValue(Math.abs(dx), printSettings.unit)} · ΔY: ${formatUnitValue(Math.abs(dy), printSettings.unit)} · ${deg}°`,
+      });
+      return;
+    }
+
     if (drag.type === 'areaType') {
       setDrag({ ...drag, currX: pt.x, currY: pt.y });
       const w = Math.max(120, Math.abs(pt.x - drag.startX));
@@ -1543,17 +1683,67 @@ export const ArtboardCanvas: React.FC<ArtboardCanvasProps> = ({
       const rawPt = toArtboardCoords(e.clientX, e.clientY, false);
       let dx = rawPt.x - drag.startX;
       let dy = rawPt.y - drag.startY;
+      let snappedVertex: { x: number; y: number } | null = null;
 
       if (snapToGrid) {
         dx = snapVal(dx, GRID_SIZE, true);
         dy = snapVal(dy, GRID_SIZE, true);
         setActiveGuides([]);
-      } else if (smartGuidesEnabled) {
+      } else {
         const movedSel = drag.initialObjects
           .filter((o) => selectedIds.includes(o.id))
           .map((o) => translateObject(o, dx, dy));
         const movingBox = getMultiBounds(movedSel);
-        if (movingBox) {
+        if (movingBox && snapToPoint) {
+          const threshold = 9 / zoom;
+          const movingAnchors = [
+            { x: movingBox.x, y: movingBox.y },
+            { x: movingBox.x + movingBox.width, y: movingBox.y },
+            { x: movingBox.x, y: movingBox.y + movingBox.height },
+            { x: movingBox.x + movingBox.width, y: movingBox.y + movingBox.height },
+            { x: movingBox.x + movingBox.width / 2, y: movingBox.y + movingBox.height / 2 },
+          ];
+          const targetPts: Array<{ x: number; y: number }> = [];
+          const others = culledVisibleObjects.filter((o) => !selectedIds.includes(o.id)).slice(0, 120);
+          for (const o of others) {
+            if (o.type === 'path') {
+              for (const p of o.points) targetPts.push({ x: p.x, y: p.y });
+            } else if (o.type === 'polygon') {
+              const verts = getPolygonVertices(o.cx, o.cy, o.radius, o.sides, o.isStar, o.innerRadius);
+              for (const v of verts) targetPts.push(v);
+              targetPts.push({ x: o.cx, y: o.cy });
+            } else {
+              const ob = getObjectBounds(o);
+              targetPts.push(
+                { x: ob.x, y: ob.y },
+                { x: ob.x + ob.width, y: ob.y },
+                { x: ob.x, y: ob.y + ob.height },
+                { x: ob.x + ob.width, y: ob.y + ob.height },
+                { x: ob.x + ob.width / 2, y: ob.y + ob.height / 2 }
+              );
+            }
+          }
+          let bestDist = threshold;
+          let bestDx = 0;
+          let bestDy = 0;
+          for (const mp of movingAnchors) {
+            for (const tp of targetPts) {
+              const dist = Math.hypot(tp.x - mp.x, tp.y - mp.y);
+              if (dist < bestDist) {
+                bestDist = dist;
+                bestDx = tp.x - mp.x;
+                bestDy = tp.y - mp.y;
+                snappedVertex = tp;
+              }
+            }
+          }
+          if (snappedVertex) {
+            dx += bestDx;
+            dy += bestDy;
+          }
+        }
+
+        if (!snappedVertex && smartGuidesEnabled && movingBox) {
           let others = drag.initialObjects.filter((o) => !selectedIds.includes(o.id));
           if (others.length > 80) {
             const pad = 420 / Math.max(0.2, zoom);
@@ -1580,10 +1770,16 @@ export const ArtboardCanvas: React.FC<ArtboardCanvasProps> = ({
           dx += snap.dx;
           dy += snap.dy;
           setActiveGuides(snap.guides);
+        } else {
+          setActiveGuides([]);
         }
-      } else {
-        setActiveGuides([]);
+
+        if (!snappedVertex && snapToPixel && movingBox) {
+          dx = Math.round(movingBox.x + dx) - movingBox.x;
+          dy = Math.round(movingBox.y + dy) - movingBox.y;
+        }
       }
+      setPointSnapTarget(snappedVertex);
 
       const next = drag.initialObjects.map((o) =>
         selectedIds.includes(o.id) && !isObjectLocked(o) ? translateObject(o, dx, dy) : o
@@ -2063,6 +2259,21 @@ export const ArtboardCanvas: React.FC<ArtboardCanvasProps> = ({
       return;
     }
 
+    if (drag.type === 'measure') {
+      const dist = Math.hypot(drag.currX - drag.startX, drag.currY - drag.startY);
+      if (dist >= 2) {
+        setLastMeasure({
+          p1: { x: drag.startX, y: drag.startY },
+          p2: { x: drag.currX, y: drag.currY },
+        });
+      } else {
+        setLastMeasure(null);
+      }
+      setPointSnapTarget(null);
+      setDrag({ type: 'none' });
+      return;
+    }
+
     if (drag.type === 'areaType') {
       const x = Math.min(drag.startX, drag.currX);
       const y = Math.min(drag.startY, drag.currY);
@@ -2116,16 +2327,18 @@ export const ArtboardCanvas: React.FC<ArtboardCanvasProps> = ({
 
       if (w >= 4 || h >= 4) {
         let newObj: VectorObject | null = null;
-        if (drag.tool === 'rect') {
+        if (drag.tool === 'rect' || drag.tool === 'roundedRect') {
+          const rw = Math.max(4, w);
+          const rh = Math.max(4, h);
           newObj = {
             id: uid('rect'),
             type: 'rect',
-            name: `Rectangle ${objects.length + 1}`,
+            name: `${drag.tool === 'roundedRect' ? 'Rounded Rect' : 'Rectangle'} ${objects.length + 1}`,
             x,
             y,
-            width: Math.max(4, w),
-            height: Math.max(4, h),
-            rx: 0,
+            width: rw,
+            height: rh,
+            rx: drag.tool === 'roundedRect' ? Math.min(18, Math.round(Math.min(rw, rh) / 4)) : 0,
             fill: activeFill,
             stroke: activeStroke,
             strokeWidth: activeStrokeWidth,
@@ -2275,10 +2488,12 @@ export const ArtboardCanvas: React.FC<ArtboardCanvasProps> = ({
       if (JSON.stringify(drag.initialObjects) !== JSON.stringify(objects)) {
         onCommitObjects(objects);
       }
+      setPointSnapTarget(null);
       setDrag({ type: 'none' });
       return;
     }
 
+    setPointSnapTarget(null);
     setDrag({ type: 'none' });
   };
 
@@ -2330,7 +2545,8 @@ export const ArtboardCanvas: React.FC<ArtboardCanvasProps> = ({
         activeTool === 'spiral' ||
         activeTool === 'symbolSprayer' ||
         activeTool === 'line' ||
-        activeTool === 'eyedropper'
+        activeTool === 'eyedropper' ||
+        activeTool === 'measure'
       ? 'cursor-crosshair'
       : activeTool === 'livePaint'
       ? 'cursor-pointer'
@@ -2458,7 +2674,7 @@ export const ArtboardCanvas: React.FC<ArtboardCanvasProps> = ({
         }
       },
       style: {
-        cursor: activeTool === 'select' ? 'move' : undefined,
+        cursor: activeTool === 'select' || activeTool === 'groupSelect' ? 'move' : undefined,
         mixBlendMode:
           !outlineMode && !isMaskObj
             ? hasOverprint
@@ -3151,6 +3367,7 @@ export const ArtboardCanvas: React.FC<ArtboardCanvasProps> = ({
       data-artboard-count={artboards.length}
       data-guide-count={guides.length}
       data-outline-mode={outlineMode ? 'true' : 'false'}
+      data-pixel-preview={pixelPreview ? 'true' : 'false'}
       data-soft-proofing={printSettings.softProofing ? 'true' : 'false'}
       data-overprint-preview={printSettings.overprintPreview ? 'true' : 'false'}
       data-separations={printSettings.separations.enabled ? 'active' : 'off'}
@@ -3248,6 +3465,7 @@ export const ArtboardCanvas: React.FC<ArtboardCanvasProps> = ({
           width={activeAb.width}
           height={activeAb.height}
           viewBox={`0 0 ${activeAb.width} ${activeAb.height}`}
+          shapeRendering={pixelPreview ? 'crispEdges' : undefined}
           className="block overflow-visible"
         >
           <defs>
@@ -3259,6 +3477,16 @@ export const ArtboardCanvas: React.FC<ArtboardCanvasProps> = ({
                 strokeWidth={1 / zoom}
               />
             </pattern>
+            {pixelPreview && zoom >= 2.5 && (
+              <pattern id="studio-pixel-grid" width={1} height={1} patternUnits="userSpaceOnUse">
+                <path
+                  d="M 1 0 L 0 0 0 1"
+                  fill="none"
+                  stroke="rgba(148,163,184,0.28)"
+                  strokeWidth={0.5 / zoom}
+                />
+              </pattern>
+            )}
             {gradObjects.map((o) => {
               const g = o.gradient!;
               if (g.type === 'radial') {
@@ -3450,6 +3678,16 @@ export const ArtboardCanvas: React.FC<ArtboardCanvasProps> = ({
                     className="pointer-events-none"
                   />
                 )}
+                {pixelPreview && zoom >= 2.5 && (
+                  <rect
+                    x={ab.x}
+                    y={ab.y}
+                    width={ab.width}
+                    height={ab.height}
+                    fill="url(#studio-pixel-grid)"
+                    className="pointer-events-none"
+                  />
+                )}
               </g>
             );
           })}
@@ -3578,6 +3816,20 @@ export const ArtboardCanvas: React.FC<ArtboardCanvasProps> = ({
             )
           )}
 
+          {pointSnapTarget && (
+            <g className="pointer-events-none">
+              <circle
+                cx={pointSnapTarget.x}
+                cy={pointSnapTarget.y}
+                r={5 / zoom}
+                fill="none"
+                stroke="#06B6D4"
+                strokeWidth={1.5 / zoom}
+              />
+              <circle cx={pointSnapTarget.x} cy={pointSnapTarget.y} r={2 / zoom} fill="#06B6D4" />
+            </g>
+          )}
+
           {/* Live Pencil Freehand Stroke Preview */}
           {drag.type === 'pencil' && drag.points.length > 1 && (
             <polyline
@@ -3619,12 +3871,13 @@ export const ArtboardCanvas: React.FC<ArtboardCanvasProps> = ({
             const ph = drag.altKey ? halfH * 2 : halfH;
             return (
               <g className="pointer-events-none">
-                {drag.tool === 'rect' && (
+                {(drag.tool === 'rect' || drag.tool === 'roundedRect') && (
                   <rect
                     x={px}
                     y={py}
                     width={pw}
                     height={ph}
+                    rx={drag.tool === 'roundedRect' ? Math.min(18, Math.round(Math.min(pw, ph) / 4)) : 0}
                     fill={activeFill ?? 'none'}
                     stroke="#2F80ED"
                     strokeWidth={1.5 / zoom}
@@ -3935,8 +4188,8 @@ export const ArtboardCanvas: React.FC<ArtboardCanvasProps> = ({
             </g>
           )}
 
-          {/* Selection Bounding Box & Resize/Rotate Handles (Select Tool) */}
-          {activeTool === 'select' && selectionBox && (
+          {/* Selection Bounding Box & Resize/Rotate Handles (Select & Group Select Tool) */}
+          {(activeTool === 'select' || activeTool === 'groupSelect') && selectionBox && (
             <g>
               <rect
                 x={selectionBox.x}
@@ -4015,7 +4268,7 @@ export const ArtboardCanvas: React.FC<ArtboardCanvasProps> = ({
           )}
 
           {/* Live Corner Radius Widgets (Illustrator style on selected rectangle) */}
-          {activeTool === 'select' && singleSelected && singleSelected.type === 'rect' && singleSelected.width > 24 && singleSelected.height > 24 && (() => {
+          {(activeTool === 'select' || activeTool === 'groupSelect') && singleSelected && singleSelected.type === 'rect' && singleSelected.width > 24 && singleSelected.height > 24 && (() => {
             const offset = Math.max(11 / zoom, Math.min(singleSelected.rx + 7 / zoom, Math.min(singleSelected.width, singleSelected.height) / 2 - 4 / zoom));
             const corners: Array<{ id: 'nw' | 'ne' | 'se' | 'sw'; cx: number; cy: number }> = [
               { id: 'nw', cx: singleSelected.x + offset, cy: singleSelected.y + offset },
@@ -4802,6 +5055,124 @@ export const ArtboardCanvas: React.FC<ArtboardCanvasProps> = ({
               />
             </g>
           )}
+
+          {/* Measure & Dimension Tool Interactive Overlay */}
+          {activeTool === 'measure' && lastMeasure && (() => {
+            const { p1, p2 } = lastMeasure;
+            const dx = p2.x - p1.x;
+            const dy = p2.y - p1.y;
+            const distPx = Math.hypot(dx, dy);
+            if (distPx < 1) return null;
+            const midX = (p1.x + p2.x) / 2;
+            const midY = (p1.y + p2.y) / 2;
+            const unitLbl = UNIT_LABELS[printSettings.unit];
+            const distTxt = `${formatUnitValue(distPx, printSettings.unit)} ${unitLbl}`;
+            return (
+              <g className="pointer-events-none">
+                <line
+                  x1={p1.x}
+                  y1={p1.y}
+                  x2={p2.x}
+                  y2={p1.y}
+                  stroke="#38BDF8"
+                  strokeOpacity={0.4}
+                  strokeWidth={1 / zoom}
+                  strokeDasharray={`${3 / zoom} ${3 / zoom}`}
+                />
+                <line
+                  x1={p2.x}
+                  y1={p1.y}
+                  x2={p2.x}
+                  y2={p2.y}
+                  stroke="#38BDF8"
+                  strokeOpacity={0.4}
+                  strokeWidth={1 / zoom}
+                  strokeDasharray={`${3 / zoom} ${3 / zoom}`}
+                />
+                <line
+                  x1={p1.x}
+                  y1={p1.y}
+                  x2={p2.x}
+                  y2={p2.y}
+                  stroke="#06B6D4"
+                  strokeWidth={1.8 / zoom}
+                />
+                <circle cx={p1.x} cy={p1.y} r={4 / zoom} fill="#06B6D4" stroke="#FFFFFF" strokeWidth={1.2 / zoom} />
+                <circle cx={p2.x} cy={p2.y} r={4 / zoom} fill="#06B6D4" stroke="#FFFFFF" strokeWidth={1.2 / zoom} />
+                <g transform={`translate(${midX}, ${midY - 14 / zoom}) scale(${1 / zoom})`}>
+                  <rect x={-44} y={-11} width={88} height={20} rx={4} fill="#0F172A" stroke="#06B6D4" strokeWidth={1} />
+                  <text
+                    x={0}
+                    y={3}
+                    textAnchor="middle"
+                    fill="#E0F2FE"
+                    fontSize={10}
+                    fontWeight="600"
+                    fontFamily="JetBrains Mono, monospace"
+                  >
+                    {distTxt}
+                  </text>
+                </g>
+              </g>
+            );
+          })()}
+
+          {/* Remote Real-Time Collaborator Selections & Live Cursors */}
+          {remoteParticipants
+            ?.filter((p) => p.clientId !== localCollabClientId)
+            .map((p) => {
+              const remoteSelectedObjs =
+                p.selectedIds.length > 0
+                  ? objects.filter((o) => p.selectedIds.includes(o.id))
+                  : [];
+              const remoteBounds =
+                remoteSelectedObjs.length > 0 ? getMultiBounds(remoteSelectedObjs) : null;
+              return (
+                <g key={p.clientId} pointerEvents="none">
+                  {remoteBounds && (
+                    <rect
+                      x={remoteBounds.x - 2 / zoom}
+                      y={remoteBounds.y - 2 / zoom}
+                      width={remoteBounds.width + 4 / zoom}
+                      height={remoteBounds.height + 4 / zoom}
+                      fill="none"
+                      stroke={p.color}
+                      strokeWidth={1.5 / zoom}
+                      strokeDasharray={`${4 / zoom} ${3 / zoom}`}
+                    />
+                  )}
+                  {p.cursorX !== null && p.cursorY !== null && (
+                    <g transform={`translate(${p.cursorX}, ${p.cursorY}) scale(${1 / zoom})`}>
+                      <path
+                        d="M 0 0 L 0 16 L 4.5 12.2 L 8.2 19 L 10.6 17.8 L 6.9 11 L 12.2 11 Z"
+                        fill={p.color}
+                        stroke="#FFFFFF"
+                        strokeWidth={1.2}
+                        strokeLinejoin="round"
+                      />
+                      <rect
+                        x={12}
+                        y={14}
+                        rx={4}
+                        width={Math.max(54, p.displayName.length * 6.5 + 14)}
+                        height={18}
+                        fill={p.color}
+                      />
+                      <text
+                        x={19}
+                        y={26}
+                        fill="#FFFFFF"
+                        fontSize={10}
+                        fontWeight="600"
+                        fontFamily="Plus Jakarta Sans, sans-serif"
+                      >
+                        {p.displayName}
+                      </text>
+                    </g>
+                  )}
+                </g>
+              );
+            })}
         </svg>
 
         {editingTextId && (() => {
@@ -5037,6 +5408,52 @@ export const ArtboardCanvas: React.FC<ArtboardCanvasProps> = ({
       {(activeTool === 'pen' || activeTool === 'curvature') && penPoints.length > 0 && (
         <div className="absolute bottom-4 left-1/2 -translate-x-1/2 bg-[#1C1D21]/95 border border-[#32353D] rounded-lg px-3 py-1.5 text-xs text-[#E5E7EB] shadow-lg pointer-events-none">
           Klik titik awal oranye untuk menutup {activeTool === 'curvature' ? 'kurva mulus' : 'path'} · Tekan Enter untuk selesai · Esc untuk batal
+        </div>
+      )}
+
+      {activeTool === 'measure' && lastMeasure && Math.hypot(lastMeasure.p2.x - lastMeasure.p1.x, lastMeasure.p2.y - lastMeasure.p1.y) >= 4 && (
+        <div
+          onMouseDown={(e) => e.stopPropagation()}
+          className="absolute bottom-4 left-1/2 -translate-x-1/2 bg-[#1C1D21]/95 border border-[#06B6D4]/60 rounded-lg px-3 py-1.5 text-xs text-[#E5E7EB] shadow-xl flex items-center gap-3 z-40"
+        >
+          <span className="font-mono-num text-[#38BDF8]">
+            {formatUnitValue(
+              Math.hypot(lastMeasure.p2.x - lastMeasure.p1.x, lastMeasure.p2.y - lastMeasure.p1.y),
+              printSettings.unit
+            )}{' '}
+            {UNIT_LABELS[printSettings.unit]} ·{' '}
+            {round2(
+              ((Math.atan2(lastMeasure.p2.y - lastMeasure.p1.y, lastMeasure.p2.x - lastMeasure.p1.x) * 180) / Math.PI +
+                360) %
+                360
+            )}
+            °
+          </span>
+          <button
+            type="button"
+            onClick={() => {
+              const callout = createDimensionCalloutObjects(
+                lastMeasure.p1,
+                lastMeasure.p2,
+                printSettings.unit,
+                activeLayerId
+              );
+              if (callout.length > 0) {
+                onCommitObjects([...objects, ...callout], callout.map((c) => c.id));
+                onNotify?.('Garis Dimensi CAD ditambahkan ke kanvas!');
+              }
+            }}
+            className="px-2.5 py-1 rounded bg-[#0891B2] hover:bg-[#0E7490] text-white text-[11px] font-medium"
+          >
+            Buat Garis Dimensi
+          </button>
+          <button
+            type="button"
+            onClick={() => setLastMeasure(null)}
+            className="px-2 py-1 rounded bg-[#25272C] hover:bg-[#32353D] text-[11px] text-[#9CA3AF]"
+          >
+            Bersihkan
+          </button>
         </div>
       )}
     </div>
