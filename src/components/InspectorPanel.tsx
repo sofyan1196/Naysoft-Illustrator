@@ -2562,7 +2562,12 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                 )}
 
                 {primary?.type === 'image' && (() => {
-                  const effDpi = computeEffectiveDpi(primary);
+                  const effDpi = computeEffectiveDpi(
+                    primary.naturalWidth,
+                    primary.naturalHeight,
+                    primary.width * (primary.cropRect?.width ?? 1),
+                    primary.height * (primary.cropRect?.height ?? 1)
+                  );
                   const isMissing = primary.embedMode === 'linked' && primary.linkStatus === 'missing';
                   const crop = primary.cropRect ?? { x: 0, y: 0, width: 1, height: 1 };
                   const updateCrop = (patch: Partial<{ x: number; y: number; width: number; height: number }>) => {

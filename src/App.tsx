@@ -1601,7 +1601,10 @@ export default function App() {
   );
 
   const handlePlaceSampleImage = useCallback(() => {
-    placeImageFromUrl(createSampleLogoRasterDataUrl(), 'logo-demo-raster.png', 'embedded');
+    const url = createSampleLogoRasterDataUrl();
+    if (url) {
+      placeImageFromUrl(url, 'logo-demo-raster.png', 'embedded');
+    }
   }, [placeImageFromUrl]);
 
   const handleReplaceImageFile = useCallback(

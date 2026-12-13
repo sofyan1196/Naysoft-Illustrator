@@ -509,19 +509,20 @@ function traceComponentLoops(
       if (curr.x1 === startEdge.x0 && curr.y1 === startEdge.y0) {
         break;
       }
-      const candidates = (outByStart.get(`${curr.x1},${curr.y1}`) ?? []).filter((e) => !e.used);
+      const candidates: Edge[] = (outByStart.get(`${curr.x1},${curr.y1}`) ?? []).filter((e) => !e.used);
       if (candidates.length === 0) break;
       if (candidates.length === 1) {
         curr = candidates[0];
       } else {
         // Choose sharpest right turn in screen coords (+y down) to cleanly separate saddles
-        const rightDx = -curr.dy;
-        const rightDy = curr.dx;
-        const backDx = -curr.dx;
-        const backDy = -curr.dy;
+        const prevEdge: Edge = curr;
+        const rightDx = -prevEdge.dy;
+        const rightDy = prevEdge.dx;
+        const backDx = -prevEdge.dx;
+        const backDy = -prevEdge.dy;
         curr =
           candidates.find((c) => c.dx === rightDx && c.dy === rightDy) ??
-          candidates.find((c) => c.dx === curr!.dx && c.dy === curr!.dy) ??
+          candidates.find((c) => c.dx === prevEdge.dx && c.dy === prevEdge.dy) ??
           candidates.find((c) => !(c.dx === backDx && c.dy === backDy)) ??
           candidates[0];
       }
