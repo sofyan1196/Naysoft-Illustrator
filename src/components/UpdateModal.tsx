@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   AlertTriangle,
   CheckCircle2,
@@ -47,6 +47,10 @@ export const UpdateModal: React.FC<UpdateModalProps> = ({
   const [repoInput, setRepoInput] = useState(`${repoOwner}/${repoName}`);
   const [showRepoSettings, setShowRepoSettings] = useState(false);
   const [repoError, setRepoError] = useState<string | null>(null);
+
+  useEffect(() => {
+    setRepoInput(`${repoOwner}/${repoName}`);
+  }, [repoOwner, repoName]);
 
   if (!isOpen) return null;
 
@@ -181,7 +185,8 @@ export const UpdateModal: React.FC<UpdateModalProps> = ({
                     Aplikasi Sudah Versi Terbaru (v{updaterState.latestVersion || updaterState.currentVersion})
                   </div>
                   <p className="text-[11px] text-[#9CA3AF]">
-                    Tidak ada pembaruan yang lebih baru pada GitHub Releases saat ini.
+                    {updaterState.infoMessage ||
+                      'Tidak ada pembaruan yang lebih baru pada GitHub Releases saat ini.'}
                   </p>
                 </div>
               </div>
@@ -206,9 +211,11 @@ export const UpdateModal: React.FC<UpdateModalProps> = ({
                   </div>
                 )}
                 <p className="text-[11px] text-[#9CA3AF]">
-                  {canAutoUpdate
-                    ? 'Aplikasi akan mengunduh pembaruan langsung dari GitHub Release dan memasangnya saat restart.'
-                    : 'Unduh installer Windows 7–11 (.exe) terbaru dari GitHub Release untuk memperbarui aplikasi.'}
+                  {updaterState.source === 'web-server'
+                    ? 'Server sudah menjalankan versi terbaru. Muat ulang halaman untuk menerapkan pembaruan secara langsung (pekerjaan di kanvas tetap tersimpan).'
+                    : canAutoUpdate
+                      ? 'Aplikasi akan mengunduh pembaruan langsung dari GitHub Release dan memasangnya saat restart.'
+                      : 'Unduh installer Windows 7–11 (.exe) terbaru dari GitHub Release untuk memperbarui aplikasi.'}
                 </p>
               </div>
             )}
@@ -297,7 +304,7 @@ export const UpdateModal: React.FC<UpdateModalProps> = ({
                 <button
                   type="button"
                   onClick={() => {
-                    if (isDesktop) {
+                    if (isDesktop || updaterState.source === 'web-server') {
                       void onDownloadUpdate();
                     } else {
                       onOpenExternal(updaterState.downloadUrl || releasesPageUrl);
@@ -306,7 +313,11 @@ export const UpdateModal: React.FC<UpdateModalProps> = ({
                   className="px-3.5 py-1.5 rounded-md bg-[#2F80ED] hover:bg-[#2563EB] text-white font-semibold flex items-center gap-1.5 whitespace-nowrap"
                 >
                   <Download className="w-3.5 h-3.5" />
-                  {canAutoUpdate ? 'Unduh & Pasang Update' : 'Unduh Installer (.exe)'}
+                  {updaterState.source === 'web-server'
+                    ? 'Muat Ulang & Perbarui'
+                    : canAutoUpdate
+                      ? 'Unduh & Pasang Update'
+                      : 'Unduh Installer (.exe)'}
                 </button>
               )}
 

@@ -74,7 +74,7 @@ export const ControlBar: React.FC<ControlBarProps> = ({
   const hasGroup = selectedObjects.some((o) => Boolean(o.groupId));
 
   return (
-    <div className="controlbar-shell bg-[#18191D] border-b border-[#32353D] select-none shrink-0 z-20">
+    <div data-tour="controlbar" className="controlbar-shell bg-[#18191D] border-b border-[#32353D] select-none shrink-0 z-20">
       {/* Document Tabs Bar (Illustrator Multi-Document Ribbon) */}
       <div className="controlbar-tabs h-8 bg-[#141518] border-b border-[#2A2D34] flex items-center px-2 gap-1 overflow-x-auto">
         {documents.map((d) => {

@@ -43,6 +43,8 @@ import {
   PrintSignTab,
 } from './components/PrintSignPluginModals';
 import { UpdateModal } from './components/UpdateModal';
+import { ShowcaseGalleryModal } from './components/ShowcaseGalleryModal';
+import { TutorialTour, hasCompletedTour, markTourCompleted } from './components/TutorialTour';
 import {
   APP_VERSION,
   DesktopInfo,
@@ -577,6 +579,9 @@ export default function App() {
   const [commandSearchOpen, setCommandSearchOpen] = useState(false);
   const [shortcutModalOpen, setShortcutModalOpen] = useState(false);
   const [helpModalOpen, setHelpModalOpen] = useState(false);
+  const [showcaseGalleryOpen, setShowcaseGalleryOpen] = useState(false);
+  const [tutorialTourOpen, setTutorialTourOpen] = useState(false);
+  const [showTourPrompt, setShowTourPrompt] = useState<boolean>(() => !hasCompletedTour());
   const [recoveryModalOpen, setRecoveryModalOpen] = useState(false);
   const [recoveryModalTab, setRecoveryModalTab] = useState<RecoveryModalTab>('recovery');
   const [printSignOpen, setPrintSignOpen] = useState(false);
@@ -691,12 +696,29 @@ export default function App() {
       setUpdaterState(res);
       return;
     }
+    if (typeof window !== 'undefined' && !bridge && updaterState.source === 'web-server') {
+      window.location.reload();
+      return;
+    }
     const target =
       updaterState.downloadUrl ||
       updaterState.releaseUrl ||
       `https://github.com/${updaterRepo.owner}/${updaterRepo.repo}/releases/latest`;
     handleOpenExternalUrl(target);
-  }, [updaterRepo, updaterState.downloadUrl, updaterState.releaseUrl, handleOpenExternalUrl]);
+  }, [updaterRepo, updaterState.downloadUrl, updaterState.releaseUrl, updaterState.source, handleOpenExternalUrl]);
+
+  useEffect(() => {
+    if (typeof window === 'undefined' || window.vektorDesktop) return;
+    const timer = window.setTimeout(() => {
+      void checkGitHubReleaseWeb(updaterRepo.owner, updaterRepo.repo, APP_VERSION).then((res) => {
+        if (res.status === 'available') {
+          setUpdaterState(res);
+        }
+      });
+    }, 3500);
+    return () => window.clearTimeout(timer);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   const handleQuitAndInstall = useCallback(async () => {
     if (typeof window !== 'undefined' && window.vektorDesktop?.quitAndInstall) {
@@ -3114,6 +3136,35 @@ export default function App() {
     [fitArtboard]
   );
 
+  const handleOpenShowcaseArtwork = useCallback(
+    (artworkDoc: VectorDocument, startTourAfter = false) => {
+      const fresh = normalizeDocument({
+        ...artworkDoc,
+        id: uid('doc'),
+        objects: artworkDoc.objects.map((o) => ({ ...o })),
+        layers: artworkDoc.layers.map((l) => ({ ...l })),
+      });
+      setDocuments((prev) => [...prev, fresh]);
+      setHistories((prev) => ({
+        ...prev,
+        [fresh.id]: createInitialHistory(fresh, `Karya: ${fresh.title}`),
+      }));
+      setActiveDocId(fresh.id);
+      setSelectedIds([]);
+      setIsolatedGroupId(null);
+      setActiveLayerId(fresh.layers[0]?.id ?? 'layer_1');
+      fitArtboard(fresh.artboard);
+      setNoticeBanner(
+        `Karya "${fresh.title}" dibuka (${fresh.objects.length} objek, ${fresh.layers.length} layer) — siap diedit di kanvas.`
+      );
+      if (startTourAfter) {
+        setShowTourPrompt(false);
+        setTutorialTourOpen(true);
+      }
+    },
+    [fitArtboard]
+  );
+
   const handleDropFiles = useCallback(
     async (files: FileList) => {
       const file = files[0];
@@ -3703,6 +3754,8 @@ export default function App() {
   const commandPaletteItems = useMemo<CommandPaletteItem[]>(() => [
     { id: 'cmd_new', label: 'Buat Dokumen Baru', category: 'File', shortcut: 'Ctrl+N', action: () => setNewDocModal(true) },
     { id: 'cmd_open', label: 'Buka File (.AI, .SVG, .PDF, .DXF, .JSON)', category: 'File', shortcut: 'Ctrl+O', action: () => setOpenFileModal(true) },
+    { id: 'cmd_showcase_gallery', label: 'Galeri Karya Contoh (6 Proyek Vektor)', category: 'File', action: () => setShowcaseGalleryOpen(true) },
+    { id: 'cmd_tutorial_tour', label: 'Mulai Tur Tutorial Interaktif Studio', category: 'Bantuan', action: () => { setShowTourPrompt(false); setTutorialTourOpen(true); } },
     { id: 'cmd_save', label: 'Simpan Cepat Proyek (.vektor.json)', category: 'File', shortcut: 'Ctrl+S', action: () => handleExport('json') },
     { id: 'cmd_export', label: 'Ekspor Dokumen (AI / EPS / PDF/X / DXF / PLT / TIFF)', category: 'File', shortcut: 'Ctrl+E', action: () => setExportModal(true) },
     { id: 'cmd_export_eps', label: 'Ekspor Cepat ke PostScript (.eps)', category: 'Ekspor', action: () => handleExport('eps') },
@@ -4286,6 +4339,11 @@ export default function App() {
             ? updaterState.latestVersion ?? null
             : null
         }
+        onOpenShowcaseGallery={() => setShowcaseGalleryOpen(true)}
+        onStartTutorialTour={() => {
+          setShowTourPrompt(false);
+          setTutorialTourOpen(true);
+        }}
       />
       )}
 
@@ -4397,7 +4455,7 @@ export default function App() {
         />
         )}
 
-        <main className="flex-1 flex flex-col min-w-0 relative">
+        <main data-tour="canvas" className="flex-1 flex flex-col min-w-0 relative">
           {presentationMode && (
             <button
               type="button"
@@ -4421,6 +4479,51 @@ export default function App() {
               >
                 Tutup
               </button>
+            </div>
+          )}
+          {!presentationMode && showTourPrompt && !tutorialTourOpen && !showcaseGalleryOpen && !noticeBanner && (
+            <div className="absolute bottom-3 right-3 z-30 bg-[#1C1D21]/95 border border-[#32353D] rounded-xl px-4 py-3 text-xs text-[#F3F4F6] shadow-2xl max-w-sm space-y-2.5">
+              <div className="flex items-start justify-between gap-2">
+                <div>
+                  <div className="font-semibold text-white">Baru di VektorAI Studio?</div>
+                  <p className="text-[11px] text-[#9CA3AF] mt-0.5 leading-relaxed">
+                    Jelajahi 6 hasil karya vektor siap edit atau ikuti tur tutorial singkat area kerja.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  aria-label="Tutup ajakan tur"
+                  onClick={() => {
+                    markTourCompleted();
+                    setShowTourPrompt(false);
+                  }}
+                  className="text-[#9CA3AF] hover:text-white text-[11px] px-1 shrink-0"
+                >
+                  Nanti
+                </button>
+              </div>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowTourPrompt(false);
+                    setTutorialTourOpen(true);
+                  }}
+                  className="flex-1 px-2.5 py-1.5 rounded-lg bg-[#2F80ED] hover:bg-[#1D6FE0] text-white font-medium text-[11px] transition-colors whitespace-nowrap"
+                >
+                  Mulai Tur Tutorial
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowTourPrompt(false);
+                    setShowcaseGalleryOpen(true);
+                  }}
+                  className="px-2.5 py-1.5 rounded-lg bg-[#2A2C32] hover:bg-[#34373F] border border-[#3C4049] text-[#E5E7EB] text-[11px] transition-colors whitespace-nowrap"
+                >
+                  Lihat Galeri Karya
+                </button>
+              </div>
             </div>
           )}
 
@@ -4528,7 +4631,7 @@ export default function App() {
 
         {/* Desktop Right Inspector (Collapsible & Resizable 260-460px) */}
         {!presentationMode && !inspectorCollapsed && (
-          <div className="hidden lg:flex h-full relative">
+          <div data-tour="inspector" className="hidden lg:flex h-full relative">
             <div
               role="separator"
               aria-orientation="vertical"
@@ -4912,6 +5015,19 @@ export default function App() {
                 ))}
               </select>
               <span>{doc.objects.length} objek</span>
+              <button
+                type="button"
+                onClick={() => {
+                  setUpdateModalOpen(true);
+                  if (updaterState.status === 'idle') {
+                    void handleCheckForUpdates();
+                  }
+                }}
+                title="Versi aplikasi saat ini — klik untuk cek pembaruan"
+                className="text-[#9CA3AF] hover:text-white transition-colors"
+              >
+                v{APP_VERSION}
+              </button>
             </div>
           </footer>
         );
@@ -4922,6 +5038,7 @@ export default function App() {
         onClose={() => setOpenFileModal(false)}
         onLoadFile={handleLoadBytes}
         errorMsg={openError}
+        onOpenShowcaseGallery={() => setShowcaseGalleryOpen(true)}
       />
 
       <ExportModal
@@ -5058,6 +5175,11 @@ export default function App() {
             void handleCheckForUpdates();
           }
         }}
+        onStartTutorial={() => {
+          setShowTourPrompt(false);
+          setTutorialTourOpen(true);
+        }}
+        onOpenShowcaseGallery={() => setShowcaseGalleryOpen(true)}
       />
 
       <UpdateModal
@@ -5317,6 +5439,31 @@ export default function App() {
         onChange={(nextGrid) =>
           updateActiveDoc((d) => ({ ...d, perspectiveGrid: nextGrid }))
         }
+      />
+
+      <ShowcaseGalleryModal
+        isOpen={showcaseGalleryOpen}
+        onClose={() => setShowcaseGalleryOpen(false)}
+        onOpenArtwork={handleOpenShowcaseArtwork}
+      />
+
+      <TutorialTour
+        isOpen={tutorialTourOpen}
+        onClose={() => {
+          markTourCompleted();
+          setShowTourPrompt(false);
+          setTutorialTourOpen(false);
+        }}
+        onSelectTool={setActiveTool}
+        onFocusInspectorTab={(tab) => {
+          setInspectorCollapsed(false);
+          setInspectorTab(tab);
+        }}
+        onFitArtboard={() => fitArtboard(doc.artboard)}
+        onOpenGallery={() => {
+          setTutorialTourOpen(false);
+          setShowcaseGalleryOpen(true);
+        }}
       />
     </div>
   );

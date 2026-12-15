@@ -420,6 +420,8 @@ interface HelpOverviewModalProps {
   onOpenShortcuts: () => void;
   onOpenCommandSearch: () => void;
   onOpenUpdates?: () => void;
+  onStartTutorial?: () => void;
+  onOpenShowcaseGallery?: () => void;
 }
 
 export const HelpOverviewModal: React.FC<HelpOverviewModalProps> = ({
@@ -428,6 +430,8 @@ export const HelpOverviewModal: React.FC<HelpOverviewModalProps> = ({
   onOpenShortcuts,
   onOpenCommandSearch,
   onOpenUpdates,
+  onStartTutorial,
+  onOpenShowcaseGallery,
 }) => {
   if (!isOpen) return null;
 
@@ -491,6 +495,30 @@ export const HelpOverviewModal: React.FC<HelpOverviewModalProps> = ({
           </div>
 
           <div className="flex flex-wrap items-center justify-end gap-2 pt-1">
+            {onOpenShowcaseGallery && (
+              <button
+                type="button"
+                onClick={() => {
+                  onClose();
+                  onOpenShowcaseGallery();
+                }}
+                className="px-3 py-1.5 rounded-md bg-[#25272C] hover:bg-[#32353D] border border-[#32353D] text-[#E5E7EB]"
+              >
+                Galeri Karya Contoh
+              </button>
+            )}
+            {onStartTutorial && (
+              <button
+                type="button"
+                onClick={() => {
+                  onClose();
+                  onStartTutorial();
+                }}
+                className="px-3 py-1.5 rounded-md bg-[#10B981] hover:bg-[#059669] text-white font-medium"
+              >
+                Mulai Tur Tutorial
+              </button>
+            )}
             {onOpenUpdates && (
               <button
                 type="button"

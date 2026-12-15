@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       release_tag:
-        description: 'Tag versi rilis (contoh: v1.0.1, kosongkan untuk versi package.json)'
+        description: 'Tag versi rilis (contoh: v1.1.0, kosongkan untuk versi package.json)'
         required: false
         type: string
       publish_release:

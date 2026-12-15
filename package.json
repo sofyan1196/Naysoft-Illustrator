@@ -2,7 +2,7 @@
   "name": "vektorai-studio",
   "productName": "VektorAI Studio",
   "private": true,
-  "version": "1.0.0",
+  "version": "1.1.0",
   "description": "Editor grafis vektor profesional dengan dukungan file .AI, .SVG, .EPS, .PDF, & .DXF",
   "author": "VektorAI Studio",
   "main": "electron/main.cjs",
@@ -63,7 +63,7 @@
     "copyright": "Copyright © 2026 VektorAI Studio",
     "directories": {
       "output": "release",
-      "buildResources": "build"
+      "buildResources": "electron"
     },
     "files": [
       "dist/**/*",
@@ -94,7 +94,7 @@
           ]
         }
       ],
-      "icon": "build/icon.png",
+      "icon": "electron/icon.png",
       "requestedExecutionLevel": "asInvoker"
     },
     "nsis": {

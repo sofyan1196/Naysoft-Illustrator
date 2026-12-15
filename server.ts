@@ -118,12 +118,36 @@ async function startServer(): Promise<void> {
 
   app.use(express.json({ limit: '15mb' }));
 
+  const readAppVersion = (): string => {
+    try {
+      const pkgRaw = fs.readFileSync(path.join(__dirname, 'package.json'), 'utf8');
+      const pkg = JSON.parse(pkgRaw) as { version?: string };
+      if (pkg?.version) return String(pkg.version).trim();
+    } catch {
+      // fallback
+    }
+    return '1.1.0';
+  };
+
   app.get('/api/health', (_req, res) => {
     res.json({
       ok: true,
       service: 'VektorAI Studio Collaboration Server',
+      version: readAppVersion(),
       aiConfigured: Boolean((process.env.GEMINI_API_KEY || '').trim()),
       activeRooms: rooms.size,
+      timestamp: Date.now(),
+    });
+  });
+
+  app.get('/api/version', (_req, res) => {
+    const version = readAppVersion();
+    res.setHeader('Cache-Control', 'no-store');
+    res.json({
+      ok: true,
+      name: 'VektorAI Studio',
+      version,
+      releaseTag: `v${version}`,
       timestamp: Date.now(),
     });
   });

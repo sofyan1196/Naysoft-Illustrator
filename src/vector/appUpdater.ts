@@ -7,10 +7,14 @@ export type UpdaterStatus =
   | 'downloaded'
   | 'error';
 
+export type UpdaterSource = 'github-release' | 'github-tag' | 'web-server' | 'electron';
+
 export interface UpdaterState {
   status: UpdaterStatus;
   currentVersion: string;
   latestVersion?: string;
+  source?: UpdaterSource;
+  infoMessage?: string;
   releaseNotes?: string;
   releaseDate?: string;
   releaseUrl?: string;
@@ -56,7 +60,7 @@ declare global {
 export const APP_VERSION: string =
   typeof import.meta !== 'undefined' && import.meta.env?.VITE_APP_VERSION
     ? String(import.meta.env.VITE_APP_VERSION)
-    : '1.0.0';
+    : '1.1.0';
 
 export const DEFAULT_GITHUB_REPO = {
   owner: 'sofyan1196',
@@ -160,6 +164,33 @@ export function saveUpdaterRepo(owner: string, repo: string): { owner: string; r
   return valid;
 }
 
+export async function checkServerVersionWeb(
+  currentVersion: string = APP_VERSION
+): Promise<UpdaterState | null> {
+  if (typeof window === 'undefined' || typeof fetch !== 'function') return null;
+  try {
+    const res = await fetch('/api/version', { cache: 'no-store' });
+    if (!res.ok) return null;
+    const data = (await res.json()) as { version?: string; releaseTag?: string };
+    const serverVersion = String(data?.version || '').replace(/^v/i, '').trim();
+    if (serverVersion && compareSemver(serverVersion, currentVersion) > 0) {
+      return {
+        status: 'available',
+        source: 'web-server',
+        currentVersion,
+        latestVersion: serverVersion,
+        releaseNotes:
+          `Versi web baru v${serverVersion} sudah aktif pada server (versi tab saat ini: v${currentVersion}). Klik "Muat Ulang & Perbarui" untuk memakai versi terbaru.`,
+        canAutoUpdate: true,
+        checkedAt: Date.now(),
+      };
+    }
+  } catch {
+    // ignore when running offline or without Express backend
+  }
+  return null;
+}
+
 export async function checkGitHubReleaseWeb(
   owner: string,
   repo: string,
@@ -175,6 +206,13 @@ export async function checkGitHubReleaseWeb(
     };
   }
 
+  const serverUpdate = await checkServerVersionWeb(currentVersion);
+  if (serverUpdate) {
+    return serverUpdate;
+  }
+
+  const baseReleasesUrl = `https://github.com/${valid.owner}/${valid.repo}/releases`;
+
   try {
     const res = await fetch(
       `https://api.github.com/repos/${encodeURIComponent(valid.owner)}/${encodeURIComponent(valid.repo)}/releases/latest`,
@@ -184,20 +222,102 @@ export async function checkGitHubReleaseWeb(
         },
       }
     );
+
     if (res.status === 404) {
+      // Fallback: check all releases (incl. prerelease) or git tags before reporting status
+      const [allReleasesRes, tagsRes] = await Promise.all([
+        fetch(
+          `https://api.github.com/repos/${encodeURIComponent(valid.owner)}/${encodeURIComponent(valid.repo)}/releases?per_page=5`,
+          { headers: { Accept: 'application/vnd.github+json' } }
+        ).catch(() => null),
+        fetch(
+          `https://api.github.com/repos/${encodeURIComponent(valid.owner)}/${encodeURIComponent(valid.repo)}/tags?per_page=5`,
+          { headers: { Accept: 'application/vnd.github+json' } }
+        ).catch(() => null),
+      ]);
+
+      if (allReleasesRes && allReleasesRes.ok) {
+        const list = (await allReleasesRes.json()) as Array<{
+          tag_name?: string;
+          body?: string;
+          published_at?: string;
+          html_url?: string;
+          assets?: GitHubReleaseAssetLike[];
+        }>;
+        const topRelease = Array.isArray(list) ? list[0] : undefined;
+        if (topRelease?.tag_name) {
+          const relVer = String(topRelease.tag_name).replace(/^v/i, '').trim();
+          const asset = pickWindowsInstallerAsset(topRelease.assets ?? []);
+          const relUrl = topRelease.html_url || baseReleasesUrl;
+          if (relVer && compareSemver(relVer, currentVersion) > 0) {
+            return {
+              status: 'available',
+              source: 'github-release',
+              currentVersion,
+              latestVersion: relVer,
+              releaseNotes: String(topRelease.body || '').trim(),
+              releaseDate: topRelease.published_at,
+              releaseUrl: relUrl,
+              downloadUrl: asset?.url || relUrl,
+              canAutoUpdate: false,
+              checkedAt: Date.now(),
+            };
+          }
+          return {
+            status: 'not-available',
+            source: 'github-release',
+            currentVersion,
+            latestVersion: relVer || currentVersion,
+            releaseNotes: String(topRelease.body || '').trim(),
+            releaseDate: topRelease.published_at,
+            releaseUrl: relUrl,
+            downloadUrl: asset?.url,
+            canAutoUpdate: false,
+            checkedAt: Date.now(),
+          };
+        }
+      }
+
+      if (tagsRes && tagsRes.ok) {
+        const tags = (await tagsRes.json()) as Array<{ name?: string }>;
+        const semverTag = Array.isArray(tags)
+          ? tags.find((t) => /^v?\d+\.\d+\.\d+/.test(String(t?.name || '')))
+          : undefined;
+        if (semverTag?.name) {
+          const tagVer = String(semverTag.name).replace(/^v/i, '').trim();
+          if (compareSemver(tagVer, currentVersion) > 0) {
+            return {
+              status: 'available',
+              source: 'github-tag',
+              currentVersion,
+              latestVersion: tagVer,
+              releaseUrl: `${baseReleasesUrl}/tag/${encodeURIComponent(semverTag.name)}`,
+              downloadUrl: baseReleasesUrl,
+              releaseNotes: `Tag rilis ${semverTag.name} terdeteksi di repository GitHub.`,
+              canAutoUpdate: false,
+              checkedAt: Date.now(),
+            };
+          }
+        }
+      }
+
       return {
-        status: 'error',
+        status: 'not-available',
+        source: 'github-release',
         currentVersion,
-        releaseUrl: `https://github.com/${valid.owner}/${valid.repo}/releases`,
-        error: `Belum ada GitHub Release pada ${valid.owner}/${valid.repo}. Push tag v1.0.x untuk membuat rilis pertama.`,
+        latestVersion: currentVersion,
+        releaseUrl: baseReleasesUrl,
+        infoMessage: `Belum ada paket rilis (.exe) yang dipublikasikan pada ${valid.owner}/${valid.repo}. Jalankan GitHub Actions atau push tag v${currentVersion} / versi berikutnya untuk menerbitkan update.`,
+        canAutoUpdate: false,
         checkedAt: Date.now(),
       };
     }
+
     if (!res.ok) {
       return {
         status: 'error',
         currentVersion,
-        releaseUrl: `https://github.com/${valid.owner}/${valid.repo}/releases`,
+        releaseUrl: baseReleasesUrl,
         error: `GitHub API mengembalikan status ${res.status}.`,
         checkedAt: Date.now(),
       };
@@ -213,12 +333,12 @@ export async function checkGitHubReleaseWeb(
 
     const latestVersion = String(data.tag_name || '').replace(/^v/i, '').trim();
     const asset = pickWindowsInstallerAsset(data.assets ?? []);
-    const releaseUrl =
-      data.html_url || `https://github.com/${valid.owner}/${valid.repo}/releases/latest`;
+    const releaseUrl = data.html_url || `${baseReleasesUrl}/latest`;
 
     if (latestVersion && compareSemver(latestVersion, currentVersion) > 0) {
       return {
         status: 'available',
+        source: 'github-release',
         currentVersion,
         latestVersion,
         releaseNotes: String(data.body || '').trim(),
@@ -232,6 +352,7 @@ export async function checkGitHubReleaseWeb(
 
     return {
       status: 'not-available',
+      source: 'github-release',
       currentVersion,
       latestVersion: latestVersion || currentVersion,
       releaseNotes: String(data.body || '').trim(),
@@ -245,7 +366,7 @@ export async function checkGitHubReleaseWeb(
     return {
       status: 'error',
       currentVersion,
-      releaseUrl: `https://github.com/${valid.owner}/${valid.repo}/releases`,
+      releaseUrl: baseReleasesUrl,
       error: err instanceof Error ? err.message : 'Gagal menghubungi GitHub Releases.',
       checkedAt: Date.now(),
     };

@@ -165,6 +165,8 @@ function initAutoUpdater() {
         provider: 'github',
         owner: repoCfg.owner,
         repo: repoCfg.repo,
+        releaseType: 'release',
+        vPrefixedTagName: true,
       });
     } catch {
       // keep baked app-update.yml feed if needed
@@ -250,7 +252,7 @@ function fetchGitHubLatestReleaseHttps(owner, repo) {
         });
         res.on('end', () => {
           if (res.statusCode === 404) {
-            reject(new Error(`Belum ada GitHub Release pada ${owner}/${repo}.`));
+            resolve(null);
             return;
           }
           if (!res.statusCode || res.statusCode >= 400) {
@@ -276,44 +278,55 @@ async function performUpdateCheck() {
   const repoCfg = loadUpdaterRepo();
   const updater = initAutoUpdater();
   if (canUseNativeAutoUpdater() && updater) {
-    emitUpdaterState({ status: 'checking', error: undefined });
+    emitUpdaterState({ status: 'checking', error: undefined, infoMessage: undefined });
     try {
       updater.setFeedURL({
         provider: 'github',
         owner: repoCfg.owner,
         repo: repoCfg.repo,
+        releaseType: 'release',
+        vPrefixedTagName: true,
       });
     } catch {
       // ignore
     }
     try {
       await updater.checkForUpdates();
-      return lastUpdaterState;
-    } catch (err) {
-      return emitUpdaterState({
-        status: 'error',
-        error: err instanceof Error ? err.message : String(err || 'Gagal cek update.'),
-      });
+      if (lastUpdaterState.status !== 'error') {
+        return lastUpdaterState;
+      }
+    } catch {
+      // Fall back to GitHub Releases API below
     }
   }
 
-  // Fallback for Portable .exe or unpacked mode: check GitHub Releases API directly
-  emitUpdaterState({ status: 'checking', error: undefined });
+  // Fallback for Portable .exe, unpacked mode, or releases without latest.yml
+  emitUpdaterState({ status: 'checking', error: undefined, infoMessage: undefined });
   try {
     const rel = await fetchGitHubLatestReleaseHttps(repoCfg.owner, repoCfg.repo);
+    const current = app.getVersion();
+    const baseReleasesUrl = `https://github.com/${repoCfg.owner}/${repoCfg.repo}/releases`;
+    if (!rel) {
+      return emitUpdaterState({
+        status: 'not-available',
+        latestVersion: current,
+        releaseUrl: baseReleasesUrl,
+        infoMessage: `Belum ada paket rilis (.exe) yang dipublikasikan pada ${repoCfg.owner}/${repoCfg.repo}. Push tag v${current} atau jalankan GitHub Actions untuk menerbitkan pembaruan.`,
+        error: undefined,
+      });
+    }
     const latestTag = String(rel?.tag_name || '').replace(/^v/i, '');
     const assets = Array.isArray(rel?.assets) ? rel.assets : [];
     const exeAsset =
       assets.find((a) => /setup.*\.exe$/i.test(String(a?.name || ''))) ||
       assets.find((a) => /\.exe$/i.test(String(a?.name || '')));
-    const current = app.getVersion();
     if (latestTag && compareSemver(latestTag, current) > 0) {
       return emitUpdaterState({
         status: 'available',
         latestVersion: latestTag,
         releaseNotes: String(rel?.body || '').trim(),
         releaseDate: rel?.published_at,
-        releaseUrl: rel?.html_url || `https://github.com/${repoCfg.owner}/${repoCfg.repo}/releases/latest`,
+        releaseUrl: rel?.html_url || `${baseReleasesUrl}/latest`,
         downloadUrl: exeAsset?.browser_download_url || rel?.html_url,
         error: undefined,
       });
@@ -321,7 +334,7 @@ async function performUpdateCheck() {
     return emitUpdaterState({
       status: 'not-available',
       latestVersion: latestTag || current,
-      releaseUrl: rel?.html_url,
+      releaseUrl: rel?.html_url || baseReleasesUrl,
       error: undefined,
     });
   } catch (err) {

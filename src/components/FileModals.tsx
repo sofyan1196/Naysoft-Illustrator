@@ -19,6 +19,7 @@ interface OpenFileModalProps {
   onClose: () => void;
   onLoadFile: (bytes: Uint8Array, filename: string) => void;
   errorMsg: string | null;
+  onOpenShowcaseGallery?: () => void;
 }
 
 export const OpenFileModal: React.FC<OpenFileModalProps> = ({
@@ -26,6 +27,7 @@ export const OpenFileModal: React.FC<OpenFileModalProps> = ({
   onClose,
   onLoadFile,
   errorMsg,
+  onOpenShowcaseGallery,
 }) => {
   const inputRef = useRef<HTMLInputElement>(null);
   const [dragging, setDragging] = useState(false);
@@ -128,9 +130,23 @@ export const OpenFileModal: React.FC<OpenFileModalProps> = ({
 
           {/* Built-in Sample Files */}
           <div>
-            <h3 className="text-xs font-semibold text-[#D1D5DB] mb-2.5">
-              Atau Uji Coba dengan Contoh File Bawaan
-            </h3>
+            <div className="flex items-center justify-between gap-2 mb-2.5">
+              <h3 className="text-xs font-semibold text-[#D1D5DB]">
+                Atau Uji Coba dengan Contoh File Bawaan
+              </h3>
+              {onOpenShowcaseGallery && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    onClose();
+                    onOpenShowcaseGallery();
+                  }}
+                  className="text-xs font-medium text-[#60A5FA] hover:text-white transition-colors"
+                >
+                  Lihat Galeri 6 Karya Studio →
+                </button>
+              )}
+            </div>
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
               {SAMPLE_FILES.map((sample) => (
                 <div

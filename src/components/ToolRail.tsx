@@ -142,6 +142,7 @@ export const ToolRail: React.FC<ToolRailProps> = ({
   const hiddenSet = new Set(hiddenTools);
   return (
     <aside
+      data-tour="toolrail"
       aria-label="Alat Menggambar Vektor"
       className="w-12 sm:w-[70px] bg-[#1C1D21] border-r border-[#32353D] flex flex-col items-center py-2 justify-between shrink-0 select-none z-20 overflow-y-auto"
     >

@@ -2,10 +2,12 @@ import React, { useEffect, useRef, useState } from 'react';
 import {
   Activity,
   ArchiveRestore,
+  BookOpen,
   Box,
   ChevronDown,
   Cloud,
   Code2,
+  Compass,
   Download,
   FilePlus2,
   FolderOpen,
@@ -183,6 +185,8 @@ interface TopBarProps {
   onResetViewRotation?: () => void;
   onOpenUpdateModal?: () => void;
   updateAvailableVersion?: string | null;
+  onOpenShowcaseGallery?: () => void;
+  onStartTutorialTour?: () => void;
 }
 
 type MenuKey = 'file' | 'edit' | 'object' | 'type' | 'select' | 'effect' | 'view' | 'window' | 'help' | null;
@@ -329,6 +333,8 @@ export const TopBar: React.FC<TopBarProps> = ({
   onResetViewRotation,
   onOpenUpdateModal,
   updateAvailableVersion = null,
+  onOpenShowcaseGallery,
+  onStartTutorialTour,
 }) => {
   const [openMenu, setOpenMenu] = useState<MenuKey>(null);
   const [editingTitle, setEditingTitle] = useState(false);
@@ -358,7 +364,7 @@ export const TopBar: React.FC<TopBarProps> = ({
   };
 
   return (
-    <header className="h-12 bg-[#1C1D21] border-b border-[#32353D] px-2.5 flex items-center justify-between gap-2 select-none shrink-0 z-30">
+    <header data-tour="topbar" className="h-12 bg-[#1C1D21] border-b border-[#32353D] px-2.5 flex items-center justify-between gap-2 select-none shrink-0 z-30">
       {/* Left: Brand & Studio Menus */}
       <div className="flex items-center gap-1.5 shrink-0" ref={menuRef}>
         <div className="flex items-center gap-1.5 shrink-0">
@@ -410,6 +416,18 @@ export const TopBar: React.FC<TopBarProps> = ({
                   </span>
                   <span className="text-[10px] opacity-60 font-mono-num">Ctrl+O</span>
                 </button>
+                {onOpenShowcaseGallery && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setOpenMenu(null);
+                      onOpenShowcaseGallery();
+                    }}
+                    className="w-full px-3 py-1.5 text-left text-xs hover:bg-[#2F80ED] hover:text-white flex items-center gap-2"
+                  >
+                    <BookOpen className="w-3.5 h-3.5 text-[#FF9A00]" /> Galeri Karya Contoh (6 Proyek)...
+                  </button>
+                )}
                 {onPlaceImageFile && (
                   <button
                     type="button"
@@ -1985,6 +2003,30 @@ export const TopBar: React.FC<TopBarProps> = ({
                 >
                   <HelpCircle className="w-3.5 h-3.5" /> Panduan Studio
                 </button>
+                {onStartTutorialTour && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setOpenMenu(null);
+                      onStartTutorialTour();
+                    }}
+                    className="w-full px-3 py-1.5 text-left text-xs hover:bg-[#2F80ED] hover:text-white flex items-center gap-2"
+                  >
+                    <Compass className="w-3.5 h-3.5 text-[#10B981]" /> Mulai Tur Tutorial Interaktif...
+                  </button>
+                )}
+                {onOpenShowcaseGallery && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setOpenMenu(null);
+                      onOpenShowcaseGallery();
+                    }}
+                    className="w-full px-3 py-1.5 text-left text-xs hover:bg-[#2F80ED] hover:text-white flex items-center gap-2"
+                  >
+                    <BookOpen className="w-3.5 h-3.5 text-[#FF9A00]" /> Galeri Karya Contoh (6 Proyek)...
+                  </button>
+                )}
                 {onOpenRecoveryModal && (
                   <button
                     type="button"
@@ -2212,8 +2254,33 @@ export const TopBar: React.FC<TopBarProps> = ({
           </button>
         )}
 
+        {onOpenShowcaseGallery && (
+          <button
+            type="button"
+            onClick={onOpenShowcaseGallery}
+            title="Buka Galeri Hasil Karya VektorAI Studio"
+            className="hidden md:flex px-2 py-1.5 rounded-md bg-[#25272C] hover:bg-[#32353D] border border-[#3B3F4A] text-xs font-medium text-[#F3F4F6] items-center gap-1.5 transition-colors whitespace-nowrap shrink-0"
+          >
+            <BookOpen className="w-3.5 h-3.5 text-[#FF9A00]" />
+            <span className="hidden xl:inline">Galeri Karya</span>
+          </button>
+        )}
+
+        {onStartTutorialTour && (
+          <button
+            type="button"
+            onClick={onStartTutorialTour}
+            title="Mulai Tur Tutorial Interaktif Ruang Kerja"
+            className="hidden md:flex px-2 py-1.5 rounded-md bg-[#25272C] hover:bg-[#32353D] border border-[#3B3F4A] text-xs font-medium text-[#F3F4F6] items-center gap-1.5 transition-colors whitespace-nowrap shrink-0"
+          >
+            <Compass className="w-3.5 h-3.5 text-[#10B981]" />
+            <span className="hidden xl:inline">Tur Tutorial</span>
+          </button>
+        )}
+
         <button
           type="button"
+          data-tour="export-btn"
           onClick={onOpenExportModal}
           className="px-2.5 py-1.5 rounded-md bg-[#2F80ED] hover:bg-[#2563EB] text-xs font-medium text-white flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0"
         >
