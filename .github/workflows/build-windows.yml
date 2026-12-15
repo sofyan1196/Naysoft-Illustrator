@@ -2,6 +2,9 @@ name: Build Windows 7-11 EXE & GitHub Release
 
 on:
   push:
+    branches:
+      - main
+      - master
     tags:
       - 'v*'
   workflow_dispatch:
@@ -15,6 +18,10 @@ on:
         required: false
         default: true
         type: boolean
+
+concurrency:
+  group: build-windows-${{ github.ref }}
+  cancel-in-progress: true
 
 permissions:
   contents: write
@@ -79,7 +86,37 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
+          $pkgVersion = node -p "require('./package.json').version"
+          $tagName = "v$pkgVersion"
           $shouldPublish = ("${{ github.ref_type }}" -eq "tag") -or ("${{ inputs.publish_release }}" -eq "true")
+
+          if (-not $shouldPublish -and "${{ github.event_name }}" -eq "push") {
+            $headers = @{
+              Authorization = "Bearer $env:GH_TOKEN"
+              Accept = "application/vnd.github+json"
+              "User-Agent" = "VektorAI-Studio-CI"
+            }
+            $releaseExists = $false
+            try {
+              $releases = Invoke-RestMethod -Uri "https://api.github.com/repos/$env:GITHUB_REPOSITORY/releases?per_page=20" -Headers $headers
+              foreach ($rel in $releases) {
+                if ($rel.tag_name -eq $tagName -or $rel.tag_name -eq $pkgVersion) {
+                  $releaseExists = $true
+                  break
+                }
+              }
+            } catch {
+              Write-Host "Could not query existing releases: $($_.Exception.Message)"
+            }
+
+            if (-not $releaseExists) {
+              Write-Host "Release $tagName does not exist yet — publishing automatically from branch push."
+              $shouldPublish = $true
+            } else {
+              Write-Host "Release $tagName already exists — building Windows artifacts without overwriting release."
+            }
+          }
+
           if ($shouldPublish) {
             npx electron-builder --win --publish always
           } else {
