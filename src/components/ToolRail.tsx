@@ -10,6 +10,7 @@ import {
   Grid3X3,
   Hand,
   Hexagon,
+  Lasso,
   Layers2,
   Minus,
   MousePointer,
@@ -33,6 +34,7 @@ import {
   Stamp,
   Star,
   Type,
+  Wand2,
   Waves,
   AlignJustify,
 } from 'lucide-react';
@@ -61,10 +63,12 @@ const TOOL_GROUPS: Array<{
       { id: 'select', label: 'Selection Tool (V)', icon: <MousePointer className="w-4 h-4" /> },
       { id: 'direct', label: 'Direct Selection Tool (A)', icon: <MousePointer2 className="w-4 h-4" /> },
       { id: 'groupSelect', label: 'Group Selection Tool (Shift+A)', icon: <MousePointerClick className="w-4 h-4" /> },
+      { id: 'lasso', label: 'Lasso Tool Seleksi Bebas (Q)', icon: <Lasso className="w-4 h-4" /> },
+      { id: 'magicWand', label: 'Magic Wand Seleksi Warna (Y)', icon: <Wand2 className="w-4 h-4" /> },
     ],
   },
   {
-    title: 'Menggambar',
+    title: 'Gambar',
     items: [
       { id: 'pen', label: 'Pen Tool Bezier (P)', icon: <PenTool className="w-4 h-4" /> },
       { id: 'curvature', label: 'Curvature Tool (Shift+~)', icon: <Spline className="w-4 h-4" /> },
@@ -86,7 +90,7 @@ const TOOL_GROUPS: Array<{
     ],
   },
   {
-    title: 'Edit Path & Transform',
+    title: 'Edit',
     items: [
       { id: 'scissors', label: 'Scissors Tool Potong Path (C)', icon: <Scissors className="w-4 h-4" /> },
       { id: 'knife', label: 'Knife Tool Potong Bebas (K)', icon: <Slice className="w-4 h-4" /> },
@@ -100,7 +104,7 @@ const TOOL_GROUPS: Array<{
     ],
   },
   {
-    title: 'Teks & Simbol',
+    title: 'Teks',
     items: [
       { id: 'text', label: 'Type Tool (T)', icon: <Type className="w-4 h-4" /> },
       { id: 'areaType', label: 'Area Type Tool (Paragraf)', icon: <AlignJustify className="w-4 h-4" /> },
@@ -109,7 +113,7 @@ const TOOL_GROUPS: Array<{
     ],
   },
   {
-    title: 'Warna & Navigasi',
+    title: 'Warna',
     items: [
       { id: 'gradient', label: 'Gradient Tool (U)', icon: <Blend className="w-4 h-4" /> },
       { id: 'gradientMesh', label: 'Gradient Mesh Tool (Shift+U)', icon: <Grid3X3 className="w-4 h-4" /> },

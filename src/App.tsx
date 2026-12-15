@@ -11,6 +11,7 @@ import { TransformEachModal } from './components/TransformEachModal';
 import { FindReplaceModal, FontManagerModal } from './components/TypeModals';
 import { PrepressModalTab, PrintSetupPreflightModal } from './components/PrepressModals';
 import { ImageTraceModal, PatternMakerModal } from './components/AssetsTraceModal';
+import { AiVectorModal } from './components/AiVectorModal';
 import {
   CommandPaletteItem,
   CommandSearchModal,
@@ -114,12 +115,14 @@ import {
   openPath,
   reversePathDirection,
   round2,
+  roundCornerAtAnchor,
   selectAllTextObjects,
   selectSameFillColor,
   selectSameStrokeColor,
   simplifyPath,
   toggleAnchorSmooth,
   translateObject,
+  translateSelectedAnchors,
   uid,
 } from './vector/geometry';
 import {
@@ -223,6 +226,8 @@ const TOOL_LABELS: Record<ToolId, string> = {
   select: 'Selection Tool (V) — Seret untuk memindahkan, mengubah ukuran, atau Shift+Klik multi-pilih',
   groupSelect: 'Group Selection Tool (Shift+A) — Klik objek di dalam grup, klik kedua untuk seluruh grup',
   direct: 'Direct Selection Tool (A) — Seret titik anchor atau handle Bezier',
+  lasso: 'Lasso Tool (Q) — Seret bebas mengelilingi objek untuk multi-pilih',
+  magicWand: 'Magic Wand Tool (Y) — Klik objek untuk memilih semua objek dengan warna serupa',
   pen: 'Pen Tool (P) — Klik untuk titik sudut, seret untuk kurva Bezier halus',
   curvature: 'Curvature Tool (Shift+C) — Klik titik berturut-turut untuk membentuk kurva halus otomatis',
   pencil: 'Pencil Tool (N) — Gambar bebas untuk membuat kurva vektor halus otomatis',
@@ -264,9 +269,23 @@ const BRUSH_STORAGE_KEY = 'vektorai_custom_brushes_v1';
 const WIDTH_PROFILE_STORAGE_KEY = 'vektorai_custom_width_profiles_v1';
 const FONT_STORAGE_KEY = 'vektorai_custom_fonts_v1';
 
+export interface HistoryEntry {
+  id: string;
+  label: string;
+  timestamp: number;
+  objects: VectorObject[];
+}
+
 interface HistoryState {
-  stack: VectorObject[][];
+  stack: HistoryEntry[];
   idx: number;
+}
+
+function createInitialHistory(objects: VectorObject[], label = 'Buka Dokumen'): HistoryState {
+  return {
+    stack: [{ id: uid('hist'), label, timestamp: Date.now(), objects }],
+    idx: 0,
+  };
 }
 
 function normalizeDocument(d: VectorDocument): VectorDocument {
@@ -300,7 +319,7 @@ export default function App() {
   const [histories, setHistories] = useState<Record<string, HistoryState>>(() => {
     const init: Record<string, HistoryState> = {};
     for (const d of savedWorkspace.documents) {
-      init[d.id] = { stack: [d.objects], idx: 0 };
+      init[d.id] = createInitialHistory(d.objects);
     }
     return init;
   });
@@ -332,12 +351,15 @@ export default function App() {
   const showGuides = doc.showGuides ?? true;
   const guidesLocked = doc.guidesLocked ?? false;
 
-  const activeHist = histories[doc.id] ?? { stack: [doc.objects], idx: 0 };
+  const activeHist = histories[doc.id] ?? createInitialHistory(doc.objects);
 
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
   const [selectedAnchor, setSelectedAnchor] = useState<{ objectId: string; pointIdx: number } | null>(
     null
   );
+  const [selectedAnchors, setSelectedAnchors] = useState<Array<{ objectId: string; pointIdx: number }>>([]);
+  const [isolatedGroupId, setIsolatedGroupId] = useState<string | null>(null);
+  const [magicWandTolerance, setMagicWandTolerance] = useState<number>(32);
   const [clipboard, setClipboard] = useState<VectorObject[]>([]);
   const [activeLayerId, setActiveLayerId] = useState<string>(
     doc.layers[1]?.id ?? doc.layers[0]?.id ?? 'layer_1'
@@ -428,6 +450,7 @@ export default function App() {
   const [fontManagerModalOpen, setFontManagerModalOpen] = useState(false);
   const [mobileInspectorOpen, setMobileInspectorOpen] = useState(false);
   const [imageTraceOpen, setImageTraceOpen] = useState(false);
+  const [aiVectorModalOpen, setAiVectorModalOpen] = useState(false);
   const [patternMakerOpen, setPatternMakerOpen] = useState(false);
   const [activeSymbolId, setActiveSymbolId] = useState<string>(DEFAULT_SYMBOL_LIBRARY[0].id);
   const [noticeBanner, setNoticeBanner] = useState<string | null>(null);
@@ -435,12 +458,14 @@ export default function App() {
   const [inspectorWidth, setInspectorWidth] = useState<number>(296);
   const [inspectorCollapsed, setInspectorCollapsed] = useState<boolean>(false);
   const [inspectorTab, setInspectorTab] = useState<'properties' | 'layers' | 'swatches' | 'assets'>('properties');
-  const [themeMode, setThemeMode] = useState<'dark' | 'light'>(() => {
+  const [themeMode, setThemeMode] = useState<'illustrator' | 'dark' | 'light'>(() => {
     try {
-      return localStorage.getItem('vektorai_theme') === 'light' ? 'light' : 'dark';
+      const saved = localStorage.getItem('vektorai_theme_v2');
+      if (saved === 'dark' || saved === 'light' || saved === 'illustrator') return saved;
     } catch {
-      return 'dark';
+      // ignore storage errors
     }
+    return 'illustrator';
   });
   const [customShortcuts, setCustomShortcuts] = useState<Record<ShortcutActionId, string>>(loadCustomShortcuts);
   const [hiddenTools, setHiddenTools] = useState<ToolId[]>(loadHiddenTools);
@@ -539,7 +564,7 @@ export default function App() {
               if (payload.objects.length > 0) {
                 setHistories((prev) => ({
                   ...prev,
-                  [targetDocId]: { stack: [payload.objects], idx: 0 },
+                  [targetDocId]: createInitialHistory(payload.objects, 'Sinkron Kolaborasi'),
                 }));
               }
               isApplyingRemoteRef.current = false;
@@ -626,9 +651,12 @@ export default function App() {
   }, [collabStatus, selectedIds, activeTool]);
 
   useEffect(() => {
-    document.documentElement.classList.toggle('dark', themeMode === 'dark');
+    const root = document.documentElement;
+    root.classList.toggle('dark', themeMode !== 'light');
+    root.classList.toggle('theme-illustrator', themeMode === 'illustrator');
+    root.classList.toggle('theme-light', themeMode === 'light');
     try {
-      localStorage.setItem('vektorai_theme', themeMode);
+      localStorage.setItem('vektorai_theme_v2', themeMode);
     } catch {
       // ignore storage errors
     }
@@ -689,7 +717,7 @@ export default function App() {
             setActiveDocId(idbSaved.activeDocId);
             const nextHist: Record<string, HistoryState> = {};
             for (const d of idbSaved.documents) {
-              nextHist[d.id] = { stack: [d.objects], idx: 0 };
+              nextHist[d.id] = createInitialHistory(d.objects);
             }
             setHistories(nextHist);
           }
@@ -759,7 +787,10 @@ export default function App() {
   }, [allFonts]);
 
   useEffect(() => {
-    if (activeTool !== 'direct') setSelectedAnchor(null);
+    if (activeTool !== 'direct') {
+      setSelectedAnchor(null);
+      setSelectedAnchors([]);
+    }
   }, [activeTool]);
 
   useEffect(() => {
@@ -780,7 +811,7 @@ export default function App() {
   );
 
   const commitObjects = useCallback(
-    (nextObjects: VectorObject[], nextSelected?: string[]) => {
+    (nextObjects: VectorObject[], nextSelected?: string[], historyLabel = 'Edit Kanvas') => {
       const synced = recomputeBlends(nextObjects);
       updateActiveDoc((d) => ({ ...d, objects: synced }));
       if (collabClientRef.current && !isApplyingRemoteRef.current) {
@@ -796,9 +827,15 @@ export default function App() {
         }
       }
       setHistories((prev) => {
-        const cur = prev[doc.id] ?? { stack: [doc.objects], idx: 0 };
+        const cur = prev[doc.id] ?? createInitialHistory(doc.objects);
         const sliced = cur.stack.slice(0, cur.idx + 1);
-        const nextStack = [...sliced, synced].slice(-historyDepth);
+        const entry: HistoryEntry = {
+          id: uid('hist'),
+          label: historyLabel,
+          timestamp: Date.now(),
+          objects: synced,
+        };
+        const nextStack = [...sliced, entry].slice(-historyDepth);
         return {
           ...prev,
           [doc.id]: { stack: nextStack, idx: nextStack.length - 1 },
@@ -838,39 +875,36 @@ export default function App() {
     [updateActiveDoc]
   );
 
+  const handleJumpToHistory = useCallback(
+    (targetIdx: number) => {
+      if (targetIdx < 0 || targetIdx >= activeHist.stack.length) return;
+      const restored = activeHist.stack[targetIdx].objects;
+      setHistories((prev) => ({ ...prev, [doc.id]: { ...activeHist, idx: targetIdx } }));
+      updateActiveDoc((d) => ({ ...d, objects: restored }));
+      if (collabClientRef.current && !isApplyingRemoteRef.current) {
+        const delta = computeObjectDelta(doc.objects, restored);
+        collabClientRef.current.sendDelta({
+          upserts: delta.upserts,
+          deletes: delta.deletes,
+          orderIds: delta.orderIds,
+        });
+      }
+      setSelectedIds([]);
+      setSelectedAnchor(null);
+      setSelectedAnchors([]);
+    },
+    [activeHist, doc.id, doc.objects, updateActiveDoc]
+  );
+
   const handleUndo = useCallback(() => {
     if (activeHist.idx <= 0) return;
-    const nextIdx = activeHist.idx - 1;
-    const restored = activeHist.stack[nextIdx];
-    setHistories((prev) => ({ ...prev, [doc.id]: { ...activeHist, idx: nextIdx } }));
-    updateActiveDoc((d) => ({ ...d, objects: restored }));
-    if (collabClientRef.current && !isApplyingRemoteRef.current) {
-      const delta = computeObjectDelta(doc.objects, restored);
-      collabClientRef.current.sendDelta({
-        upserts: delta.upserts,
-        deletes: delta.deletes,
-        orderIds: delta.orderIds,
-      });
-    }
-    setSelectedIds([]);
-  }, [activeHist, doc.id, doc.objects, updateActiveDoc]);
+    handleJumpToHistory(activeHist.idx - 1);
+  }, [activeHist.idx, handleJumpToHistory]);
 
   const handleRedo = useCallback(() => {
     if (activeHist.idx >= activeHist.stack.length - 1) return;
-    const nextIdx = activeHist.idx + 1;
-    const restored = activeHist.stack[nextIdx];
-    setHistories((prev) => ({ ...prev, [doc.id]: { ...activeHist, idx: nextIdx } }));
-    updateActiveDoc((d) => ({ ...d, objects: restored }));
-    if (collabClientRef.current && !isApplyingRemoteRef.current) {
-      const delta = computeObjectDelta(doc.objects, restored);
-      collabClientRef.current.sendDelta({
-        upserts: delta.upserts,
-        deletes: delta.deletes,
-        orderIds: delta.orderIds,
-      });
-    }
-    setSelectedIds([]);
-  }, [activeHist, doc.id, doc.objects, updateActiveDoc]);
+    handleJumpToHistory(activeHist.idx + 1);
+  }, [activeHist.idx, activeHist.stack.length, handleJumpToHistory]);
 
   const handleDeleteSelected = useCallback(() => {
     if (selectedIds.length === 0) return;
@@ -1816,20 +1850,99 @@ export default function App() {
       commitObjects(
         doc.objects.map((o) =>
           o.id === objectId && o.type === 'path' ? deleteAnchorPoint(o, pointIdx) : o
-        )
+        ),
+        undefined,
+        'Hapus Titik Anchor'
       );
       setSelectedAnchor(null);
+      setSelectedAnchors([]);
     },
     [doc.objects, commitObjects]
   );
 
+  const handleRoundCornerAnchor = useCallback(
+    (objectId: string, pointIdx: number, radius: number) => {
+      commitObjects(
+        doc.objects.map((o) =>
+          o.id === objectId && o.type === 'path' ? roundCornerAtAnchor(o, pointIdx, radius) : o
+        ),
+        undefined,
+        'Bulatkan Sudut Anchor'
+      );
+      setNoticeBanner(`Sudut anchor #${pointIdx + 1} dibulatkan (radius ${radius}px).`);
+    },
+    [doc.objects, commitObjects]
+  );
+
+  const handleInsertAiSvg = useCallback(
+    (svgCode: string, title: string) => {
+      const bytes = new TextEncoder().encode(svgCode);
+      const parsed = parseVectorFile(bytes, `${title || 'ai-vector'}.svg`);
+      const inserted = parsed.objects.map((o, idx) => ({
+        ...o,
+        id: uid('ai'),
+        layerId: activeLayerId,
+        name: o.name || `${title || 'AI Vektor'} ${idx + 1}`,
+      }));
+      if (inserted.length === 0) {
+        setNoticeBanner('AI tidak mengembalikan objek vektor yang valid untuk disisipkan.');
+        return;
+      }
+      commitObjects(
+        [...doc.objects, ...inserted],
+        inserted.map((o) => o.id),
+        `AI Vector: ${title || 'Ilustrasi'}`
+      );
+      setNoticeBanner(`Berhasil menyisipkan ${inserted.length} objek vektor dari AI Vector Studio.`);
+    },
+    [activeLayerId, doc.objects, commitObjects]
+  );
+
+  const handleAiSuggestLayers = useCallback(async () => {
+    const res = await fetch('/api/ai/suggest-layers', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        layers: doc.layers.map((l) => {
+          const objs = doc.objects.filter((o) => o.layerId === l.id);
+          return {
+            id: l.id,
+            name: l.name,
+            objectCount: objs.length,
+            sampleNames: objs.slice(0, 8).map((o) => o.name),
+          };
+        }),
+      }),
+    });
+    const payload = (await res.json().catch(() => ({}))) as {
+      suggestions?: Array<{ id: string; suggestedName: string }>;
+      error?: string;
+    };
+    if (!res.ok || !Array.isArray(payload.suggestions)) {
+      throw new Error(
+        payload.error || `Gagal menamai layer dengan AI (HTTP ${res.status}).`
+      );
+    }
+    const nameMap = new Map(payload.suggestions.map((s) => [s.id, s.suggestedName]));
+    updateActiveDoc((d) => ({
+      ...d,
+      layers: d.layers.map((l) => ({
+        ...l,
+        name: nameMap.get(l.id)?.trim() || l.name,
+      })),
+    }));
+    setNoticeBanner('Nama layer berhasil dirapikan secara semantik dengan AI.');
+  }, [doc.layers, doc.objects, updateActiveDoc]);
+
   const handleResetWorkspace = useCallback(() => {
     const fresh = normalizeDocument(createStarterDocument());
     setDocuments([fresh]);
-    setHistories({ [fresh.id]: { stack: [fresh.objects], idx: 0 } });
+    setHistories({ [fresh.id]: createInitialHistory(fresh.objects) });
     setActiveDocId(fresh.id);
     setSelectedIds([]);
     setSelectedAnchor(null);
+    setSelectedAnchors([]);
+    setIsolatedGroupId(null);
     setActiveLayerId(fresh.layers[1]?.id ?? fresh.layers[0].id);
     fitArtboard(fresh.artboard);
     setNoticeBanner('Kanvas dikembalikan ke proyek contoh awal.');
@@ -2376,9 +2489,12 @@ export default function App() {
       objects: nextObjects,
     }));
     setHistories((prev) => {
-      const cur = prev[doc.id] ?? { stack: [doc.objects], idx: 0 };
+      const cur = prev[doc.id] ?? createInitialHistory(doc.objects);
       const sliced = cur.stack.slice(0, cur.idx + 1);
-      const nextStack = [...sliced, nextObjects].slice(-50);
+      const nextStack = [
+        ...sliced,
+        { id: uid('hist'), label: `Buat Simbol: ${sym.name}`, timestamp: Date.now(), objects: nextObjects },
+      ].slice(-historyDepth);
       return { ...prev, [doc.id]: { stack: nextStack, idx: nextStack.length - 1 } };
     });
     setActiveSymbolId(sym.id);
@@ -2462,9 +2578,12 @@ export default function App() {
       }));
       if (applyNow && selectedIds.length > 0) {
         setHistories((prev) => {
-          const cur = prev[doc.id] ?? { stack: [doc.objects], idx: 0 };
+          const cur = prev[doc.id] ?? createInitialHistory(doc.objects);
           const sliced = cur.stack.slice(0, cur.idx + 1);
-          const nextStack = [...sliced, nextObjects].slice(-50);
+          const nextStack = [
+            ...sliced,
+            { id: uid('hist'), label: `Terapkan Pola: ${pattern.name}`, timestamp: Date.now(), objects: nextObjects },
+          ].slice(-historyDepth);
           return { ...prev, [doc.id]: { stack: nextStack, idx: nextStack.length - 1 } };
         });
       }
@@ -2517,10 +2636,11 @@ export default function App() {
         setDocuments((prev) => [...prev, uniqueDoc]);
         setHistories((prev) => ({
           ...prev,
-          [uniqueDoc.id]: { stack: [uniqueDoc.objects], idx: 0 },
+          [uniqueDoc.id]: createInitialHistory(uniqueDoc.objects, `Buka ${filename}`),
         }));
         setActiveDocId(uniqueDoc.id);
         setSelectedIds([]);
+        setIsolatedGroupId(null);
         setActiveLayerId(uniqueDoc.layers[0]?.id ?? 'layer_1');
         setOpenFileModal(false);
         setOpenError(null);
@@ -2593,8 +2713,8 @@ export default function App() {
             if (format === 'ai' && raw instanceof Uint8Array) {
               triggerDownload(new Blob([raw.buffer as ArrayBuffer], { type: 'application/postscript' }), `${safeName}.ai`);
               setNoticeBanner(`File "${safeName}.ai" berhasil diekspor.`);
-            } else if (format === 'eps' && raw instanceof Uint8Array) {
-              triggerDownload(new Blob([raw.buffer as ArrayBuffer], { type: 'application/postscript' }), `${safeName}.eps`);
+            } else if (format === 'eps' && typeof raw === 'string') {
+              triggerDownload(new Blob([raw], { type: 'application/postscript' }), `${safeName}.eps`);
               setNoticeBanner(`File PostScript "${safeName}.eps" berhasil diekspor.`);
             } else if (format === 'pdf' && raw instanceof Uint8Array) {
               triggerDownload(new Blob([raw.buffer as ArrayBuffer], { type: 'application/pdf' }), `${safeName}.pdf`);
@@ -2648,30 +2768,35 @@ export default function App() {
         })();
         return;
       }
-      const svg = exportToSvg(doc, activeArtboardItem);
+      const rasterSvgOpts: PrintExportOptions = {
+        ...printOpts,
+        transparentBg: format === 'jpg' ? false : printOpts?.transparentBg !== false,
+      };
+      const svg = exportToSvg(doc, activeArtboardItem, rasterSvgOpts);
       const svgBlob = new Blob([svg], { type: 'image/svg+xml;charset=utf-8' });
       const svgUrl = URL.createObjectURL(svgBlob);
       const img = new Image();
       img.onload = () => {
+        const targetW = Math.max(1, Math.round(printOpts?.customWidthPx ?? activeArtboardItem.width * scale));
+        const targetH = Math.max(1, Math.round(printOpts?.customHeightPx ?? activeArtboardItem.height * scale));
         const canvas = document.createElement('canvas');
-        canvas.width = Math.round(doc.artboard.width * scale);
-        canvas.height = Math.round(doc.artboard.height * scale);
+        canvas.width = targetW;
+        canvas.height = targetH;
         const ctx = canvas.getContext('2d');
         if (ctx) {
-          if (format === 'jpg') {
-            ctx.fillStyle = doc.artboard.background || '#FFFFFF';
-            ctx.fillRect(0, 0, canvas.width, canvas.height);
+          if (format === 'jpg' || rasterSvgOpts.transparentBg === false) {
+            ctx.fillStyle = activeArtboardItem.background || '#FFFFFF';
+            ctx.fillRect(0, 0, targetW, targetH);
           }
-          ctx.scale(scale, scale);
-          ctx.drawImage(img, 0, 0);
+          ctx.drawImage(img, 0, 0, targetW, targetH);
           if (format === 'tiff') {
-            const imgData = ctx.getImageData(0, 0, canvas.width, canvas.height);
-            const tiffBytes = encodeRgbaToTiff(imgData.data, canvas.width, canvas.height);
+            const imgData = ctx.getImageData(0, 0, targetW, targetH);
+            const tiffBytes = encodeRgbaToTiff(imgData.data, targetW, targetH);
             triggerDownload(
               new Blob([tiffBytes.buffer as ArrayBuffer], { type: 'image/tiff' }),
               `${safeName}.tiff`
             );
-            setNoticeBanner(`Gambar "${safeName}.tiff" (${scale}x) berhasil diekspor.`);
+            setNoticeBanner(`Gambar "${safeName}.tiff" (${targetW}×${targetH}px) berhasil diekspor.`);
             URL.revokeObjectURL(svgUrl);
             return;
           }
@@ -2681,7 +2806,7 @@ export default function App() {
             (rasterBlob) => {
               if (rasterBlob) {
                 triggerDownload(rasterBlob, `${safeName}.${ext}`);
-                setNoticeBanner(`Gambar "${safeName}.${ext}" (${scale}x) berhasil diekspor.`);
+                setNoticeBanner(`Gambar "${safeName}.${ext}" (${targetW}×${targetH}px) berhasil diekspor.`);
               }
               URL.revokeObjectURL(svgUrl);
             },
@@ -2786,13 +2911,22 @@ export default function App() {
     { id: 'cmd_sel_text', label: 'Seleksi: Semua Objek Teks', category: 'Seleksi', action: handleSelectAllText },
     { id: 'cmd_fx_shadow', label: 'Efek: Terapkan Drop Shadow', category: 'Efek', disabled: selectedIds.length === 0, action: handleQuickDropShadow },
     { id: 'cmd_fx_blur', label: 'Efek: Terapkan Gaussian Blur', category: 'Efek', disabled: selectedIds.length === 0, action: handleQuickGaussianBlur },
-    { id: 'cmd_theme', label: `Beralih ke Mode ${themeMode === 'dark' ? 'Terang' : 'Gelap'}`, category: 'Jendela', action: () => setThemeMode((t) => (t === 'dark' ? 'light' : 'dark')) },
+    {
+      id: 'cmd_theme',
+      label: `Ganti Tema Studio (${
+        themeMode === 'illustrator' ? 'Abu-Abu Ai → Gelap' : themeMode === 'dark' ? 'Gelap → Terang' : 'Terang → Abu-Abu Ai'
+      })`,
+      category: 'Jendela',
+      action: () =>
+        setThemeMode((t) => (t === 'illustrator' ? 'dark' : t === 'dark' ? 'light' : 'illustrator')),
+    },
     { id: 'cmd_shortcuts', label: 'Kustomisasi Shortcut Keyboard', category: 'Jendela', action: () => setShortcutModalOpen(true) },
     { id: 'cmd_toolbar', label: 'Kustomisasi Toolbar Kiri', category: 'Jendela', action: () => setToolbarModalOpen(true) },
     { id: 'cmd_recovery', label: 'Riwayat Simpan IndexedDB & Pemulihan', category: 'File', action: () => { setRecoveryModalTab('recovery'); setRecoveryModalOpen(true); } },
     { id: 'cmd_history_depth', label: 'Atur Kedalaman History Undo/Redo', category: 'Edit', action: () => { setRecoveryModalTab('history'); setRecoveryModalOpen(true); } },
     { id: 'cmd_benchmark', label: 'Uji Benchmark Performa (100–10.000 Objek)', category: 'Bantuan', action: () => { setRecoveryModalTab('benchmark'); setRecoveryModalOpen(true); } },
     { id: 'cmd_trace', label: 'Buka Image Trace (Raster ke Vektor)', category: 'Objek', action: () => setImageTraceOpen(true) },
+    { id: 'cmd_ai_vector', label: 'AI Vector Studio (Generate SVG)', category: 'Objek', action: () => setAiVectorModalOpen(true) },
     { id: 'cmd_pattern', label: 'Buka Pattern Maker', category: 'Objek', action: () => setPatternMakerOpen(true) },
     { id: 'cmd_cutcontour', label: 'Buat CutContour Stiker (Spot Overprint)', category: 'Produksi', action: () => { setPrintSignTab('cutContour'); setPrintSignOpen(true); } },
     { id: 'cmd_nesting', label: 'Step-and-Repeat & Auto-Nesting Artboard', category: 'Produksi', action: () => { setPrintSignTab('nesting'); setPrintSignOpen(true); } },
@@ -2840,10 +2974,17 @@ export default function App() {
 
       const meta = e.metaKey || e.ctrlKey;
 
-      if (e.key === 'Escape' && presentationMode) {
-        e.preventDefault();
-        setPresentationMode(false);
-        return;
+      if (e.key === 'Escape') {
+        if (isolatedGroupId) {
+          e.preventDefault();
+          setIsolatedGroupId(null);
+          return;
+        }
+        if (presentationMode) {
+          e.preventDefault();
+          setPresentationMode(false);
+          return;
+        }
       }
       if (!meta && e.shiftKey && e.key.toLowerCase() === 'f') {
         e.preventDefault();
@@ -3014,15 +3155,43 @@ export default function App() {
         return;
       }
 
-      if (['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight'].includes(e.key) && selectedIds.length > 0) {
-        e.preventDefault();
+      if (['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight'].includes(e.key)) {
         const step = e.shiftKey ? 10 : 1;
         const dx = e.key === 'ArrowLeft' ? -step : e.key === 'ArrowRight' ? step : 0;
         const dy = e.key === 'ArrowUp' ? -step : e.key === 'ArrowDown' ? step : 0;
-        commitObjects(
-          doc.objects.map((o) => (selectedIds.includes(o.id) ? translateObject(o, dx, dy) : o))
-        );
-        return;
+        const activeAnchorList =
+          selectedAnchors.length > 0
+            ? selectedAnchors
+            : selectedAnchor
+            ? [selectedAnchor]
+            : [];
+        if (activeTool === 'direct' && activeAnchorList.length > 0) {
+          e.preventDefault();
+          const groupedByObj = new Map<string, number[]>();
+          for (const item of activeAnchorList) {
+            const list = groupedByObj.get(item.objectId) ?? [];
+            if (!list.includes(item.pointIdx)) list.push(item.pointIdx);
+            groupedByObj.set(item.objectId, list);
+          }
+          commitObjects(
+            doc.objects.map((o) => {
+              const idxs = groupedByObj.get(o.id);
+              return o.type === 'path' && idxs ? translateSelectedAnchors(o, idxs, dx, dy) : o;
+            }),
+            undefined,
+            'Geser Titik Anchor'
+          );
+          return;
+        }
+        if (selectedIds.length > 0) {
+          e.preventDefault();
+          commitObjects(
+            doc.objects.map((o) => (selectedIds.includes(o.id) ? translateObject(o, dx, dy) : o)),
+            undefined,
+            'Geser Objek'
+          );
+          return;
+        }
       }
 
       const pressedCombo = formatEventCombo(e);
@@ -3069,6 +3238,8 @@ export default function App() {
     handleUpdatePrintSettings,
     activeTool,
     selectedAnchor,
+    selectedAnchors,
+    isolatedGroupId,
     handleDuplicateSelected,
     handleGroupSelected,
     handleUngroupSelected,
@@ -3115,6 +3286,7 @@ export default function App() {
           setOpenFileModal(true);
         }}
         onOpenExportModal={() => setExportModal(true)}
+        onOpenAiVectorModal={() => setAiVectorModalOpen(true)}
         onResetWorkspace={handleResetWorkspace}
         hasSelection={selectedIds.length > 0}
         canClippingMask={selectedIds.length >= 2}
@@ -3245,7 +3417,9 @@ export default function App() {
           setInspectorTab(tab);
         }}
         themeMode={themeMode}
-        onToggleThemeMode={() => setThemeMode((t) => (t === 'dark' ? 'light' : 'dark'))}
+        onToggleThemeMode={() =>
+          setThemeMode((t) => (t === 'illustrator' ? 'dark' : t === 'dark' ? 'light' : 'illustrator'))
+        }
         onOpenCommandSearch={() => setCommandSearchOpen(true)}
         onOpenShortcutSettings={() => setShortcutModalOpen(true)}
         onOpenHelpModal={() => setHelpModalOpen(true)}
@@ -3478,6 +3652,11 @@ export default function App() {
             onNotify={setNoticeBanner}
             selectedAnchor={selectedAnchor}
             onSelectAnchor={setSelectedAnchor}
+            selectedAnchors={selectedAnchors}
+            onSelectAnchors={setSelectedAnchors}
+            isolatedGroupId={isolatedGroupId}
+            onIsolateGroup={setIsolatedGroupId}
+            magicWandTolerance={magicWandTolerance}
             freeTransformMode={freeTransformMode}
             liquifyMode={liquifyMode}
             liquifyRadius={liquifyRadius}
@@ -3688,6 +3867,17 @@ export default function App() {
               onOpenImageTrace={() => setImageTraceOpen(true)}
               onReplaceImageFile={handleReplaceImageFile}
               onCreateImageMask={handleCreateImageMask}
+              onRoundCornerAnchor={handleRoundCornerAnchor}
+              magicWandTolerance={magicWandTolerance}
+              onChangeMagicWandTolerance={setMagicWandTolerance}
+              onAiSuggestLayers={handleAiSuggestLayers}
+              historyEntries={activeHist.stack}
+              historyIndex={activeHist.idx}
+              onJumpToHistory={handleJumpToHistory}
+              zoom={zoom}
+              pan={pan}
+              onZoomChange={setZoom}
+              onPanChange={setPan}
             />
           </div>
         )}
@@ -3852,6 +4042,17 @@ export default function App() {
               onOpenImageTrace={() => setImageTraceOpen(true)}
               onReplaceImageFile={handleReplaceImageFile}
               onCreateImageMask={handleCreateImageMask}
+              onRoundCornerAnchor={handleRoundCornerAnchor}
+              magicWandTolerance={magicWandTolerance}
+              onChangeMagicWandTolerance={setMagicWandTolerance}
+              onAiSuggestLayers={handleAiSuggestLayers}
+              historyEntries={activeHist.stack}
+              historyIndex={activeHist.idx}
+              onJumpToHistory={handleJumpToHistory}
+              zoom={zoom}
+              pan={pan}
+              onZoomChange={setZoom}
+              onPanChange={setPan}
             />
           </div>
         )}
@@ -3921,6 +4122,8 @@ export default function App() {
         isOpen={exportModal}
         onClose={() => setExportModal(false)}
         title={doc.title}
+        artboardWidth={activeArtboardItem.width}
+        artboardHeight={activeArtboardItem.height}
         onExport={handleExport}
       />
 
@@ -3943,9 +4146,10 @@ export default function App() {
             sourceFormat: 'Studio',
           });
           setDocuments((prev) => [...prev, fresh]);
-          setHistories((prev) => ({ ...prev, [fresh.id]: { stack: [[]], idx: 0 } }));
+          setHistories((prev) => ({ ...prev, [fresh.id]: createInitialHistory([], 'Dokumen Baru') }));
           setActiveDocId(fresh.id);
           setSelectedIds([]);
+          setIsolatedGroupId(null);
           setActiveLayerId('layer_1');
           fitArtboard(artboard);
         }}
@@ -4069,13 +4273,13 @@ export default function App() {
         currentObjectCount={doc.objects.length}
         visibleInViewportCount={viewportVisibleCount}
         crashRecoveryAvailable={Boolean(crashRecoveryPayload)}
-        onRestoreCrashSession={() => {
+          onRestoreCrashSession={() => {
           if (!crashRecoveryPayload) return;
           setDocuments(crashRecoveryPayload.documents);
           setActiveDocId(crashRecoveryPayload.activeDocId);
           const nextHist: Record<string, HistoryState> = {};
           for (const d of crashRecoveryPayload.documents) {
-            nextHist[d.id] = { stack: [d.objects], idx: 0 };
+            nextHist[d.id] = createInitialHistory(d.objects, 'Pulihkan Sesi');
           }
           setHistories(nextHist);
           setSelectedIds([]);
@@ -4096,7 +4300,7 @@ export default function App() {
           setActiveDocId(restored.activeDocId);
           const nextHist: Record<string, HistoryState> = {};
           for (const d of restored.documents) {
-            nextHist[d.id] = { stack: [d.objects], idx: 0 };
+            nextHist[d.id] = createInitialHistory(d.objects, `Snapshot: ${snap.label}`);
           }
           setHistories(nextHist);
           setSelectedIds([]);
@@ -4116,7 +4320,7 @@ export default function App() {
           setDocuments((prev) => [...prev, stressDoc]);
           setHistories((prev) => ({
             ...prev,
-            [newId]: { stack: [stressDoc.objects], idx: 0 },
+            [newId]: createInitialHistory(stressDoc.objects, title),
           }));
           setActiveDocId(newId);
           setSelectedIds([]);
@@ -4170,7 +4374,7 @@ export default function App() {
           setDocuments((prev) => [...prev, normalized]);
           setHistories((prev) => ({
             ...prev,
-            [normalized.id]: { stack: [normalized.objects], idx: 0 },
+            [normalized.id]: createInitialHistory(normalized.objects, 'Buka Dokumen Cloud'),
           }));
           setActiveDocId(normalized.id);
           setSelectedIds([]);
@@ -4182,7 +4386,7 @@ export default function App() {
           updateActiveDoc(() => ({ ...normalized, id: doc.id }));
           setHistories((prev) => ({
             ...prev,
-            [doc.id]: { stack: [normalized.objects], idx: 0 },
+            [doc.id]: createInitialHistory(normalized.objects, 'Pulihkan Versi Cloud'),
           }));
           setSelectedIds([]);
           fitArtboard(normalized.artboard);
@@ -4223,6 +4427,12 @@ export default function App() {
         selectedCount={selectedIds.length}
         onClose={() => setTransformEachOpen(false)}
         onApply={handleApplyTransformEach}
+      />
+
+      <AiVectorModal
+        isOpen={aiVectorModalOpen}
+        onClose={() => setAiVectorModalOpen(false)}
+        onInsertSvg={handleInsertAiSvg}
       />
     </div>
   );

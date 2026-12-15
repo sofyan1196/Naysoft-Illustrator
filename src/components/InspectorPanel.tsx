@@ -20,6 +20,7 @@ import {
   ChevronsDown,
   ChevronsUp,
   Combine,
+  Compass,
   Copy,
   Download,
   Eraser,
@@ -31,10 +32,12 @@ import {
   Frame,
   Grid3X3,
   Group,
+  History,
   Image as ImageIcon,
   Italic,
   Layers2,
   Link2,
+  Loader2,
   Lock,
   Merge,
   MoveHorizontal,
@@ -265,6 +268,17 @@ interface InspectorPanelProps {
   onOpenImageTrace?: () => void;
   onReplaceImageFile?: (objectId: string, file: File) => void;
   onCreateImageMask?: (imageId: string) => void;
+  onRoundCornerAnchor?: (objectId: string, pointIdx: number, radius: number) => void;
+  magicWandTolerance?: number;
+  onChangeMagicWandTolerance?: (tolerance: number) => void;
+  onAiSuggestLayers?: () => Promise<void> | void;
+  historyEntries?: Array<{ id: string; label: string; timestamp: number }>;
+  historyIndex?: number;
+  onJumpToHistory?: (idx: number) => void;
+  zoom?: number;
+  pan?: { x: number; y: number };
+  onZoomChange?: (zoom: number) => void;
+  onPanChange?: (pan: { x: number; y: number }) => void;
   widthPx?: number;
   controlledTab?: 'properties' | 'layers' | 'swatches' | 'assets';
   onTabChange?: (tab: 'properties' | 'layers' | 'swatches' | 'assets') => void;
@@ -476,6 +490,17 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
   onOpenImageTrace,
   onReplaceImageFile,
   onCreateImageMask,
+  onRoundCornerAnchor,
+  magicWandTolerance = 32,
+  onChangeMagicWandTolerance,
+  onAiSuggestLayers,
+  historyEntries = [],
+  historyIndex = 0,
+  onJumpToHistory,
+  zoom = 1,
+  pan = { x: 80, y: 40 },
+  onZoomChange,
+  onPanChange,
   widthPx = 288,
   controlledTab,
   onTabChange,
@@ -553,6 +578,10 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
   const [contourOffset, setContourOffset] = useState(8);
   const [contourEndColor, setContourEndColor] = useState('#F59E0B');
   const [fontMenuOpen, setFontMenuOpen] = useState(false);
+  const [cornerRadiusDraft, setCornerRadiusDraft] = useState<number>(12);
+  const [aiLayerLoading, setAiLayerLoading] = useState(false);
+  const [aiLayerError, setAiLayerError] = useState<string | null>(null);
+  const [historyExpanded, setHistoryExpanded] = useState(false);
 
   const printSettings = printSettingsProp ?? DEFAULT_PRINT_SETTINGS;
   const docSwatches = swatchesProp ?? DEFAULT_SWATCHES;
@@ -1211,6 +1240,32 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
               </div>
             )}
 
+            {activeTool === 'magicWand' && (
+              <div className="p-2.5 rounded-lg bg-[#141518] border border-[#2F80ED]/45 space-y-2">
+                <span className="text-[11px] font-medium text-[#60A5FA] flex items-center gap-1.5">
+                  <Wand2 className="w-3.5 h-3.5" /> Magic Wand (Y)
+                </span>
+                <div>
+                  <div className="flex justify-between text-[10px] mb-1">
+                    <span className="text-[#9CA3AF]">Toleransi Warna</span>
+                    <span className="font-mono-num text-[#60A5FA]">{magicWandTolerance}</span>
+                  </div>
+                  <input
+                    aria-label="Toleransi Magic Wand"
+                    type="range"
+                    min={1}
+                    max={100}
+                    value={magicWandTolerance}
+                    onChange={(e) => onChangeMagicWandTolerance?.(Number(e.target.value))}
+                    className="w-full accent-[#2F80ED]"
+                  />
+                </div>
+                <p className="text-[10px] text-[#9CA3AF] leading-relaxed">
+                  Klik objek untuk memilih semua objek dengan kemiripan warna dalam batas toleransi.
+                </p>
+              </div>
+            )}
+
             {selectedObjs.length === 0 ? (
               <div className="space-y-4">
                 {/* Multi-Artboard Switcher & Manager */}
@@ -1583,7 +1638,7 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                     )}
                   </div>
                   {!collapsedSections.pathfinder && (
-                  <div className="grid grid-cols-4 gap-1.5">
+                  <div className="grid grid-cols-3 gap-1.5">
                     <button
                       type="button"
                       disabled={nonTextSelectedCount < 2}
@@ -1609,7 +1664,21 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                         <path d="M1 1h9v5H8v4H1V1z" fill="currentColor" />
                         <rect x="8.5" y="5.5" width="8" height="7" stroke="currentColor" strokeDasharray="2 1.5" />
                       </svg>
-                      <span>Minus</span>
+                      <span>Minus Front</span>
+                    </button>
+                    <button
+                      type="button"
+                      disabled={nonTextSelectedCount < 2}
+                      aria-label="Pathfinder Minus Back"
+                      title="Minus Back — Potong bentuk depan menggunakan bentuk belakang"
+                      onClick={() => onPathfinder('minusBack')}
+                      className="py-1.5 px-2 rounded bg-[#25272C] hover:bg-[#32353D] disabled:opacity-40 flex flex-col items-center gap-1 text-[10px] text-[#E5E7EB]"
+                    >
+                      <svg width="18" height="14" viewBox="0 0 18 14" fill="none">
+                        <rect x="1.5" y="1.5" width="8" height="7" stroke="currentColor" strokeDasharray="2 1.5" />
+                        <path d="M10 5h7v8H8V9h2V5z" fill="currentColor" />
+                      </svg>
+                      <span>Minus Back</span>
                     </button>
                     <button
                       type="button"
@@ -1638,6 +1707,21 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                         <path fillRule="evenodd" d="M1 1h9v4h7v8H8V9H1V1zm7 4v4h2V5H8z" />
                       </svg>
                       <span>Exclude</span>
+                    </button>
+                    <button
+                      type="button"
+                      disabled={nonTextSelectedCount < 2}
+                      aria-label="Pathfinder Divide"
+                      title="Divide — Pecah irisan menjadi potongan terpisah"
+                      onClick={() => onPathfinder('divide')}
+                      className="py-1.5 px-2 rounded bg-[#25272C] hover:bg-[#32353D] disabled:opacity-40 flex flex-col items-center gap-1 text-[10px] text-[#E5E7EB]"
+                    >
+                      <svg width="18" height="14" viewBox="0 0 18 14" fill="none">
+                        <rect x="1.5" y="1.5" width="8" height="7" stroke="currentColor" />
+                        <rect x="8.5" y="5.5" width="8" height="7" stroke="currentColor" />
+                        <rect x="8" y="5" width="2" height="4" fill="currentColor" />
+                      </svg>
+                      <span>Divide</span>
                     </button>
                   </div>
                   )}
@@ -1676,6 +1760,32 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                         Hapus Titik
                       </button>
                     </div>
+                    {onRoundCornerAnchor && (
+                      <div className="pt-1.5 border-t border-[#25272C] flex items-center gap-1.5">
+                        <input
+                          aria-label="Radius Sudut Anchor (px)"
+                          type="number"
+                          min={1}
+                          max={200}
+                          value={cornerRadiusDraft}
+                          onChange={(e) => setCornerRadiusDraft(Math.max(1, Number(e.target.value)))}
+                          className="w-14 bg-[#1C1D21] border border-[#32353D] rounded px-1.5 py-1 text-[10px] font-mono-num text-white"
+                        />
+                        <button
+                          type="button"
+                          onClick={() =>
+                            onRoundCornerAnchor(
+                              activeAnchorPath.id,
+                              selectedAnchor.pointIdx,
+                              cornerRadiusDraft
+                            )
+                          }
+                          className="flex-1 px-2 py-1 rounded bg-[#2F80ED]/20 hover:bg-[#2F80ED]/35 border border-[#2F80ED]/50 text-[10px] text-[#93C5FD] font-medium"
+                        >
+                          Bulatkan Sudut ({cornerRadiusDraft}px)
+                        </button>
+                      </div>
+                    )}
                   </div>
                 )}
 
@@ -4536,16 +4646,52 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
 
         {tab === 'layers' && (
           <div className="space-y-3">
-            <div className="flex items-center justify-between">
+            <div className="flex items-center justify-between gap-1.5">
               <span className="text-xs font-semibold text-white">Daftar Layer</span>
-              <button
-                type="button"
-                onClick={onAddLayer}
-                className="px-2.5 py-1 rounded bg-[#25272C] hover:bg-[#32353D] text-xs text-[#F3F4F6] flex items-center gap-1"
-              >
-                <Plus className="w-3.5 h-3.5" /> Layer Baru
-              </button>
+              <div className="flex items-center gap-1">
+                {onAiSuggestLayers && (
+                  <button
+                    type="button"
+                    disabled={aiLayerLoading}
+                    onClick={async () => {
+                      setAiLayerLoading(true);
+                      setAiLayerError(null);
+                      try {
+                        await onAiSuggestLayers();
+                      } catch (err) {
+                        setAiLayerError(
+                          err instanceof Error ? err.message : 'Gagal menamai layer dengan AI.'
+                        );
+                      } finally {
+                        setAiLayerLoading(false);
+                      }
+                    }}
+                    title="Rapikan nama layer secara semantik dengan AI"
+                    className="px-2 py-1 rounded bg-[#2F80ED]/20 hover:bg-[#2F80ED]/35 border border-[#2F80ED]/50 disabled:opacity-50 text-[10px] text-[#93C5FD] flex items-center gap-1"
+                  >
+                    {aiLayerLoading ? (
+                      <Loader2 className="w-3 h-3 animate-spin" />
+                    ) : (
+                      <Sparkles className="w-3 h-3" />
+                    )}
+                    AI Nama
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={onAddLayer}
+                  className="px-2 py-1 rounded bg-[#25272C] hover:bg-[#32353D] text-xs text-[#F3F4F6] flex items-center gap-1"
+                >
+                  <Plus className="w-3.5 h-3.5" /> Layer Baru
+                </button>
+              </div>
             </div>
+
+            {aiLayerError && (
+              <div className="p-2 rounded bg-red-950/60 border border-red-700/70 text-[10px] text-red-200">
+                {aiLayerError}
+              </div>
+            )}
 
             <div className="space-y-2">
               {[...layers].reverse().map((layer) => {
@@ -4709,6 +4855,164 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                   </div>
                 );
               })}
+            </div>
+
+            {/* Collapsible Named History Panel */}
+            {historyEntries.length > 0 && (
+              <div className="pt-2 border-t border-[#32353D]">
+                <button
+                  type="button"
+                  onClick={() => setHistoryExpanded((v) => !v)}
+                  className="w-full flex items-center justify-between text-[11px] font-semibold text-[#D1D5DB] hover:text-white py-1"
+                >
+                  <span className="flex items-center gap-1.5">
+                    <History className="w-3.5 h-3.5 text-[#60A5FA]" />
+                    Riwayat Undo/Redo ({historyIndex + 1}/{historyEntries.length})
+                  </span>
+                  {historyExpanded ? (
+                    <ChevronDown className="w-3.5 h-3.5" />
+                  ) : (
+                    <ChevronRight className="w-3.5 h-3.5" />
+                  )}
+                </button>
+                {historyExpanded && (
+                  <div className="mt-1.5 max-h-40 overflow-y-auto space-y-1 bg-[#141518] border border-[#32353D] rounded-lg p-1.5">
+                    {historyEntries.map((entry, idx) => {
+                      const isCurrent = idx === historyIndex;
+                      const isFuture = idx > historyIndex;
+                      return (
+                        <button
+                          key={entry.id}
+                          type="button"
+                          onClick={() => onJumpToHistory?.(idx)}
+                          className={`w-full px-2 py-1 rounded text-left text-[11px] flex items-center justify-between gap-2 transition-colors ${
+                            isCurrent
+                              ? 'bg-[#2F80ED]/25 border border-[#2F80ED]/60 text-white font-medium'
+                              : isFuture
+                              ? 'text-[#6B7280] hover:bg-[#23252B] hover:text-[#D1D5DB]'
+                              : 'text-[#D1D5DB] hover:bg-[#23252B]'
+                          }`}
+                        >
+                          <span className="truncate">
+                            {idx + 1}. {entry.label}
+                          </span>
+                          <span className="text-[9px] font-mono-num opacity-70 shrink-0">
+                            {new Date(entry.timestamp).toLocaleTimeString('id-ID', {
+                              hour: '2-digit',
+                              minute: '2-digit',
+                              second: '2-digit',
+                            })}
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+            )}
+
+            {/* Navigator Minimap */}
+            <div className="pt-2 border-t border-[#32353D] space-y-2">
+              <div className="flex items-center justify-between text-[11px] font-semibold text-[#D1D5DB]">
+                <span className="flex items-center gap-1.5">
+                  <Compass className="w-3.5 h-3.5 text-[#FF9A00]" />
+                  Navigator Kanvas
+                </span>
+                <span className="font-mono-num text-[10px] text-[#60A5FA]">
+                  {Math.round(zoom * 100)}%
+                </span>
+              </div>
+              {(() => {
+                const abX = activeAbItem?.x ?? 0;
+                const abY = activeAbItem?.y ?? 0;
+                const abW = Math.max(100, activeAbItem?.width ?? artboard.width);
+                const abH = Math.max(100, activeAbItem?.height ?? artboard.height);
+                const pad = Math.max(abW, abH) * 0.25;
+                const vbX = abX - pad;
+                const vbY = abY - pad;
+                const vbW = abW + pad * 2;
+                const vbH = abH + pad * 2;
+                const estViewW = 860;
+                const estViewH = 620;
+                const viewWorldX = -pan.x / Math.max(0.05, zoom);
+                const viewWorldY = -pan.y / Math.max(0.05, zoom);
+                const viewWorldW = estViewW / Math.max(0.05, zoom);
+                const viewWorldH = estViewH / Math.max(0.05, zoom);
+                return (
+                  <svg
+                    role="img"
+                    aria-label="Navigator Minimap Kanvas"
+                    viewBox={`${vbX} ${vbY} ${vbW} ${vbH}`}
+                    onClick={(e) => {
+                      if (!onPanChange) return;
+                      const rect = e.currentTarget.getBoundingClientRect();
+                      const rx = (e.clientX - rect.left) / Math.max(1, rect.width);
+                      const ry = (e.clientY - rect.top) / Math.max(1, rect.height);
+                      const worldX = vbX + rx * vbW;
+                      const worldY = vbY + ry * vbH;
+                      onPanChange({
+                        x: Math.round(estViewW / 2 - worldX * zoom),
+                        y: Math.round(estViewH / 2 - worldY * zoom),
+                      });
+                    }}
+                    className="w-full h-28 rounded-lg bg-[#141518] border border-[#32353D] cursor-crosshair"
+                  >
+                    <rect
+                      x={abX}
+                      y={abY}
+                      width={abW}
+                      height={abH}
+                      fill={artboard.background || '#FFFFFF'}
+                      stroke="#64748B"
+                      strokeWidth={Math.max(1, vbW / 180)}
+                    />
+                    {objects
+                      .filter((o) => o.visible)
+                      .slice(0, 120)
+                      .map((o) => {
+                        const b = getObjectBounds(o);
+                        return (
+                          <rect
+                            key={o.id}
+                            x={b.x}
+                            y={b.y}
+                            width={Math.max(2, b.width)}
+                            height={Math.max(2, b.height)}
+                            fill={o.fill ?? '#2F80ED'}
+                            fillOpacity={0.65}
+                            stroke={o.stroke ?? 'none'}
+                            strokeWidth={Math.max(0.5, vbW / 320)}
+                          />
+                        );
+                      })}
+                    <rect
+                      x={viewWorldX}
+                      y={viewWorldY}
+                      width={viewWorldW}
+                      height={viewWorldH}
+                      fill="rgba(47, 128, 237, 0.08)"
+                      stroke="#EF4444"
+                      strokeWidth={Math.max(2, vbW / 110)}
+                    />
+                  </svg>
+                );
+              })()}
+              {onZoomChange && (
+                <div className="flex items-center gap-2">
+                  <span className="text-[10px] font-mono-num text-[#9CA3AF]">5%</span>
+                  <input
+                    aria-label="Zoom Slider Navigator"
+                    type="range"
+                    min={0.05}
+                    max={64}
+                    step={0.05}
+                    value={Math.min(64, Math.max(0.05, zoom))}
+                    onChange={(e) => onZoomChange(Number(e.target.value))}
+                    className="flex-1 accent-[#2F80ED]"
+                  />
+                  <span className="text-[10px] font-mono-num text-[#9CA3AF]">6400%</span>
+                </div>
+              )}
             </div>
           </div>
         )}

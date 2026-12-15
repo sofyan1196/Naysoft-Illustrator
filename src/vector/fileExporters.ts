@@ -1,3 +1,4 @@
+import { unzlibSync, zlibSync } from 'fflate';
 import {
   convertObjectToPath,
   getObjectBounds,
@@ -7,13 +8,14 @@ import {
   pointsToSvgPath,
   round2,
 } from './geometry';
-import { ArtboardItem, VectorDocument, VectorObject } from './types';
+import { ArtboardItem, BlendMode, GradientFill, VectorDocument, VectorImage, VectorObject } from './types';
 import { buildVariableWidthOutline } from './variableStroke';
 import { generateBrushShapes } from './brushEngine';
 import { generateGradientMeshPatches } from './gradientMesh';
 import {
   applyOpenTypeCase,
   computePathTextGlyphPlacements,
+  convertTextToOutlines,
   getEffectiveTextDecoration,
   wrapAreaTextLines,
 } from './typography';
@@ -33,6 +35,11 @@ export interface PrintExportOptions {
   includeBleed?: boolean;
   pdfxStandard?: 'PDF/X-1a:2001' | 'PDF/X-4';
   pltCutOnly?: boolean;
+  transparentBg?: boolean;
+  outlineTextInPdf?: boolean;
+  dpi?: number;
+  customWidthPx?: number;
+  customHeightPx?: number;
 }
 
 function escapeXml(str: string): string {
@@ -492,9 +499,11 @@ export function exportToSvg(
     lines.push(`  </defs>`);
   }
 
-  lines.push(
-    `  <rect x="${round2(abX - bleedPx)}" y="${round2(abY - bleedPx)}" width="${round2(width + bleedPx * 2)}" height="${round2(height + bleedPx * 2)}" fill="${background}" />`
-  );
+  if (!options?.transparentBg && background && background !== 'transparent') {
+    lines.push(
+      `  <rect x="${round2(abX - bleedPx)}" y="${round2(abY - bleedPx)}" width="${round2(width + bleedPx * 2)}" height="${round2(height + bleedPx * 2)}" fill="${background}" />`
+    );
+  }
 
   for (const layer of doc.layers) {
     if (!layer.visible) continue;
@@ -545,12 +554,398 @@ export function exportToPdfX(
   });
 }
 
+// ============================================================================
+// PDF 1.4 / PDF/X-1a / Adobe Illustrator Exporter Engine
+// ============================================================================
+
+interface PdfExtraObj {
+  num: number;
+  head: string;
+  binary?: Uint8Array;
+  tail?: string;
+}
+
+class PdfResourceCollector {
+  private nextObjNum = 10; // 1=Catalog, 2=Pages, 3..8=Fonts, 9=/GSop
+  readonly extraObjs: PdfExtraObj[] = [];
+  readonly extGStates = new Map<string, { name: string; objNum: number }>();
+  readonly shadings: Array<{ name: string; objNum: number }> = [];
+  readonly images = new Map<string, { name: string; objNum: number }>();
+
+  allocAscii(body: string): number {
+    const num = this.nextObjNum++;
+    this.extraObjs.push({ num, head: `${num} 0 obj\n${body}\nendobj\n` });
+    return num;
+  }
+
+  allocBinaryStream(dictHead: string, bytes: Uint8Array): number {
+    const num = this.nextObjNum++;
+    this.extraObjs.push({
+      num,
+      head: `${num} 0 obj\n${dictHead}\nstream\n`,
+      binary: bytes,
+      tail: `\nendstream\nendobj\n`,
+    });
+    return num;
+  }
+
+  registerExtGState(opacity: number, blendMode?: BlendMode): string {
+    const op = round2(Math.min(1, Math.max(0, opacity)));
+    const bmPdf =
+      blendMode === 'multiply'
+        ? '/Multiply'
+        : blendMode === 'screen'
+        ? '/Screen'
+        : blendMode === 'overlay'
+        ? '/Overlay'
+        : blendMode === 'darken'
+        ? '/Darken'
+        : blendMode === 'lighten'
+        ? '/Lighten'
+        : '/Normal';
+    const key = `${op}_${bmPdf}`;
+    const existing = this.extGStates.get(key);
+    if (existing) return existing.name;
+    const name = `GS${this.extGStates.size + 1}`;
+    const bmClause = bmPdf !== '/Normal' ? ` /BM ${bmPdf}` : '';
+    const objNum = this.allocAscii(`<< /Type /ExtGState /ca ${op} /CA ${op}${bmClause} >>`);
+    this.extGStates.set(key, { name, objNum });
+    return name;
+  }
+
+  private buildStopsFunction(grad: GradientFill): number {
+    const sorted = [...grad.stops]
+      .sort((a, b) => a.offset - b.offset)
+      .map((s) => ({
+        t: Math.min(1, Math.max(0, s.offset / 100)),
+        rgb: hexToRgb01(s.color),
+      }));
+    if (sorted.length === 0) {
+      return this.allocAscii(`<< /FunctionType 2 /Domain [0 1] /C0 [0 0 0] /C1 [1 1 1] /N 1 >>`);
+    }
+    if (sorted.length === 1) {
+      const [r, g, b] = sorted[0].rgb.map(round2);
+      return this.allocAscii(`<< /FunctionType 2 /Domain [0 1] /C0 [${r} ${g} ${b}] /C1 [${r} ${g} ${b}] /N 1 >>`);
+    }
+    if (sorted.length === 2) {
+      const c0 = sorted[0].rgb.map(round2).join(' ');
+      const c1 = sorted[1].rgb.map(round2).join(' ');
+      return this.allocAscii(`<< /FunctionType 2 /Domain [0 1] /C0 [${c0}] /C1 [${c1}] /N 1 >>`);
+    }
+
+    // Ensure normalized coverage [0..1] for PDF FunctionType 3 stitching
+    const fnNums: number[] = [];
+    const bounds: number[] = [];
+    const encode: number[] = [];
+    for (let i = 0; i < sorted.length - 1; i++) {
+      const c0 = sorted[i].rgb.map(round2).join(' ');
+      const c1 = sorted[i + 1].rgb.map(round2).join(' ');
+      const segNum = this.allocAscii(`<< /FunctionType 2 /Domain [0 1] /C0 [${c0}] /C1 [${c1}] /N 1 >>`);
+      fnNums.push(segNum);
+      if (i > 0) {
+        const prevB = bounds[bounds.length - 1] ?? 0;
+        const bVal = Math.max(prevB + 0.001, Math.min(0.999, round2(sorted[i].t)));
+        bounds.push(bVal);
+      }
+      encode.push(0, 1);
+    }
+    return this.allocAscii(
+      `<< /FunctionType 3 /Domain [0 1] /Functions [${fnNums.map((n) => `${n} 0 R`).join(' ')}] /Bounds [${bounds.join(' ')}] /Encode [${encode.join(' ')}] >>`
+    );
+  }
+
+  registerShading(
+    grad: GradientFill,
+    x1: number,
+    y1: number,
+    x2: number,
+    y2: number,
+    cx: number,
+    cy: number,
+    r: number
+  ): string {
+    const fnNum = this.buildStopsFunction(grad);
+    const name = `Sh${this.shadings.length + 1}`;
+    const dict =
+      grad.type === 'radial'
+        ? `<< /ShadingType 3 /ColorSpace /DeviceRGB /Coords [${round2(cx)} ${round2(cy)} 0 ${round2(cx)} ${round2(cy)} ${Math.max(1, round2(r))}] /Function ${fnNum} 0 R /Extend [true true] >>`
+        : `<< /ShadingType 2 /ColorSpace /DeviceRGB /Coords [${round2(x1)} ${round2(y1)} ${round2(x2)} ${round2(y2)}] /Function ${fnNum} 0 R /Extend [true true] >>`;
+    const objNum = this.allocAscii(dict);
+    this.shadings.push({ name, objNum });
+    return name;
+  }
+
+  registerImage(img: VectorImage): string | null {
+    if (!img.href || !img.href.startsWith('data:image/')) return null;
+    const cached = this.images.get(img.href);
+    if (cached) return cached.name;
+
+    const decoded = decodeImageDataUrl(img.href);
+    if (!decoded) return null;
+
+    if (decoded.mime === 'jpeg') {
+      const dims = parseJpegDimensions(decoded.bytes);
+      const w = dims?.width ?? Math.max(1, img.naturalWidth || Math.round(img.width));
+      const h = dims?.height ?? Math.max(1, img.naturalHeight || Math.round(img.height));
+      const objNum = this.allocBinaryStream(
+        `<< /Type /XObject /Subtype /Image /Width ${w} /Height ${h} /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /DCTDecode /Length ${decoded.bytes.length} >>`,
+        decoded.bytes
+      );
+      const name = `Im${this.images.size + 1}`;
+      this.images.set(img.href, { name, objNum });
+      return name;
+    }
+
+    if (decoded.mime === 'png') {
+      const parsedPng = decodePngToRgbAndAlpha(decoded.bytes);
+      if (!parsedPng) return null;
+      const rgbCompressed = zlibSync(parsedPng.rgb);
+      let sMaskClause = '';
+      if (parsedPng.alpha) {
+        const alphaCompressed = zlibSync(parsedPng.alpha);
+        const sMaskObjNum = this.allocBinaryStream(
+          `<< /Type /XObject /Subtype /Image /Width ${parsedPng.width} /Height ${parsedPng.height} /ColorSpace /DeviceGray /BitsPerComponent 8 /Filter /FlateDecode /Length ${alphaCompressed.length} >>`,
+          alphaCompressed
+        );
+        sMaskClause = ` /SMask ${sMaskObjNum} 0 R`;
+      }
+      const objNum = this.allocBinaryStream(
+        `<< /Type /XObject /Subtype /Image /Width ${parsedPng.width} /Height ${parsedPng.height} /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /FlateDecode${sMaskClause} /Length ${rgbCompressed.length} >>`,
+        rgbCompressed
+      );
+      const name = `Im${this.images.size + 1}`;
+      this.images.set(img.href, { name, objNum });
+      return name;
+    }
+
+    return null;
+  }
+}
+
+function decodeBase64ToBytes(b64: string): Uint8Array | null {
+  try {
+    const clean = b64.replace(/\s+/g, '');
+    const binStr = atob(clean);
+    const out = new Uint8Array(binStr.length);
+    for (let i = 0; i < binStr.length; i++) out[i] = binStr.charCodeAt(i);
+    return out;
+  } catch {
+    return null;
+  }
+}
+
+function decodeImageDataUrl(href: string): { mime: 'png' | 'jpeg'; bytes: Uint8Array } | null {
+  const m = href.match(/^data:image\/(png|jpe?g);base64,(.+)$/i);
+  if (!m) return null;
+  const bytes = decodeBase64ToBytes(m[2]);
+  if (!bytes || bytes.length < 8) return null;
+  return {
+    mime: m[1].toLowerCase() === 'png' ? 'png' : 'jpeg',
+    bytes,
+  };
+}
+
+function parseJpegDimensions(bytes: Uint8Array): { width: number; height: number } | null {
+  if (bytes.length < 4 || bytes[0] !== 0xff || bytes[1] !== 0xd8) return null;
+  let i = 2;
+  while (i + 8 < bytes.length) {
+    if (bytes[i] !== 0xff) {
+      i++;
+      continue;
+    }
+    const marker = bytes[i + 1];
+    if (marker === 0xd9 || marker === 0xda) break;
+    const len = (bytes[i + 2] << 8) | bytes[i + 3];
+    if (len < 2) break;
+    if (
+      (marker >= 0xc0 && marker <= 0xc3) ||
+      (marker >= 0xc5 && marker <= 0xc7) ||
+      (marker >= 0xc9 && marker <= 0xcb) ||
+      (marker >= 0xcd && marker <= 0xcf)
+    ) {
+      const h = (bytes[i + 5] << 8) | bytes[i + 6];
+      const w = (bytes[i + 7] << 8) | bytes[i + 8];
+      if (w > 0 && h > 0) return { width: w, height: h };
+    }
+    i += 2 + len;
+  }
+  return null;
+}
+
+function paethPredictor(a: number, b: number, c: number): number {
+  const p = a + b - c;
+  const pa = Math.abs(p - a);
+  const pb = Math.abs(p - b);
+  const pc = Math.abs(p - c);
+  if (pa <= pb && pa <= pc) return a;
+  if (pb <= pc) return b;
+  return c;
+}
+
+function decodePngToRgbAndAlpha(
+  bytes: Uint8Array
+): { width: number; height: number; rgb: Uint8Array; alpha: Uint8Array | null } | null {
+  // Check 8-byte PNG signature
+  if (
+    bytes.length < 33 ||
+    bytes[0] !== 137 ||
+    bytes[1] !== 80 ||
+    bytes[2] !== 78 ||
+    bytes[3] !== 71
+  ) {
+    return null;
+  }
+  let width = 0;
+  let height = 0;
+  let bitDepth = 8;
+  let colorType = 2;
+  let interlace = 0;
+  let plte: Uint8Array | null = null;
+  let trns: Uint8Array | null = null;
+  const idatChunks: Uint8Array[] = [];
+
+  let pos = 8;
+  while (pos + 12 <= bytes.length) {
+    const len =
+      ((bytes[pos] << 24) | (bytes[pos + 1] << 16) | (bytes[pos + 2] << 8) | bytes[pos + 3]) >>> 0;
+    const type = String.fromCharCode(bytes[pos + 4], bytes[pos + 5], bytes[pos + 6], bytes[pos + 7]);
+    const dataStart = pos + 8;
+    const dataEnd = dataStart + len;
+    if (dataEnd > bytes.length) break;
+    const chunk = bytes.subarray(dataStart, dataEnd);
+
+    if (type === 'IHDR' && chunk.length >= 13) {
+      width = ((chunk[0] << 24) | (chunk[1] << 16) | (chunk[2] << 8) | chunk[3]) >>> 0;
+      height = ((chunk[4] << 24) | (chunk[5] << 16) | (chunk[6] << 8) | chunk[7]) >>> 0;
+      bitDepth = chunk[8];
+      colorType = chunk[9];
+      interlace = chunk[12];
+    } else if (type === 'PLTE') {
+      plte = chunk;
+    } else if (type === 'tRNS') {
+      trns = chunk;
+    } else if (type === 'IDAT') {
+      idatChunks.push(chunk);
+    } else if (type === 'IEND') {
+      break;
+    }
+    pos = dataEnd + 4;
+  }
+
+  if (width === 0 || height === 0 || interlace !== 0 || bitDepth !== 8 || idatChunks.length === 0) {
+    return null;
+  }
+
+  const totalIdat = idatChunks.reduce((acc, c) => acc + c.length, 0);
+  const idatAll = new Uint8Array(totalIdat);
+  let off = 0;
+  for (const c of idatChunks) {
+    idatAll.set(c, off);
+    off += c.length;
+  }
+
+  let raw: Uint8Array;
+  try {
+    raw = unzlibSync(idatAll);
+  } catch {
+    return null;
+  }
+
+  const bpp = colorType === 6 ? 4 : colorType === 2 ? 3 : colorType === 4 ? 2 : 1;
+  const stride = width * bpp;
+  if (raw.length < height * (stride + 1)) return null;
+
+  const pixels = new Uint8Array(width * height * bpp);
+  for (let y = 0; y < height; y++) {
+    const rowStart = y * (stride + 1);
+    const filter = raw[rowStart];
+    const dstRow = y * stride;
+    const prevRow = (y - 1) * stride;
+    for (let x = 0; x < stride; x++) {
+      const val = raw[rowStart + 1 + x];
+      const a = x >= bpp ? pixels[dstRow + x - bpp] : 0;
+      const b = y > 0 ? pixels[prevRow + x] : 0;
+      const c = y > 0 && x >= bpp ? pixels[prevRow + x - bpp] : 0;
+      let recon = val;
+      if (filter === 1) recon = (val + a) & 0xff;
+      else if (filter === 2) recon = (val + b) & 0xff;
+      else if (filter === 3) recon = (val + Math.floor((a + b) / 2)) & 0xff;
+      else if (filter === 4) recon = (val + paethPredictor(a, b, c)) & 0xff;
+      pixels[dstRow + x] = recon;
+    }
+  }
+
+  const pxCount = width * height;
+  const rgb = new Uint8Array(pxCount * 3);
+  const alpha = new Uint8Array(pxCount);
+  let hasTransparency = false;
+
+  for (let i = 0; i < pxCount; i++) {
+    if (colorType === 6) {
+      rgb[i * 3] = pixels[i * 4];
+      rgb[i * 3 + 1] = pixels[i * 4 + 1];
+      rgb[i * 3 + 2] = pixels[i * 4 + 2];
+      const al = pixels[i * 4 + 3];
+      alpha[i] = al;
+      if (al < 255) hasTransparency = true;
+    } else if (colorType === 2) {
+      rgb[i * 3] = pixels[i * 3];
+      rgb[i * 3 + 1] = pixels[i * 3 + 1];
+      rgb[i * 3 + 2] = pixels[i * 3 + 2];
+      alpha[i] = 255;
+    } else if (colorType === 4) {
+      const g = pixels[i * 2];
+      rgb[i * 3] = g;
+      rgb[i * 3 + 1] = g;
+      rgb[i * 3 + 2] = g;
+      const al = pixels[i * 2 + 1];
+      alpha[i] = al;
+      if (al < 255) hasTransparency = true;
+    } else if (colorType === 3 && plte) {
+      const idx = pixels[i];
+      rgb[i * 3] = plte[idx * 3] ?? 0;
+      rgb[i * 3 + 1] = plte[idx * 3 + 1] ?? 0;
+      rgb[i * 3 + 2] = plte[idx * 3 + 2] ?? 0;
+      const al = trns && idx < trns.length ? trns[idx] : 255;
+      alpha[i] = al;
+      if (al < 255) hasTransparency = true;
+    } else {
+      const g = pixels[i];
+      rgb[i * 3] = g;
+      rgb[i * 3 + 1] = g;
+      rgb[i * 3 + 2] = g;
+      alpha[i] = 255;
+    }
+  }
+
+  return { width, height, rgb, alpha: hasTransparency ? alpha : null };
+}
+
+function selectPdfFontKey(fontFamily?: string, fontWeight?: string, fontStyle?: string): string {
+  const fam = (fontFamily || '').toLowerCase();
+  const isMono = fam.includes('mono') || fam.includes('courier') || fam.includes('code');
+  const isSerif =
+    !isMono &&
+    (fam.includes('serif') || fam.includes('times') || fam.includes('georgia') || fam.includes('playfair'));
+  if (isMono) return '/F6';
+  if (isSerif) return '/F5';
+  const weightNum = Number(fontWeight);
+  const isBold = fontWeight === 'bold' || (!Number.isNaN(weightNum) && weightNum >= 600);
+  const isItalic = fontStyle === 'italic';
+  if (isBold && isItalic) return '/F4';
+  if (isBold) return '/F2';
+  if (isItalic) return '/F3';
+  return '/F1';
+}
+
 function buildPageStream(
   doc: VectorDocument,
   ab: ArtboardItem,
   markPad: number,
   bleedPx: number,
-  includeMarks: boolean
+  includeMarks: boolean,
+  collector: PdfResourceCollector,
+  options?: PrintExportOptions
 ): string {
   const { width, height, background, x: abX, y: abY } = ab;
   const pageW = width + markPad * 2;
@@ -560,13 +955,18 @@ function buildPageStream(
   const toPdfX = (x: number) => round2(x - abX + markPad);
   const toPdfY = (y: number) => round2(pageH - (y - abY + markPad));
 
-  const [bgr, bgg, bgb] = hexToRgb01(background || '#FFFFFF');
-  streamLines.push(`${round2(bgr)} ${round2(bgg)} ${round2(bgb)} rg`);
-  streamLines.push(
-    `${round2(markPad - bleedPx)} ${round2(markPad - bleedPx)} ${round2(width + bleedPx * 2)} ${round2(height + bleedPx * 2)} re f`
-  );
+  if (!options?.transparentBg && background !== 'transparent') {
+    const [bgr, bgg, bgb] = hexToRgb01(background || '#FFFFFF');
+    streamLines.push(`${round2(bgr)} ${round2(bgg)} ${round2(bgb)} rg`);
+    streamLines.push(
+      `${round2(markPad - bleedPx)} ${round2(markPad - bleedPx)} ${round2(width + bleedPx * 2)} ${round2(height + bleedPx * 2)} re f`
+    );
+  }
 
-  const drawSubpath = (pts: { x: number; y: number; handleIn?: { dx: number; dy: number }; handleOut?: { dx: number; dy: number } }[], closed: boolean) => {
+  const drawSubpath = (
+    pts: { x: number; y: number; handleIn?: { dx: number; dy: number }; handleOut?: { dx: number; dy: number } }[],
+    closed: boolean
+  ) => {
     if (pts.length < 2) return;
     streamLines.push(`${toPdfX(pts[0].x)} ${toPdfY(pts[0].y)} m`);
     for (let i = 1; i < pts.length; i++) {
@@ -614,7 +1014,9 @@ function buildPageStream(
       streamLines.push(`${round2(r)} ${round2(g)} ${round2(b)} RG`);
       streamLines.push(`${round2(Math.max(0.25, obj.strokeWidth))} w`);
       if (obj.strokeDash === 'dashed') {
-        streamLines.push(`[${round2(Math.max(4, obj.strokeWidth * 3))} ${round2(Math.max(3, obj.strokeWidth * 2))}] 0 d`);
+        streamLines.push(
+          `[${round2(Math.max(4, obj.strokeWidth * 3))} ${round2(Math.max(3, obj.strokeWidth * 2))}] 0 d`
+        );
       } else if (obj.strokeDash === 'dotted') {
         streamLines.push(`[1 ${round2(Math.max(3, obj.strokeWidth * 2))}] 0 d`);
       }
@@ -634,8 +1036,34 @@ function buildPageStream(
 
     if (obj.type === 'image') {
       const isMissing = obj.embedMode === 'linked' && obj.linkStatus === 'missing';
-      streamLines.push(isMissing ? '0.99 0.94 0.94 rg 0.93 0.27 0.27 RG 1 w' : '0.93 0.95 0.98 rg 0.58 0.64 0.72 RG 0.8 w');
-      streamLines.push(`${toPdfX(obj.x)} ${toPdfY(obj.y + obj.height)} ${round2(obj.width)} ${round2(obj.height)} re B`);
+      const imName = !isMissing ? collector.registerImage(obj) : null;
+      if (imName) {
+        const crop = obj.cropRect ?? { x: 0, y: 0, width: 1, height: 1 };
+        const safeW = Math.max(0.05, crop.width);
+        const safeH = Math.max(0.05, crop.height);
+        const fullW = obj.width / safeW;
+        const fullH = obj.height / safeH;
+        const imgX = obj.x - crop.x * fullW;
+        const imgY = obj.y - crop.y * fullH;
+        streamLines.push('q');
+        streamLines.push(
+          `${toPdfX(obj.x)} ${toPdfY(obj.y + obj.height)} ${round2(obj.width)} ${round2(obj.height)} re W n`
+        );
+        streamLines.push(
+          `${round2(fullW)} 0 0 ${round2(fullH)} ${toPdfX(imgX)} ${toPdfY(imgY + fullH)} cm`
+        );
+        streamLines.push(`/${imName} Do`);
+        streamLines.push('Q');
+      } else {
+        streamLines.push(
+          isMissing
+            ? '0.99 0.94 0.94 rg 0.93 0.27 0.27 RG 1 w'
+            : '0.93 0.95 0.98 rg 0.58 0.64 0.72 RG 0.8 w'
+        );
+        streamLines.push(
+          `${toPdfX(obj.x)} ${toPdfY(obj.y + obj.height)} ${round2(obj.width)} ${round2(obj.height)} re B`
+        );
+      }
       return;
     }
 
@@ -664,6 +1092,21 @@ function buildPageStream(
     }
 
     if (obj.type === 'text') {
+      if (options?.outlineTextInPdf) {
+        const outlinePaths = convertTextToOutlines(obj);
+        for (const op of outlinePaths) {
+          emitPdfShape({
+            ...op,
+            fill: effectiveFill ?? op.fill,
+            stroke: obj.stroke,
+            strokeWidth: obj.strokeWidth,
+            gradient: obj.gradient,
+          });
+        }
+        return;
+      }
+
+      const fontKey = selectPdfFontKey(obj.fontFamily, obj.fontWeight, obj.fontStyle);
       const escPdf = (s: string) =>
         s.replace(/\\/g, '\\\\').replace(/\(/g, '\\(').replace(/\)/g, '\\)');
       if (obj.typeMode === 'onPath' && obj.pathPoints && obj.pathPoints.length >= 2) {
@@ -673,7 +1116,7 @@ function buildPageStream(
           const cos = round2(Math.cos(rad));
           const sin = round2(Math.sin(rad));
           streamLines.push('BT');
-          streamLines.push(`/F1 ${round2(obj.fontSize * gp.scaleFactor)} Tf`);
+          streamLines.push(`${fontKey} ${round2(obj.fontSize * gp.scaleFactor)} Tf`);
           streamLines.push(`${cos} ${sin} ${round2(-sin)} ${cos} ${toPdfX(gp.x)} ${toPdfY(gp.y)} Tm`);
           streamLines.push(`(${escPdf(gp.char)}) Tj`);
           streamLines.push('ET');
@@ -683,8 +1126,10 @@ function buildPageStream(
         const stepY = obj.fontSize * (obj.lineHeight ?? 1.2);
         Array.from(displayStr).forEach((ch, idx) => {
           streamLines.push('BT');
-          streamLines.push(`/F1 ${round2(obj.fontSize)} Tf`);
-          streamLines.push(`1 0 0 1 ${toPdfX(obj.x)} ${toPdfY(obj.y + idx * stepY - (obj.baselineShift ?? 0))} Tm`);
+          streamLines.push(`${fontKey} ${round2(obj.fontSize)} Tf`);
+          streamLines.push(
+            `1 0 0 1 ${toPdfX(obj.x)} ${toPdfY(obj.y + idx * stepY - (obj.baselineShift ?? 0))} Tm`
+          );
           streamLines.push(`(${escPdf(ch)}) Tj`);
           streamLines.push('ET');
         });
@@ -700,7 +1145,7 @@ function buildPageStream(
               : obj.x + ln.indentX;
           const ly = obj.y + obj.fontSize * 0.92 + ln.yOffset - (obj.baselineShift ?? 0);
           streamLines.push('BT');
-          streamLines.push(`/F1 ${round2(obj.fontSize)} Tf`);
+          streamLines.push(`${fontKey} ${round2(obj.fontSize)} Tf`);
           streamLines.push(`1 0 0 1 ${toPdfX(lx)} ${toPdfY(ly)} Tm`);
           streamLines.push(`(${escPdf(ln.text)}) Tj`);
           streamLines.push('ET');
@@ -711,8 +1156,10 @@ function buildPageStream(
         const lh = obj.fontSize * (obj.lineHeight ?? 1.25);
         textLines.forEach((line, idx) => {
           streamLines.push('BT');
-          streamLines.push(`/F1 ${round2(obj.fontSize)} Tf`);
-          streamLines.push(`1 0 0 1 ${toPdfX(obj.x)} ${toPdfY(obj.y + idx * lh - (obj.baselineShift ?? 0))} Tm`);
+          streamLines.push(`${fontKey} ${round2(obj.fontSize)} Tf`);
+          streamLines.push(
+            `1 0 0 1 ${toPdfX(obj.x)} ${toPdfY(obj.y + idx * lh - (obj.baselineShift ?? 0))} Tm`
+          );
           streamLines.push(`(${escPdf(line)}) Tj`);
           streamLines.push('ET');
         });
@@ -777,21 +1224,60 @@ function buildPageStream(
     } else {
       const pathObj = convertObjectToPath(obj);
       if (pathObj.points.length >= 2) {
-        drawSubpath(pathObj.points, pathObj.closed);
-        if (pathObj.holes) {
-          for (const hole of pathObj.holes) {
-            drawSubpath(hole, true);
-          }
-        }
         const useEvenOdd =
           pathObj.fillRule === 'evenodd' ||
           (pathObj.fillRule !== 'nonzero' && Boolean(pathObj.holes && pathObj.holes.length > 0));
-        const hasFill = Boolean(effectiveFill);
         const hasStroke = Boolean(obj.stroke) && obj.strokeWidth > 0;
-        if (hasFill && hasStroke) streamLines.push(useEvenOdd ? 'B*' : 'B');
-        else if (hasFill) streamLines.push(useEvenOdd ? 'f*' : 'f');
-        else if (hasStroke) streamLines.push('S');
-        else streamLines.push('n');
+
+        if (obj.gradient && obj.gradient.stops.length > 0) {
+          const b = getObjectBounds(obj);
+          const cx = b.x + b.width / 2;
+          const cy = b.y + b.height / 2;
+          const rad = ((obj.gradient.angle - 90) * Math.PI) / 180;
+          const x1 = cx - Math.cos(rad) * (b.width / 2);
+          const y1 = cy - Math.sin(rad) * (b.height / 2);
+          const x2 = cx + Math.cos(rad) * (b.width / 2);
+          const y2 = cy + Math.sin(rad) * (b.height / 2);
+          const shName = collector.registerShading(
+            obj.gradient,
+            toPdfX(x1),
+            toPdfY(y1),
+            toPdfX(x2),
+            toPdfY(y2),
+            toPdfX(cx),
+            toPdfY(cy),
+            Math.max(b.width, b.height) / 2
+          );
+
+          streamLines.push('q');
+          drawSubpath(pathObj.points, pathObj.closed);
+          if (pathObj.holes) {
+            for (const hole of pathObj.holes) drawSubpath(hole, true);
+          }
+          streamLines.push(useEvenOdd ? 'W* n' : 'W n');
+          streamLines.push(`/${shName} sh`);
+          streamLines.push('Q');
+
+          if (hasStroke) {
+            drawSubpath(pathObj.points, pathObj.closed);
+            if (pathObj.holes) {
+              for (const hole of pathObj.holes) drawSubpath(hole, true);
+            }
+            streamLines.push('S');
+          }
+        } else {
+          drawSubpath(pathObj.points, pathObj.closed);
+          if (pathObj.holes) {
+            for (const hole of pathObj.holes) {
+              drawSubpath(hole, true);
+            }
+          }
+          const hasFill = Boolean(effectiveFill);
+          if (hasFill && hasStroke) streamLines.push(useEvenOdd ? 'B*' : 'B');
+          else if (hasFill) streamLines.push(useEvenOdd ? 'f*' : 'f');
+          else if (hasStroke) streamLines.push('S');
+          else streamLines.push('n');
+        }
       }
     }
   };
@@ -808,6 +1294,10 @@ function buildPageStream(
       streamLines.push('q');
       if (obj.overprintFill || obj.overprintStroke) {
         streamLines.push('/GSop gs');
+      }
+      if (obj.opacity < 0.999 || (obj.blendMode && obj.blendMode !== 'normal')) {
+        const gsName = collector.registerExtGState(obj.opacity, obj.blendMode);
+        streamLines.push(`/${gsName} gs`);
       }
 
       if (obj.rotation) {
@@ -839,8 +1329,12 @@ function buildPageStream(
       { x: abX + width, y: abY + height, sx: 1, sy: 1 },
     ];
     for (const c of corners) {
-      streamLines.push(`${toPdfX(c.x + c.sx * offset)} ${toPdfY(c.y)} m ${toPdfX(c.x + c.sx * (offset + markLen))} ${toPdfY(c.y)} l S`);
-      streamLines.push(`${toPdfX(c.x)} ${toPdfY(c.y + c.sy * offset)} m ${toPdfX(c.x)} ${toPdfY(c.y + c.sy * (offset + markLen))} l S`);
+      streamLines.push(
+        `${toPdfX(c.x + c.sx * offset)} ${toPdfY(c.y)} m ${toPdfX(c.x + c.sx * (offset + markLen))} ${toPdfY(c.y)} l S`
+      );
+      streamLines.push(
+        `${toPdfX(c.x)} ${toPdfY(c.y + c.sy * offset)} m ${toPdfX(c.x)} ${toPdfY(c.y + c.sy * (offset + markLen))} l S`
+      );
     }
     const barColors = ['#00AEEF', '#EC008C', '#FFF200', '#231F20'];
     const barY = abY - offset - 11;
@@ -873,71 +1367,124 @@ function buildPdfDocument(
   const pdfxStandard = options?.pdfxStandard;
   const icc = getIccProfile(ps.iccProfileId, doc.customIccProfiles);
 
-  const objects: string[] = [];
-  // 1: Catalog, 2: Pages, 3: Font, 4: ExtGState (/GSop for Overprint)
-  const fontObjNum = 3;
-  const gsOpObjNum = 4;
-  const pageObjNums: number[] = [];
-  const pageEntries: string[] = [];
+  const collector = new PdfResourceCollector();
+  const encoder = new TextEncoder();
 
-  let nextNum = 5;
-  for (const ab of pages) {
-    const pageNum = nextNum++;
-    const contentNum = nextNum++;
+  // Fixed numbers 1..9:
+  // 1: Catalog, 2: Pages, 3: /F1 Helvetica, 4: /F2 Helvetica-Bold,
+  // 5: /F3 Helvetica-Oblique, 6: /F4 Helvetica-BoldOblique,
+  // 7: /F5 Times-Roman, 8: /F6 Courier, 9: /GSop Overprint ExtGState
+  const rawPageStreams = pages.map((ab) => ({
+    ab,
+    stream: buildPageStream(doc, ab, markPad, bleedPx, includeMarks, collector, options),
+  }));
+
+  const extGsDictEntries = [
+    `/GSop 9 0 R`,
+    ...[...collector.extGStates.values()].map((e) => `/${e.name} ${e.objNum} 0 R`),
+  ].join(' ');
+  const shadingDictClause =
+    collector.shadings.length > 0
+      ? ` /Shading << ${collector.shadings.map((s) => `/${s.name} ${s.objNum} 0 R`).join(' ')} >>`
+      : '';
+  const xObjectDictClause =
+    collector.images.size > 0
+      ? ` /XObject << ${[...collector.images.values()].map((im) => `/${im.name} ${im.objNum} 0 R`).join(' ')} >>`
+      : '';
+
+  const fontDict = `/Font << /F1 3 0 R /F2 4 0 R /F3 5 0 R /F4 6 0 R /F5 7 0 R /F6 8 0 R >>`;
+  const pageObjNums: number[] = [];
+  const pageEntries: PdfExtraObj[] = [];
+
+  for (const { ab, stream } of rawPageStreams) {
+    const streamBytes = encoder.encode(stream);
+    const contentNum = collector.allocAscii(`<< /Length ${streamBytes.length} >>\nstream\n${stream}\nendstream`);
+    const pageNum = collector.allocAscii(''); // reserve number first
+    collector.extraObjs.pop(); // replace placeholder cleanly
     pageObjNums.push(pageNum);
-    const stream = buildPageStream(doc, ab, markPad, bleedPx, includeMarks);
     const mediaW = round2(ab.width + markPad * 2);
     const mediaH = round2(ab.height + markPad * 2);
     const trimBox = `[${round2(markPad)} ${round2(markPad)} ${round2(markPad + ab.width)} ${round2(markPad + ab.height)}]`;
     const bleedBox = `[${round2(markPad - bleedPx)} ${round2(markPad - bleedPx)} ${round2(markPad + ab.width + bleedPx)} ${round2(markPad + ab.height + bleedPx)}]`;
-    pageEntries.push(
-      `${pageNum} 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 ${mediaW} ${mediaH}] /TrimBox ${trimBox} /BleedBox ${bleedBox} /ArtBox ${trimBox} /Resources << /Font << /F1 ${fontObjNum} 0 R >> /ExtGState << /GSop ${gsOpObjNum} 0 R >> >> /Contents ${contentNum} 0 R >>\nendobj\n`,
-      `${contentNum} 0 obj\n<< /Length ${stream.length} >>\nstream\n${stream}\nendstream\nendobj\n`
-    );
+    pageEntries.push({
+      num: pageNum,
+      head: `${pageNum} 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 ${mediaW} ${mediaH}] /TrimBox ${trimBox} /BleedBox ${bleedBox} /ArtBox ${trimBox} /Resources << ${fontDict} /ExtGState << ${extGsDictEntries} >>${shadingDictClause}${xObjectDictClause} >> /Contents ${contentNum} 0 R >>\nendobj\n`,
+    });
   }
 
   let infoObjNum: number | null = null;
-  const extraObjects: string[] = [];
   let outputIntentClause = '';
   if (pdfxStandard) {
     const escStr = (s: string) => s.replace(/\\/g, '\\\\').replace(/\(/g, '\\(').replace(/\)/g, '\\)');
-    infoObjNum = nextNum++;
-    extraObjects.push(
-      `${infoObjNum} 0 obj\n<< /Title (${escStr(doc.title)}) /Creator (VektorAI Studio) /Producer (VektorAI Studio PDF/X Engine) /GTS_PDFXVersion (${pdfxStandard}) /Trapped /False >>\nendobj\n`
+    infoObjNum = collector.allocAscii(
+      `<< /Title (${escStr(doc.title)}) /Creator (VektorAI Studio) /Producer (VektorAI Studio PDF/X Engine) /GTS_PDFXVersion (${pdfxStandard}) /Trapped /False >>`
     );
     outputIntentClause = ` /OutputIntents [<< /Type /OutputIntent /S /GTS_PDFX /OutputConditionIdentifier (${escStr(icc.name)}) /Info (${escStr(icc.name)} - ${icc.colorSpace}) /RegistryName (http://www.color.org) >>]`;
   }
 
-  objects.push(
-    `1 0 obj\n<< /Type /Catalog /Pages 2 0 R${outputIntentClause} >>\nendobj\n`,
-    `2 0 obj\n<< /Type /Pages /Kids [${pageObjNums.map((n) => `${n} 0 R`).join(' ')}] /Count ${pages.length} >>\nendobj\n`,
-    `3 0 obj\n<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>\nendobj\n`,
-    `4 0 obj\n<< /Type /ExtGState /OP true /op true /OPM 1 >>\nendobj\n`,
-    ...pageEntries,
-    ...extraObjects
+  const fixedObjs: PdfExtraObj[] = [
+    { num: 1, head: `1 0 obj\n<< /Type /Catalog /Pages 2 0 R${outputIntentClause} >>\nendobj\n` },
+    {
+      num: 2,
+      head: `2 0 obj\n<< /Type /Pages /Kids [${pageObjNums.map((n) => `${n} 0 R`).join(' ')}] /Count ${pages.length} >>\nendobj\n`,
+    },
+    { num: 3, head: `3 0 obj\n<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>\nendobj\n` },
+    { num: 4, head: `4 0 obj\n<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold >>\nendobj\n` },
+    { num: 5, head: `5 0 obj\n<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Oblique >>\nendobj\n` },
+    { num: 6, head: `6 0 obj\n<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-BoldOblique >>\nendobj\n` },
+    { num: 7, head: `7 0 obj\n<< /Type /Font /Subtype /Type1 /BaseFont /Times-Roman >>\nendobj\n` },
+    { num: 8, head: `8 0 obj\n<< /Type /Font /Subtype /Type1 /BaseFont /Courier >>\nendobj\n` },
+    { num: 9, head: `9 0 obj\n<< /Type /ExtGState /OP true /op true /OPM 1 >>\nendobj\n` },
+  ];
+
+  const allObjs = [...fixedObjs, ...collector.extraObjs, ...pageEntries].sort((a, b) => a.num - b.num);
+  const chunks: Uint8Array[] = [];
+  let byteOffset = 0;
+
+  const pushText = (txt: string) => {
+    const b = encoder.encode(txt);
+    chunks.push(b);
+    byteOffset += b.length;
+  };
+  const pushBytes = (b: Uint8Array) => {
+    chunks.push(b);
+    byteOffset += b.length;
+  };
+
+  pushText(
+    `%PDF-1.4\n%Adobe Illustrator Compatible Document (VektorAI Studio${pdfxStandard ? ` ${pdfxStandard}` : ''})\n`
   );
 
-  let pdf = `%PDF-1.4\n%Adobe Illustrator Compatible Document (VektorAI Studio${pdfxStandard ? ` ${pdfxStandard}` : ''})\n`;
-  const offsets: number[] = [0];
-
-  for (const obj of objects) {
-    offsets.push(pdf.length);
-    pdf += obj;
+  const offsets = new Map<number, number>();
+  for (const obj of allObjs) {
+    offsets.set(obj.num, byteOffset);
+    pushText(obj.head);
+    if (obj.binary) pushBytes(obj.binary);
+    if (obj.tail) pushText(obj.tail);
   }
 
-  const xrefOffset = pdf.length;
-  pdf += `xref\n0 ${objects.length + 1}\n0000000000 65535 f \n`;
-  for (let i = 1; i < offsets.length; i++) {
-    pdf += `${String(offsets[i]).padStart(10, '0')} 00000 n \n`;
+  const maxObjNum = allObjs.length > 0 ? allObjs[allObjs.length - 1].num : 0;
+  const xrefOffset = byteOffset;
+  let xrefStr = `xref\n0 ${maxObjNum + 1}\n0000000000 65535 f \n`;
+  for (let n = 1; n <= maxObjNum; n++) {
+    const offVal = offsets.get(n) ?? 0;
+    xrefStr += `${String(offVal).padStart(10, '0')} 00000 n \n`;
   }
   const infoTrailer = infoObjNum ? ` /Info ${infoObjNum} 0 R` : '';
-  pdf += `trailer\n<< /Size ${objects.length + 1} /Root 1 0 R${infoTrailer} >>\nstartxref\n${xrefOffset}\n%%EOF\n`;
+  xrefStr += `trailer\n<< /Size ${maxObjNum + 1} /Root 1 0 R${infoTrailer} >>\nstartxref\n${xrefOffset}\n%%EOF\n`;
   if (includeAiProject) {
     const encodedProject = encodeURIComponent(JSON.stringify(doc));
-    pdf += `%VEKTORAI_JSON:${encodedProject}\n`;
+    xrefStr += `%VEKTORAI_JSON:${encodedProject}\n`;
   }
+  pushText(xrefStr);
 
-  return new TextEncoder().encode(pdf);
+  const out = new Uint8Array(byteOffset);
+  let cursor = 0;
+  for (const ch of chunks) {
+    out.set(ch, cursor);
+    cursor += ch.length;
+  }
+  return out;
 }
 
 // ============================================================================

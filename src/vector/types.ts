@@ -2,6 +2,8 @@ export type ToolId =
   | 'select'
   | 'direct'
   | 'groupSelect'
+  | 'lasso'
+  | 'magicWand'
   | 'pen'
   | 'curvature'
   | 'pencil'
@@ -520,7 +522,7 @@ export type AlignMode = 'left' | 'center' | 'right' | 'top' | 'middle' | 'bottom
 
 export type ArrangeMode = 'front' | 'forward' | 'backward' | 'back';
 
-export type PathfinderOp = 'unite' | 'minus' | 'intersect' | 'exclude';
+export type PathfinderOp = 'unite' | 'minus' | 'intersect' | 'exclude' | 'divide' | 'minusBack';
 
 export interface SmartGuide {
   orientation: 'vertical' | 'horizontal';

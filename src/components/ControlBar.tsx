@@ -74,9 +74,9 @@ export const ControlBar: React.FC<ControlBarProps> = ({
   const hasGroup = selectedObjects.some((o) => Boolean(o.groupId));
 
   return (
-    <div className="bg-[#18191D] border-b border-[#32353D] select-none shrink-0 z-20">
+    <div className="controlbar-shell bg-[#18191D] border-b border-[#32353D] select-none shrink-0 z-20">
       {/* Document Tabs Bar (Illustrator Multi-Document Ribbon) */}
-      <div className="h-8 bg-[#141518] border-b border-[#2A2D34] flex items-center px-2 gap-1 overflow-x-auto">
+      <div className="controlbar-tabs h-8 bg-[#141518] border-b border-[#2A2D34] flex items-center px-2 gap-1 overflow-x-auto">
         {documents.map((d) => {
           const active = d.id === activeDocId;
           return (
@@ -84,8 +84,8 @@ export const ControlBar: React.FC<ControlBarProps> = ({
               key={d.id}
               className={`group flex items-center gap-1.5 h-7 px-2.5 rounded-t-md border border-b-0 text-xs transition-colors shrink-0 ${
                 active
-                  ? 'bg-[#1C1D21] border-[#32353D] text-white font-medium'
-                  : 'bg-[#16171B] border-transparent text-[#9CA3AF] hover:text-[#E5E7EB] hover:bg-[#1A1B20]'
+                  ? 'controlbar-tab-active bg-[#1C1D21] border-[#32353D] text-white font-medium'
+                  : 'controlbar-tab-idle bg-[#16171B] border-transparent text-[#9CA3AF] hover:text-[#E5E7EB] hover:bg-[#1A1B20]'
               }`}
             >
               <button
@@ -122,7 +122,7 @@ export const ControlBar: React.FC<ControlBarProps> = ({
       </div>
 
       {/* Contextual Control Bar (Options Bar) */}
-      <div className="hidden md:flex h-9 bg-[#1C1D21] px-3 items-center justify-between gap-3 text-xs overflow-x-auto">
+      <div className="controlbar-options hidden md:flex h-9 bg-[#1C1D21] px-3 items-center justify-between gap-3 text-xs overflow-x-auto">
         <div className="flex items-center gap-3">
           {/* Quick Fill */}
           <div className="flex items-center gap-1.5">

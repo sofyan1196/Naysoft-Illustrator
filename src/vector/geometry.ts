@@ -1771,3 +1771,504 @@ export function generateSpiralPath(
   };
 }
 
+// ============================================================================
+// Adaptive Cubic Bezier Curve Recovery, Corner Rounding, Multi-Anchor & Selection
+// ============================================================================
+
+export interface BezierFitOptions {
+  errorTolerance?: number;
+  cornerAngleDeg?: number;
+  maxCornerEdgePx?: number;
+}
+
+interface Pt2D {
+  x: number;
+  y: number;
+}
+
+function normVec(x: number, y: number): Pt2D {
+  const len = Math.hypot(x, y);
+  if (len < 1e-8) return { x: 1, y: 0 };
+  return { x: x / len, y: y / len };
+}
+
+function evalCubicPt(p0: Pt2D, c1: Pt2D, c2: Pt2D, p3: Pt2D, t: number): Pt2D {
+  const u = 1 - t;
+  const uu = u * u;
+  const tt = t * t;
+  return {
+    x: uu * u * p0.x + 3 * uu * t * c1.x + 3 * u * tt * c2.x + tt * t * p3.x,
+    y: uu * u * p0.y + 3 * uu * t * c1.y + 3 * u * tt * c2.y + tt * t * p3.y,
+  };
+}
+
+function generateBezierHandles(
+  pts: Pt2D[],
+  u: number[],
+  tHat1: Pt2D,
+  tHat2: Pt2D
+): { c1: Pt2D; c2: Pt2D } {
+  const first = pts[0];
+  const last = pts[pts.length - 1];
+  const n = pts.length;
+  const c00 = { x: 0, y: 0 };
+  let a00 = 0;
+  let a01 = 0;
+  let a11 = 0;
+  let x0 = 0;
+  let x1 = 0;
+
+  for (let i = 0; i < n; i++) {
+    const t = u[i];
+    const omt = 1 - t;
+    const b0 = omt * omt * omt;
+    const b1 = 3 * omt * omt * t;
+    const b2 = 3 * omt * t * t;
+    const b3 = t * t * t;
+
+    const a1x = tHat1.x * b1;
+    const a1y = tHat1.y * b1;
+    const a2x = tHat2.x * b2;
+    const a2y = tHat2.y * b2;
+
+    a00 += a1x * a1x + a1y * a1y;
+    a01 += a1x * a2x + a1y * a2y;
+    a11 += a2x * a2x + a2y * a2y;
+
+    const tmpX = pts[i].x - (first.x * (b0 + b1) + last.x * (b2 + b3));
+    const tmpY = pts[i].y - (first.y * (b0 + b1) + last.y * (b2 + b3));
+    x0 += a1x * tmpX + a1y * tmpY;
+    x1 += a2x * tmpX + a2y * tmpY;
+  }
+
+  const det = a00 * a11 - a01 * a01;
+  const chord = Math.hypot(last.x - first.x, last.y - first.y);
+  let alphaL = chord / 3;
+  let alphaR = chord / 3;
+
+  if (Math.abs(det) > 1e-6) {
+    const candL = (a11 * x0 - a01 * x1) / det;
+    const candR = (a00 * x1 - a01 * x0) / det;
+    if (candL > 1e-3 && candR > 1e-3 && candL < chord * 1.8 && candR < chord * 1.8) {
+      alphaL = candL;
+      alphaR = candR;
+    }
+  }
+
+  void c00;
+  return {
+    c1: { x: first.x + tHat1.x * alphaL, y: first.y + tHat1.y * alphaL },
+    c2: { x: last.x + tHat2.x * alphaR, y: last.y + tHat2.y * alphaR },
+  };
+}
+
+function fitCubicSpanRecursive(
+  pts: Pt2D[],
+  tHat1: Pt2D,
+  tHat2: Pt2D,
+  maxErr: number,
+  depth = 0
+): Array<{ p0: Pt2D; c1?: Pt2D; c2?: Pt2D; p3: Pt2D }> {
+  const n = pts.length;
+  if (n <= 1) return [];
+  if (n === 2) {
+    const chord = Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y);
+    if (chord < 0.05) return [];
+    const midDevCheck = Math.abs(tHat1.x * (pts[1].y - pts[0].y) - tHat1.y * (pts[1].x - pts[0].x));
+    if (midDevCheck < 0.05) {
+      return [{ p0: pts[0], p3: pts[1] }];
+    }
+    return [
+      {
+        p0: pts[0],
+        c1: { x: pts[0].x + (tHat1.x * chord) / 3, y: pts[0].y + (tHat1.y * chord) / 3 },
+        c2: { x: pts[1].x + (tHat2.x * chord) / 3, y: pts[1].y + (tHat2.y * chord) / 3 },
+        p3: pts[1],
+      },
+    ];
+  }
+
+  // Compute chord-length parameterization
+  const u: number[] = [0];
+  let totalLen = 0;
+  for (let i = 1; i < n; i++) {
+    totalLen += Math.hypot(pts[i].x - pts[i - 1].x, pts[i].y - pts[i - 1].y);
+    u.push(totalLen);
+  }
+  if (totalLen < 0.05) return [];
+  for (let i = 1; i < n; i++) u[i] /= totalLen;
+
+  // Check if nearly collinear (keep clean straight line segment without redundant handles)
+  const dxLine = pts[n - 1].x - pts[0].x;
+  const dyLine = pts[n - 1].y - pts[0].y;
+  const lineLen = Math.hypot(dxLine, dyLine);
+  if (lineLen > 0.05) {
+    let maxLineErr = 0;
+    for (let i = 1; i < n - 1; i++) {
+      const d = Math.abs(dyLine * (pts[i].x - pts[0].x) - dxLine * (pts[i].y - pts[0].y)) / lineLen;
+      if (d > maxLineErr) maxLineErr = d;
+    }
+    if (maxLineErr <= Math.min(0.25, maxErr * 0.35)) {
+      return [{ p0: pts[0], p3: pts[n - 1] }];
+    }
+  }
+
+  const { c1, c2 } = generateBezierHandles(pts, u, tHat1, tHat2);
+  let worstErr = 0;
+  let splitIdx = Math.floor(n / 2);
+  for (let i = 1; i < n - 1; i++) {
+    const q = evalCubicPt(pts[0], c1, c2, pts[n - 1], u[i]);
+    const err = Math.hypot(pts[i].x - q.x, pts[i].y - q.y);
+    if (err > worstErr) {
+      worstErr = err;
+      splitIdx = i;
+    }
+  }
+
+  if (worstErr <= maxErr || depth >= 5 || n <= 3) {
+    return [{ p0: pts[0], c1, c2, p3: pts[n - 1] }];
+  }
+
+  const splitIndex = clamp(splitIdx, 1, n - 2);
+  const tCenter = normVec(
+    pts[splitIndex + 1].x - pts[splitIndex - 1].x,
+    pts[splitIndex + 1].y - pts[splitIndex - 1].y
+  );
+  const left = fitCubicSpanRecursive(pts.slice(0, splitIndex + 1), tHat1, { x: -tCenter.x, y: -tCenter.y }, maxErr, depth + 1);
+  const right = fitCubicSpanRecursive(pts.slice(splitIndex), tCenter, tHat2, maxErr, depth + 1);
+  return [...left, ...right];
+}
+
+/**
+ * Recovers crisp corner vertices and smooth cubic Bezier handles from dense polyline points
+ * (e.g. polygon-clipping output or rasterized contours).
+ */
+export function fitPolygonToCubicAnchors(
+  rawPts: Array<{ x: number; y: number }>,
+  closed: boolean,
+  options: BezierFitOptions = {}
+): AnchorPoint[] {
+  const deduped: Pt2D[] = [];
+  for (const pt of rawPts) {
+    const last = deduped[deduped.length - 1];
+    if (!last || Math.hypot(pt.x - last.x, pt.y - last.y) >= 0.05) {
+      deduped.push({ x: pt.x, y: pt.y });
+    }
+  }
+  if (closed && deduped.length > 1) {
+    const first = deduped[0];
+    const last = deduped[deduped.length - 1];
+    if (Math.hypot(first.x - last.x, first.y - last.y) < 0.05) {
+      deduped.pop();
+    }
+  }
+
+  const n = deduped.length;
+  if (n < (closed ? 3 : 2)) {
+    return deduped.map((p) => ({ x: round2(p.x), y: round2(p.y) }));
+  }
+
+  // Collapse exact collinear interior vertices along long straight edges first
+  const errTol = Math.max(0.25, options.errorTolerance ?? 1.1);
+  const cornerRad = ((options.cornerAngleDeg ?? 38) * Math.PI) / 180;
+  const maxSmoothSegLen = options.maxCornerEdgePx ?? 24;
+
+  const isCorner = new Uint8Array(n);
+  for (let i = 0; i < n; i++) {
+    if (!closed && (i === 0 || i === n - 1)) {
+      isCorner[i] = 1;
+      continue;
+    }
+    const prev = deduped[(i - 1 + n) % n];
+    const curr = deduped[i];
+    const next = deduped[(i + 1) % n];
+    const v1x = curr.x - prev.x;
+    const v1y = curr.y - prev.y;
+    const v2x = next.x - curr.x;
+    const v2y = next.y - curr.y;
+    const l1 = Math.hypot(v1x, v1y);
+    const l2 = Math.hypot(v2x, v2y);
+    if (l1 < 1e-4 || l2 < 1e-4) continue;
+    const dot = clamp((v1x * v2x + v1y * v2y) / (l1 * l2), -1, 1);
+    const turn = Math.acos(dot);
+    if (turn >= cornerRad || l1 >= maxSmoothSegLen || l2 >= maxSmoothSegLen) {
+      isCorner[i] = 1;
+    }
+  }
+
+  let cornerIndices: number[] = [];
+  for (let i = 0; i < n; i++) {
+    if (isCorner[i]) cornerIndices.push(i);
+  }
+
+  // Pure smooth closed loop (circle/ellipse/organic blob with no sharp corners): pick 4 cardinal split points
+  if (closed && cornerIndices.length === 0) {
+    const q = Math.max(1, Math.floor(n / 4));
+    cornerIndices = [0, q, q * 2, q * 3].filter((idx, idxPos, arr) => idx < n && arr.indexOf(idx) === idxPos);
+    if (cornerIndices.length < 2) cornerIndices = [0];
+  } else if (!closed && cornerIndices.length === 0) {
+    cornerIndices = [0, n - 1];
+  }
+
+  // Fast path: if every vertex is a sharp corner (e.g., rectangle or star), keep exact vertices cleanly
+  if (cornerIndices.length === n) {
+    return deduped.map((p) => ({ x: round2(p.x), y: round2(p.y), smooth: false }));
+  }
+
+  const anchors: AnchorPoint[] = [];
+  const spanCount = closed ? cornerIndices.length : cornerIndices.length - 1;
+
+  for (let s = 0; s < spanCount; s++) {
+    const startIdx = cornerIndices[s];
+    const endIdx = cornerIndices[(s + 1) % cornerIndices.length];
+    const spanPts: Pt2D[] = [];
+    let cur = startIdx;
+    let safety = 0;
+    while (safety++ <= n + 1) {
+      spanPts.push(deduped[cur]);
+      if (cur === endIdx && spanPts.length > 1) break;
+      cur = (cur + 1) % n;
+    }
+    if (spanPts.length < 2) continue;
+
+    const tStart =
+      !isCorner[startIdx] && closed
+        ? normVec(
+            deduped[(startIdx + 1) % n].x - deduped[(startIdx - 1 + n) % n].x,
+            deduped[(startIdx + 1) % n].y - deduped[(startIdx - 1 + n) % n].y
+          )
+        : normVec(spanPts[1].x - spanPts[0].x, spanPts[1].y - spanPts[0].y);
+
+    const endM1 = spanPts[spanPts.length - 2];
+    const endP = spanPts[spanPts.length - 1];
+    const tEnd =
+      !isCorner[endIdx] && closed
+        ? normVec(
+            deduped[(endIdx - 1 + n) % n].x - deduped[(endIdx + 1) % n].x,
+            deduped[(endIdx - 1 + n) % n].y - deduped[(endIdx + 1) % n].y
+          )
+        : normVec(endM1.x - endP.x, endM1.y - endP.y);
+
+    const segs = fitCubicSpanRecursive(spanPts, tStart, tEnd, errTol, 0);
+    for (let k = 0; k < segs.length; k++) {
+      const seg = segs[k];
+      if (anchors.length === 0) {
+        anchors.push({
+          x: round2(seg.p0.x),
+          y: round2(seg.p0.y),
+          smooth: !isCorner[startIdx],
+          handleOut: seg.c1
+            ? { dx: round2(seg.c1.x - seg.p0.x), dy: round2(seg.c1.y - seg.p0.y) }
+            : undefined,
+        });
+      } else if (seg.c1) {
+        anchors[anchors.length - 1] = {
+          ...anchors[anchors.length - 1],
+          handleOut: { dx: round2(seg.c1.x - seg.p0.x), dy: round2(seg.c1.y - seg.p0.y) },
+        };
+      }
+
+      const isLastSegInSpan = k === segs.length - 1;
+      const isFinalClosedPt = closed && s === spanCount - 1 && isLastSegInSpan;
+      if (isFinalClosedPt) {
+        if (seg.c2) {
+          anchors[0] = {
+            ...anchors[0],
+            handleIn: { dx: round2(seg.c2.x - anchors[0].x), dy: round2(seg.c2.y - anchors[0].y) },
+          };
+        }
+      } else {
+        anchors.push({
+          x: round2(seg.p3.x),
+          y: round2(seg.p3.y),
+          smooth: isLastSegInSpan ? !isCorner[endIdx] : true,
+          handleIn: seg.c2
+            ? { dx: round2(seg.c2.x - seg.p3.x), dy: round2(seg.c2.y - seg.p3.y) }
+            : undefined,
+        });
+      }
+    }
+  }
+
+  return anchors.length >= (closed ? 3 : 2)
+    ? anchors
+    : deduped.map((p) => ({ x: round2(p.x), y: round2(p.y) }));
+}
+
+/**
+ * Illustrator-style Live Corner Rounding on an individual vertex of a VectorPath.
+ * Replaces vertex at pointIdx with two tangent points bridged by a circular cubic Bezier arc.
+ */
+export function roundCornerAtAnchor(
+  path: VectorPath,
+  pointIdx: number,
+  radius: number
+): VectorPath {
+  const n = path.points.length;
+  if (n < 3 || pointIdx < 0 || pointIdx >= n || radius <= 0.25) return path;
+  if (!path.closed && (pointIdx === 0 || pointIdx === n - 1)) return path;
+
+  const prev = path.points[(pointIdx - 1 + n) % n];
+  const curr = path.points[pointIdx];
+  const next = path.points[(pointIdx + 1) % n];
+
+  const v1x = prev.x - curr.x;
+  const v1y = prev.y - curr.y;
+  const v2x = next.x - curr.x;
+  const v2y = next.y - curr.y;
+  const len1 = Math.hypot(v1x, v1y);
+  const len2 = Math.hypot(v2x, v2y);
+  if (len1 < 1 || len2 < 1) return path;
+
+  const u1x = v1x / len1;
+  const u1y = v1y / len1;
+  const u2x = v2x / len2;
+  const u2y = v2y / len2;
+
+  const dot = clamp(u1x * u2x + u1y * u2y, -0.999, 0.999);
+  const theta = Math.acos(dot);
+  if (theta < 0.08 || Math.PI - theta < 0.08) return path;
+
+  const tanHalf = Math.tan(theta / 2);
+  const maxTrim = Math.min(len1, len2) * 0.45;
+  const trimDist = clamp(radius / Math.max(0.05, tanHalf), 0.5, maxTrim);
+  const effRadius = trimDist * tanHalf;
+  // Circular arc cubic handle factor for subtended sweep angle alpha = PI - theta
+  const sweep = Math.PI - theta;
+  const kappa = (4 / 3) * Math.tan(sweep / 4);
+  const handleLen = effRadius * kappa;
+
+  const pInX = round2(curr.x + u1x * trimDist);
+  const pInY = round2(curr.y + u1y * trimDist);
+  const pOutX = round2(curr.x + u2x * trimDist);
+  const pOutY = round2(curr.y + u2y * trimDist);
+
+  const ptIn: AnchorPoint = {
+    x: pInX,
+    y: pInY,
+    smooth: false,
+    handleIn: curr.handleIn,
+    handleOut: { dx: round2(-u1x * handleLen), dy: round2(-u1y * handleLen) },
+  };
+  const ptOut: AnchorPoint = {
+    x: pOutX,
+    y: pOutY,
+    smooth: false,
+    handleIn: { dx: round2(-u2x * handleLen), dy: round2(-u2y * handleLen) },
+    handleOut: curr.handleOut,
+  };
+
+  const nextPts = [
+    ...path.points.slice(0, pointIdx),
+    ptIn,
+    ptOut,
+    ...path.points.slice(pointIdx + 1),
+  ];
+  return { ...path, points: nextPts };
+}
+
+/**
+ * Translates a subset of anchor vertices on a VectorPath without disturbing unselected points.
+ */
+export function translateSelectedAnchors(
+  obj: VectorObject,
+  pointIndices: number[],
+  dx: number,
+  dy: number
+): VectorObject {
+  if (obj.type !== 'path' || pointIndices.length === 0) return obj;
+  const idxSet = new Set(pointIndices);
+  return {
+    ...obj,
+    points: obj.points.map((pt, idx) =>
+      idxSet.has(idx)
+        ? { ...pt, x: round2(pt.x + dx), y: round2(pt.y + dy) }
+        : pt
+    ),
+  };
+}
+
+function colorDistanceRgb(hexA: string, hexB: string): number {
+  const [r1, g1, b1] = hexToRgb01(hexA);
+  const [r2, g2, b2] = hexToRgb01(hexB);
+  // Return distance in 0..255 scale per channel average (max 441)
+  return Math.hypot((r1 - r2) * 255, (g1 - g2) * 255, (b1 - b2) * 255);
+}
+
+/**
+ * Magic Wand Tool (Y): selects all visible/unlocked objects matching seed fill/stroke within tolerance.
+ */
+export function findObjectsMatchingStyle(
+  objects: VectorObject[],
+  seedObj: VectorObject,
+  tolerance = 32,
+  layers?: { id: string; visible: boolean; locked: boolean }[]
+): string[] {
+  const layerMap = new Map(layers?.map((l) => [l.id, l]) ?? []);
+  const seedFill = seedObj.fill ? normalizeColor(seedObj.fill) : null;
+  const seedStroke = seedObj.stroke ? normalizeColor(seedObj.stroke) : null;
+
+  return objects
+    .filter((o) => {
+      const l = layerMap.get(o.layerId);
+      if (!o.visible || o.locked || (l && (!l.visible || l.locked))) return false;
+      const oFill = o.fill ? normalizeColor(o.fill) : null;
+      if (seedFill && oFill) {
+        return colorDistanceRgb(seedFill, oFill) <= tolerance;
+      }
+      if (!seedFill && !oFill && seedStroke) {
+        const oStroke = o.stroke ? normalizeColor(o.stroke) : null;
+        return oStroke ? colorDistanceRgb(seedStroke, oStroke) <= tolerance : false;
+      }
+      return seedFill === oFill;
+    })
+    .map((o) => o.id);
+}
+
+function pointInFreehandPoly(pt: { x: number; y: number }, poly: Array<{ x: number; y: number }>): boolean {
+  let inside = false;
+  for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) {
+    const xi = poly[i].x;
+    const yi = poly[i].y;
+    const xj = poly[j].x;
+    const yj = poly[j].y;
+    const intersect =
+      yi > pt.y !== yj > pt.y &&
+      pt.x < ((xj - xi) * (pt.y - yi)) / (yj - yi || 1e-9) + xi;
+    if (intersect) inside = !inside;
+  }
+  return inside;
+}
+
+/**
+ * Lasso Tool (Q): selects visible/unlocked objects whose center, vertices, or corners fall inside lasso polygon.
+ */
+export function findObjectsIntersectingPolygon(
+  objects: VectorObject[],
+  poly: Array<{ x: number; y: number }>,
+  layers?: { id: string; visible: boolean; locked: boolean }[]
+): string[] {
+  if (poly.length < 3) return [];
+  const layerMap = new Map(layers?.map((l) => [l.id, l]) ?? []);
+
+  return objects
+    .filter((o) => {
+      const l = layerMap.get(o.layerId);
+      if (!o.visible || o.locked || (l && (!l.visible || l.locked))) return false;
+      const b = getObjectBounds(o);
+      const probes: Array<{ x: number; y: number }> = [
+        { x: b.x + b.width / 2, y: b.y + b.height / 2 },
+        { x: b.x, y: b.y },
+        { x: b.x + b.width, y: b.y },
+        { x: b.x + b.width, y: b.y + b.height },
+        { x: b.x, y: b.y + b.height },
+      ];
+      if (o.type === 'path') {
+        for (const p of o.points) probes.push({ x: p.x, y: p.y });
+      }
+      return probes.some((pt) => pointInFreehandPoly(pt, poly));
+    })
+    .map((o) => o.id);
+}
+
+

@@ -66,6 +66,8 @@ export type ShortcutActionId =
   | 'tool_select'
   | 'tool_direct'
   | 'tool_groupSelect'
+  | 'tool_lasso'
+  | 'tool_magicWand'
   | 'tool_pen'
   | 'tool_curvature'
   | 'tool_pencil'
@@ -108,6 +110,8 @@ export const DEFAULT_SHORTCUTS: ShortcutEntry[] = [
   { id: 'tool_select', label: 'Selection Tool', combo: 'V' },
   { id: 'tool_direct', label: 'Direct Selection Tool', combo: 'A' },
   { id: 'tool_groupSelect', label: 'Group Selection Tool', combo: 'Shift+A' },
+  { id: 'tool_lasso', label: 'Lasso Tool', combo: 'Q' },
+  { id: 'tool_magicWand', label: 'Magic Wand Tool', combo: 'Y' },
   { id: 'tool_pen', label: 'Pen Tool Bezier', combo: 'P' },
   { id: 'tool_curvature', label: 'Curvature Tool', combo: 'Shift+C' },
   { id: 'tool_pencil', label: 'Pencil Smooth Tool', combo: 'N' },
@@ -522,6 +526,8 @@ export const CUSTOMIZABLE_TOOLBAR_ITEMS: Array<{ id: ToolId; label: string; grou
   { id: 'select', label: 'Selection Tool (V)', group: 'Seleksi' },
   { id: 'direct', label: 'Direct Selection Tool (A)', group: 'Seleksi' },
   { id: 'groupSelect', label: 'Group Selection Tool (Shift+A)', group: 'Seleksi' },
+  { id: 'lasso', label: 'Lasso Tool (Q)', group: 'Seleksi' },
+  { id: 'magicWand', label: 'Magic Wand Tool (Y)', group: 'Seleksi' },
   { id: 'pen', label: 'Pen Tool Bezier (P)', group: 'Menggambar' },
   { id: 'curvature', label: 'Curvature Tool (Shift+C)', group: 'Menggambar' },
   { id: 'pencil', label: 'Pencil Smooth Tool (N)', group: 'Menggambar' },

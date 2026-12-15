@@ -473,6 +473,7 @@ function interpretPdfContentStream(
   let inText = false;
   let textMatrix: Mat2D = [1, 0, 0, 1, 0, 0];
   let fontSize = 18;
+  let clipSubpaths: Array<{ points: AnchorPoint[]; closed: boolean }> = [];
 
   const operandStack: string[] = [];
 
@@ -561,6 +562,7 @@ function interpretPdfContentStream(
         break;
       }
       case 'Q': {
+        clipSubpaths = [];
         const prev = stack.pop();
         if (prev) state = prev;
         operandStack.length = 0;
@@ -755,6 +757,24 @@ function interpretPdfContentStream(
       case 'b*': {
         currClosed = true;
         paintPath(true, true);
+        operandStack.length = 0;
+        break;
+      }
+      case 'W':
+      case 'W*': {
+        flushCurrSubpath();
+        clipSubpaths = subpaths.map((sp) => ({ ...sp }));
+        operandStack.length = 0;
+        break;
+      }
+      case 'sh': {
+        if (clipSubpaths.length > 0) {
+          const saved = subpaths;
+          subpaths = clipSubpaths;
+          paintPath(true, false);
+          subpaths = saved;
+          clipSubpaths = [];
+        }
         operandStack.length = 0;
         break;
       }

@@ -2,6 +2,7 @@ import polygonClipping from 'polygon-clipping';
 import {
   clamp,
   convertObjectToPath,
+  fitPolygonToCubicAnchors,
   getObjectBounds,
   getPointsBounds,
   round2,
@@ -49,7 +50,12 @@ export function cleanRingToAnchors(ring: Ring): AnchorPoint[] {
   const last = ring[ring.length - 1];
   const trimmed =
     Math.hypot(first[0] - last[0], first[1] - last[1]) < 0.01 ? ring.slice(0, -1) : ring;
-  return trimmed.map(([x, y]) => ({ x: round2(x), y: round2(y) }));
+  if (trimmed.length < 3) return [];
+  return fitPolygonToCubicAnchors(
+    trimmed.map(([x, y]) => ({ x, y })),
+    true,
+    { errorTolerance: 0.9, cornerAngleDeg: 38, maxCornerEdgePx: 24 }
+  );
 }
 
 export function polygonToVectorPath(

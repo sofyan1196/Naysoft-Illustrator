@@ -62,7 +62,7 @@ export const ImageTraceModal: React.FC<ImageTraceModalProps> = ({
     setLoadError(null);
     setSourceUrl(url);
     setSourceName(name);
-    loadRasterBufferFromUrl(url, 150)
+    loadRasterBufferFromUrl(url, 480)
       .then(({ buffer, naturalWidth, naturalHeight }) => {
         setRasterBuffer(buffer);
         setNaturalSize({ w: naturalWidth, h: naturalHeight });
@@ -429,8 +429,12 @@ export const ImageTraceModal: React.FC<ImageTraceModalProps> = ({
                         <path
                           key={p.id}
                           d={pathToSvgD(p)}
-                          fill={p.fill ?? '#111827'}
+                          fill={p.closed ? (p.fill ?? 'none') : 'none'}
                           fillRule={p.fillRule ?? 'evenodd'}
+                          stroke={p.stroke ?? 'none'}
+                          strokeWidth={p.strokeWidth ?? (p.closed ? 0 : 1.5)}
+                          strokeLinecap="round"
+                          strokeLinejoin="round"
                         />
                       ))}
                     </svg>

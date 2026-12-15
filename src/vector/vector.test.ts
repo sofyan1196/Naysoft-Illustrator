@@ -28,6 +28,10 @@ import {
   selectAllTextObjects,
   selectSameFillColor,
   selectSameStrokeColor,
+  roundCornerAtAnchor,
+  translateSelectedAnchors,
+  findObjectsMatchingStyle,
+  findObjectsIntersectingPolygon,
 } from './geometry';
 import {
   expandAppearance,
@@ -2924,14 +2928,247 @@ test('phase11 precisionTools: generateContourSeries and createDimensionCalloutOb
   assert.equal(dimObjects.every((o) => o.groupId === textObj!.groupId), true);
 });
 
+test('workerHandler & fileExporters: EPS returns string, SVG respects transparentBg, PDF renders real Shading/ExtGState/PNG-SMask/outlineText', () => {
+  const doc = createStarterDocument();
 
+  // 1) EPS through workerHandler must return valid PostScript string
+  const epsRes = executeWorkerRequest({
+    id: 'w_eps',
+    type: 'export',
+    format: 'eps',
+    doc,
+  });
+  assert.equal(epsRes.ok, true);
+  if (epsRes.ok && epsRes.payload.type === 'export') {
+    assert.equal(typeof epsRes.payload.data, 'string');
+    assert.ok((epsRes.payload.data as string).startsWith('%!PS-Adobe-3.0 EPSF-3.0'));
+  }
 
+  // 2) Transparent SVG omits artboard background rect
+  const svgNormal = exportToSvg(doc);
+  const svgTransparent = exportToSvg(doc, undefined, { transparentBg: true });
+  assert.ok(svgNormal.includes('width="900" height="640" fill="#FFFFFF"'));
+  assert.ok(!svgTransparent.includes('width="900" height="640" fill="#FFFFFF"'));
 
+  // 3) PDF ShadingType 2/3, ExtGState /ca /BM /Multiply, Font /F2, outlineTextInPdf, and real PNG /Image XObject
+  const pngScanline = new Uint8Array([0, 255, 0, 0, 128, 0, 0, 255, 255, 0, 0, 255]); // 1px? wait: 1x2 RGBA
+  // Build valid 2x1 RGBA PNG using fflate zlibSync
+  const ihdr = new Uint8Array([
+    0, 0, 0, 2, // w=2
+    0, 0, 0, 1, // h=1
+    8, 6, 0, 0, 0, // 8-bit RGBA
+  ]);
+  const rawRow = new Uint8Array([0, 255, 0, 0, 128, 0, 0, 255, 255]); // filter=0 + 2 RGBA pixels (one translucent!)
+  void pngScanline;
+  const idatData = zlibSync(rawRow);
+  const makeChunk = (type: string, data: Uint8Array) => {
+    const out = new Uint8Array(12 + data.length);
+    out[0] = (data.length >>> 24) & 0xff;
+    out[1] = (data.length >>> 16) & 0xff;
+    out[2] = (data.length >>> 8) & 0xff;
+    out[3] = data.length & 0xff;
+    out[4] = type.charCodeAt(0);
+    out[5] = type.charCodeAt(1);
+    out[6] = type.charCodeAt(2);
+    out[7] = type.charCodeAt(3);
+    out.set(data, 8);
+    return out;
+  };
+  const sig = new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10]);
+  const c1 = makeChunk('IHDR', ihdr);
+  const c2 = makeChunk('IDAT', idatData);
+  const c3 = makeChunk('IEND', new Uint8Array(0));
+  const pngBytes = new Uint8Array(sig.length + c1.length + c2.length + c3.length);
+  let pOff = 0;
+  for (const part of [sig, c1, c2, c3]) {
+    pngBytes.set(part, pOff);
+    pOff += part.length;
+  }
+  const pngB64 = Buffer.from(pngBytes).toString('base64');
 
+  const richDoc = createStarterDocument();
+  richDoc.objects.push(
+    {
+      id: 'rad_obj',
+      type: 'ellipse',
+      name: 'Orb',
+      cx: 200,
+      cy: 200,
+      rx: 60,
+      ry: 60,
+      fill: '#EF4444',
+      gradient: {
+        type: 'radial',
+        angle: 0,
+        stops: [
+          { offset: 0, color: '#FFFFFF' },
+          { offset: 100, color: '#EF4444' },
+        ],
+      },
+      stroke: null,
+      strokeWidth: 0,
+      opacity: 0.72,
+      blendMode: 'multiply',
+      rotation: 0,
+      visible: true,
+      locked: false,
+      layerId: richDoc.layers[0].id,
+    },
+    {
+      id: 'png_img',
+      type: 'image',
+      name: 'Sprite',
+      x: 40,
+      y: 40,
+      width: 100,
+      height: 50,
+      href: `data:image/png;base64,${pngB64}`,
+      embedMode: 'embedded',
+      linkStatus: 'ok',
+      naturalWidth: 2,
+      naturalHeight: 1,
+      fill: null,
+      stroke: null,
+      strokeWidth: 0,
+      opacity: 1,
+      rotation: 0,
+      visible: true,
+      locked: false,
+      layerId: richDoc.layers[0].id,
+    }
+  );
 
+  const pdfText = new TextDecoder().decode(exportToPdf(richDoc));
+  assert.ok(pdfText.includes('/ShadingType 2'), 'Linear gradient should emit /ShadingType 2');
+  assert.ok(pdfText.includes('/ShadingType 3'), 'Radial gradient should emit /ShadingType 3');
+  assert.ok(pdfText.includes('/ca 0.72 /CA 0.72 /BM /Multiply'), 'ExtGState must encode opacity and blend mode');
+  assert.ok(pdfText.includes('/Subtype /Image'), 'PNG image must emit real /Image XObject');
+  assert.ok(pdfText.includes('/SMask'), 'Transparent PNG must emit alpha /SMask XObject');
+  assert.ok(pdfText.includes('/F2'), 'Bold text should map to /F2 Helvetica-Bold');
 
+  const pdfOutlined = new TextDecoder().decode(exportToPdf(richDoc, { outlineTextInPdf: true }));
+  assert.ok(!pdfOutlined.includes(') Tj'), 'outlineTextInPdf must convert text glyphs to vector curves');
+});
 
+test('pathfinder curved Bezier recovery, divide, and minusBack work cleanly', () => {
+  const c1 = {
+    id: 'e1',
+    type: 'ellipse' as const,
+    name: 'Circle 1',
+    cx: 100,
+    cy: 100,
+    rx: 60,
+    ry: 60,
+    fill: '#3B82F6',
+    stroke: null,
+    strokeWidth: 0,
+    opacity: 1,
+    rotation: 0,
+    visible: true,
+    locked: false,
+    layerId: 'l1',
+  };
+  const c2 = { ...c1, id: 'e2', name: 'Circle 2', cx: 150, fill: '#F97316' };
 
+  const united = applyPathfinder([c1, c2], ['e1', 'e2'], 'unite');
+  assert.equal(united.objects.length, 1);
+  const unitedPath = united.objects[0];
+  assert.equal(unitedPath.type, 'path');
+  if (unitedPath.type === 'path') {
+    assert.ok(unitedPath.points.some((pt) => Boolean(pt.handleOut)), 'Curved boolean must recover cubic Bezier handles');
+    assert.ok(unitedPath.points.length < 40, 'Adaptive Bezier fitter must avoid dense 80-vertex polygon bloat');
+  }
 
+  const divided = applyPathfinder([c1, c2], ['e1', 'e2'], 'divide');
+  assert.equal(divided.objects.length, 3, 'Two overlapping circles divide into 3 disjoint cells');
 
+  const minusBack = applyPathfinder([c1, c2], ['e1', 'e2'], 'minusBack');
+  assert.equal(minusBack.objects.length, 1);
+  const mbBounds = getObjectBounds(minusBack.objects[0]);
+  assert.ok(mbBounds.x >= 120 && mbBounds.x + mbBounds.width >= 208, 'minusBack keeps back/top-second shape c2 minus c1');
+});
 
+test('imageTrace centerline preset extracts single-stroke open skeleton paths', () => {
+  const w = 64;
+  const h = 32;
+  const data = new Uint8ClampedArray(w * h * 4).fill(255);
+  // Draw horizontal dark bar (thickness 6px) across center
+  for (let y = 13; y <= 18; y++) {
+    for (let x = 8; x <= 55; x++) {
+      const idx = (y * w + x) * 4;
+      data[idx] = 15;
+      data[idx + 1] = 15;
+      data[idx + 2] = 20;
+      data[idx + 3] = 255;
+    }
+  }
+  const res = traceRasterBufferToPaths(
+    { width: w, height: h, data },
+    { x: 0, y: 0, width: 128, height: 64 },
+    {
+      preset: 'centerline',
+      threshold: 140,
+      maxColors: 2,
+      pathTightness: 85,
+      corners: 50,
+      noiseMinArea: 5,
+      ignoreWhite: true,
+    },
+    'l1'
+  );
+  assert.ok(res.paths.length >= 1);
+  assert.equal(res.paths[0].closed, false);
+  assert.equal(res.paths[0].fill, null);
+  assert.equal(res.paths[0].stroke, '#111827');
+});
+
+test('node editor & selection tools: roundCornerAtAnchor, translateSelectedAnchors, Magic Wand & Lasso', () => {
+  const sq = {
+    id: 'sq1',
+    type: 'path' as const,
+    name: 'Square',
+    points: [
+      { x: 0, y: 0 },
+      { x: 100, y: 0 },
+      { x: 100, y: 100 },
+      { x: 0, y: 100 },
+    ],
+    closed: true,
+    fill: '#3B82F6',
+    stroke: null,
+    strokeWidth: 0,
+    opacity: 1,
+    rotation: 0,
+    visible: true,
+    locked: false,
+    layerId: 'l1',
+  };
+  const rounded = roundCornerAtAnchor(sq, 1, 12);
+  assert.equal(rounded.points.length, 5, 'Rounding one corner replaces vertex with 2 tangent arc points');
+  assert.ok(Boolean(rounded.points[1].handleOut) && Boolean(rounded.points[2].handleIn));
+
+  const moved = translateSelectedAnchors(sq, [1, 2], 15, -5);
+  if (moved.type === 'path') {
+    assert.equal(moved.points[0].x, 0);
+    assert.equal(moved.points[1].x, 115);
+    assert.equal(moved.points[1].y, -5);
+    assert.equal(moved.points[2].x, 115);
+    assert.equal(moved.points[2].y, 95);
+  }
+
+  const nearBlue = { ...sq, id: 'sq2', fill: '#3A80EC' };
+  const orange = { ...sq, id: 'sq3', x: 300, points: [{ x: 300, y: 300 }, { x: 340, y: 300 }, { x: 340, y: 340 }], fill: '#F97316' };
+  const magic = findObjectsMatchingStyle([sq, nearBlue, orange], sq, 30);
+  assert.deepEqual(magic, ['sq1', 'sq2']);
+
+  const lasso = findObjectsIntersectingPolygon(
+    [sq, orange],
+    [
+      { x: -10, y: -10 },
+      { x: 120, y: -10 },
+      { x: 120, y: 120 },
+      { x: -10, y: 120 },
+    ]
+  );
+  assert.deepEqual(lasso, ['sq1']);
+});

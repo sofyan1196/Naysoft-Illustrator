@@ -1,4 +1,4 @@
-import { clamp, rgb01ToHex, round2, uid } from './geometry';
+import { clamp, fitPolygonToCubicAnchors, rgb01ToHex, round2, uid } from './geometry';
 import { AnchorPoint, BoundingBox, VectorPath } from './types';
 
 export type ImageTracePreset =
@@ -7,7 +7,8 @@ export type ImageTracePreset =
   | 'grayscale'
   | 'color'
   | 'lineart'
-  | 'photo';
+  | 'photo'
+  | 'centerline';
 
 export interface ImageTraceOptions {
   preset: ImageTracePreset;
@@ -108,6 +109,18 @@ export const IMAGE_TRACE_PRESETS: Record<
       ignoreWhite: false,
     },
   },
+  centerline: {
+    label: 'Centerline (Tulang Garis)',
+    description: 'Ekstrak garis tengah terbuka (single-stroke) untuk sketsa, TTD, dan engraving.',
+    defaults: {
+      threshold: 138,
+      maxColors: 2,
+      pathTightness: 80,
+      corners: 45,
+      noiseMinArea: 4,
+      ignoreWhite: true,
+    },
+  },
 };
 
 export function computeEffectiveDpi(
@@ -124,7 +137,7 @@ export function computeEffectiveDpi(
   return Math.round(Math.min(dpiX, dpiY));
 }
 
-function downscaleBuffer(buffer: RasterBuffer, maxDim = 160): RasterBuffer {
+function downscaleBuffer(buffer: RasterBuffer, maxDim = 640): RasterBuffer {
   const { width, height, data } = buffer;
   const longest = Math.max(width, height);
   if (longest <= maxDim) return buffer;
@@ -134,19 +147,97 @@ function downscaleBuffer(buffer: RasterBuffer, maxDim = 160): RasterBuffer {
   const nh = Math.max(2, Math.round(height * scale));
   const out = new Uint8ClampedArray(nw * nh * 4);
 
+  const xRatio = width / nw;
+  const yRatio = height / nh;
+
   for (let y = 0; y < nh; y++) {
-    const sy = Math.min(height - 1, Math.floor((y / nh) * height));
+    const sy = Math.min(height - 1, (y + 0.5) * yRatio - 0.5);
+    const y0 = Math.max(0, Math.floor(sy));
+    const y1 = Math.min(height - 1, y0 + 1);
+    const fy = clamp(sy - y0, 0, 1);
+
     for (let x = 0; x < nw; x++) {
-      const sx = Math.min(width - 1, Math.floor((x / nw) * width));
-      const srcIdx = (sy * width + sx) * 4;
+      const sx = Math.min(width - 1, (x + 0.5) * xRatio - 0.5);
+      const x0 = Math.max(0, Math.floor(sx));
+      const x1 = Math.min(width - 1, x0 + 1);
+      const fx = clamp(sx - x0, 0, 1);
+
+      const i00 = (y0 * width + x0) * 4;
+      const i10 = (y0 * width + x1) * 4;
+      const i01 = (y1 * width + x0) * 4;
+      const i11 = (y1 * width + x1) * 4;
+
+      const w00 = (1 - fx) * (1 - fy);
+      const w10 = fx * (1 - fy);
+      const w01 = (1 - fx) * fy;
+      const w11 = fx * fy;
+
       const dstIdx = (y * nw + x) * 4;
-      out[dstIdx] = data[srcIdx];
-      out[dstIdx + 1] = data[srcIdx + 1];
-      out[dstIdx + 2] = data[srcIdx + 2];
-      out[dstIdx + 3] = data[srcIdx + 3];
+      out[dstIdx] = Math.round(data[i00] * w00 + data[i10] * w10 + data[i01] * w01 + data[i11] * w11);
+      out[dstIdx + 1] = Math.round(
+        data[i00 + 1] * w00 + data[i10 + 1] * w10 + data[i01 + 1] * w01 + data[i11 + 1] * w11
+      );
+      out[dstIdx + 2] = Math.round(
+        data[i00 + 2] * w00 + data[i10 + 2] * w10 + data[i01 + 2] * w01 + data[i11 + 2] * w11
+      );
+      out[dstIdx + 3] = Math.round(
+        data[i00 + 3] * w00 + data[i10 + 3] * w10 + data[i01 + 3] * w01 + data[i11 + 3] * w11
+      );
     }
   }
   return { width: nw, height: nh, data: out };
+}
+
+function bilateralSmoothBuffer(buffer: RasterBuffer, colorSigma = 26): RasterBuffer {
+  const { width, height, data } = buffer;
+  if (width < 4 || height < 4) return buffer;
+  const out = new Uint8ClampedArray(data.length);
+  const inv2SigmaSq = 1 / (2 * colorSigma * colorSigma);
+
+  for (let y = 0; y < height; y++) {
+    for (let x = 0; x < width; x++) {
+      const cIdx = (y * width + x) * 4;
+      const cr = data[cIdx];
+      const cg = data[cIdx + 1];
+      const cb = data[cIdx + 2];
+      const ca = data[cIdx + 3];
+      if (ca < 16) {
+        out[cIdx + 3] = ca;
+        continue;
+      }
+
+      let sumR = 0;
+      let sumG = 0;
+      let sumB = 0;
+      let wSum = 0;
+
+      for (let dy = -1; dy <= 1; dy++) {
+        const ny = clamp(y + dy, 0, height - 1);
+        for (let dx = -1; dx <= 1; dx++) {
+          const nx = clamp(x + dx, 0, width - 1);
+          const nIdx = (ny * width + nx) * 4;
+          const na = data[nIdx + 3];
+          if (na < 16) continue;
+          const dr = data[nIdx] - cr;
+          const dg = data[nIdx + 1] - cg;
+          const db = data[nIdx + 2] - cb;
+          const spatialW = dx === 0 && dy === 0 ? 1.5 : dx === 0 || dy === 0 ? 1.0 : 0.7;
+          const rangeW = Math.exp(-(dr * dr + dg * dg + db * db) * inv2SigmaSq);
+          const w = spatialW * rangeW;
+          sumR += data[nIdx] * w;
+          sumG += data[nIdx + 1] * w;
+          sumB += data[nIdx + 2] * w;
+          wSum += w;
+        }
+      }
+
+      out[cIdx] = wSum > 0 ? Math.round(sumR / wSum) : cr;
+      out[cIdx + 1] = wSum > 0 ? Math.round(sumG / wSum) : cg;
+      out[cIdx + 2] = wSum > 0 ? Math.round(sumB / wSum) : cb;
+      out[cIdx + 3] = ca;
+    }
+  }
+  return { width, height, data: out };
 }
 
 function isNearWhite(r: number, g: number, b: number): boolean {
@@ -416,41 +507,17 @@ function fitAnchorsWithCorners(
   cornersSetting: number
 ): AnchorPoint[] {
   if (pts.length < 3) return pts.map((p) => ({ x: round2(p.x), y: round2(p.y) }));
-  // Higher cornersSetting keeps sharper corners; lower smooths gently
   const smoothRatio = clamp((100 - cornersSetting) / 100, 0, 1);
   if (smoothRatio < 0.08) {
     return pts.map((p) => ({ x: round2(p.x), y: round2(p.y), smooth: false }));
   }
 
-  const maxTurnRad = (Math.PI * (25 + (100 - cornersSetting) * 0.9)) / 180;
-  const tension = 0.24 * smoothRatio;
-
-  return pts.map((curr, i) => {
-    const prev = pts[(i - 1 + pts.length) % pts.length];
-    const next = pts[(i + 1) % pts.length];
-
-    const v1x = curr.x - prev.x;
-    const v1y = curr.y - prev.y;
-    const v2x = next.x - curr.x;
-    const v2y = next.y - curr.y;
-    const l1 = Math.hypot(v1x, v1y) || 1;
-    const l2 = Math.hypot(v2x, v2y) || 1;
-    const dot = clamp((v1x * v2x + v1y * v2y) / (l1 * l2), -1, 1);
-    const turnAngle = Math.acos(dot);
-
-    if (turnAngle > maxTurnRad) {
-      return { x: round2(curr.x), y: round2(curr.y), smooth: false };
-    }
-
-    const tx = (next.x - prev.x) * tension;
-    const ty = (next.y - prev.y) * tension;
-    return {
-      x: round2(curr.x),
-      y: round2(curr.y),
-      smooth: true,
-      handleIn: { dx: round2(-tx), dy: round2(-ty) },
-      handleOut: { dx: round2(tx), dy: round2(ty) },
-    };
+  const cornerAngleDeg = clamp(24 + cornersSetting * 0.48, 24, 72);
+  const errorTol = clamp(0.65 + smoothRatio * 2.1, 0.55, 2.75);
+  return fitPolygonToCubicAnchors(pts, true, {
+    errorTolerance: errorTol,
+    cornerAngleDeg,
+    maxCornerEdgePx: 140,
   });
 }
 
@@ -536,13 +603,226 @@ function traceComponentLoops(
   return loops;
 }
 
+function zhangSuenThinning(mask: Uint8Array, width: number, height: number): Uint8Array {
+  const out = new Uint8Array(mask);
+  const toClear: number[] = [];
+  let changed = true;
+  let guard = 0;
+
+  while (changed && guard++ < 64) {
+    changed = false;
+    for (let step = 0; step < 2; step++) {
+      toClear.length = 0;
+      for (let y = 1; y < height - 1; y++) {
+        for (let x = 1; x < width - 1; x++) {
+          const idx = y * width + x;
+          if (out[idx] === 0) continue;
+          const p2 = out[(y - 1) * width + x];
+          const p3 = out[(y - 1) * width + (x + 1)];
+          const p4 = out[y * width + (x + 1)];
+          const p5 = out[(y + 1) * width + (x + 1)];
+          const p6 = out[(y + 1) * width + x];
+          const p7 = out[(y + 1) * width + (x - 1)];
+          const p8 = out[y * width + (x - 1)];
+          const p9 = out[(y - 1) * width + (x - 1)];
+
+          const neighbors = p2 + p3 + p4 + p5 + p6 + p7 + p8 + p9;
+          if (neighbors < 2 || neighbors > 6) continue;
+
+          const seq = [p2, p3, p4, p5, p6, p7, p8, p9, p2];
+          let transitions = 0;
+          for (let k = 0; k < 8; k++) {
+            if (seq[k] === 0 && seq[k + 1] === 1) transitions++;
+          }
+          if (transitions !== 1) continue;
+
+          if (step === 0) {
+            if (p2 * p4 * p6 !== 0) continue;
+            if (p4 * p6 * p8 !== 0) continue;
+          } else {
+            if (p2 * p4 * p8 !== 0) continue;
+            if (p2 * p6 * p8 !== 0) continue;
+          }
+          toClear.push(idx);
+        }
+      }
+      if (toClear.length > 0) {
+        changed = true;
+        for (const cIdx of toClear) out[cIdx] = 0;
+      }
+    }
+  }
+  return out;
+}
+
+function traceCenterlinePaths(
+  work: RasterBuffer,
+  targetBounds: BoundingBox,
+  options: ImageTraceOptions,
+  layerId: string
+): ImageTraceResult {
+  const { width, height, data } = work;
+  const total = width * height;
+  const bin = new Uint8Array(total);
+  let fgCount = 0;
+  for (let i = 0; i < total; i++) {
+    const idx = i * 4;
+    if (data[idx + 3] < 80) continue;
+    const lum = 0.299 * data[idx] + 0.587 * data[idx + 1] + 0.114 * data[idx + 2];
+    if (lum < options.threshold) {
+      bin[i] = 1;
+      fgCount++;
+    }
+  }
+  if (fgCount === 0) {
+    return { paths: [], palette: [], colorCount: 0, anchorCount: 0 };
+  }
+
+  const skel = zhangSuenThinning(bin, width, height);
+  const visitedEdge = new Set<string>();
+  const dirs = [
+    [1, 0],
+    [1, 1],
+    [0, 1],
+    [-1, 1],
+    [-1, 0],
+    [-1, -1],
+    [0, -1],
+    [1, -1],
+  ];
+
+  const getNeighbors = (idx: number): number[] => {
+    const x = idx % width;
+    const y = Math.floor(idx / width);
+    const res: number[] = [];
+    for (const [dx, dy] of dirs) {
+      const nx = x + dx;
+      const ny = y + dy;
+      if (nx >= 0 && ny >= 0 && nx < width && ny < height) {
+        const nIdx = ny * width + nx;
+        if (skel[nIdx] === 1) res.push(nIdx);
+      }
+    }
+    return res;
+  };
+
+  const edgeKey = (a: number, b: number) => (a < b ? `${a}-${b}` : `${b}-${a}`);
+  const chains: number[][] = [];
+
+  // 1) Start from endpoints & junctions first for clean open strokes
+  for (let i = 0; i < total; i++) {
+    if (skel[i] !== 1) continue;
+    const nbrs = getNeighbors(i);
+    if (nbrs.length === 2) continue;
+    for (const nextIdx of nbrs) {
+      const k = edgeKey(i, nextIdx);
+      if (visitedEdge.has(k)) continue;
+      visitedEdge.add(k);
+      const chain = [i, nextIdx];
+      let prev = i;
+      let curr = nextIdx;
+      while (true) {
+        const cn = getNeighbors(curr);
+        if (cn.length !== 2) break;
+        const cand = cn[0] === prev ? cn[1] : cn[0];
+        const ek = edgeKey(curr, cand);
+        if (visitedEdge.has(ek)) break;
+        visitedEdge.add(ek);
+        chain.push(cand);
+        prev = curr;
+        curr = cand;
+      }
+      chains.push(chain);
+    }
+  }
+
+  // 2) Trace any remaining closed skeleton loops
+  for (let i = 0; i < total; i++) {
+    if (skel[i] !== 1) continue;
+    const nbrs = getNeighbors(i);
+    for (const nextIdx of nbrs) {
+      const k = edgeKey(i, nextIdx);
+      if (visitedEdge.has(k)) continue;
+      visitedEdge.add(k);
+      const chain = [i, nextIdx];
+      let prev = i;
+      let curr = nextIdx;
+      while (true) {
+        const cn = getNeighbors(curr).filter((n) => n !== prev && !visitedEdge.has(edgeKey(curr, n)));
+        if (cn.length === 0) break;
+        const cand = cn[0];
+        visitedEdge.add(edgeKey(curr, cand));
+        chain.push(cand);
+        prev = curr;
+        curr = cand;
+      }
+      chains.push(chain);
+    }
+  }
+
+  const scaleX = targetBounds.width / Math.max(1, width);
+  const scaleY = targetBounds.height / Math.max(1, height);
+  const eps = clamp(3.5 - (options.pathTightness / 100) * 3.0, 0.35, 3.8);
+  const minPts = Math.max(2, options.noiseMinArea);
+
+  const paths: VectorPath[] = [];
+  let totalAnchors = 0;
+
+  for (const ch of chains) {
+    if (ch.length < minPts) continue;
+    const rawPts: GridPoint[] = ch.map((idx) => ({
+      x: targetBounds.x + (idx % width + 0.5) * scaleX,
+      y: targetBounds.y + (Math.floor(idx / width) + 0.5) * scaleY,
+    }));
+    const smoothRatio = clamp((100 - options.corners) / 100, 0, 1);
+    const anchors = fitPolygonToCubicAnchors(rawPts, false, {
+      errorTolerance: Math.max(eps, 0.6 + smoothRatio * 2.0),
+      cornerAngleDeg: clamp(28 + options.corners * 0.42, 28, 70),
+      maxCornerEdgePx: 140,
+    });
+    if (anchors.length < 2) continue;
+    totalAnchors += anchors.length;
+    paths.push({
+      id: uid('trace_cl'),
+      name: `Centerline ${paths.length + 1}`,
+      type: 'path',
+      points: anchors,
+      closed: false,
+      fill: null,
+      stroke: '#111827',
+      strokeWidth: 2.2,
+      strokeCap: 'round',
+      strokeJoin: 'round',
+      opacity: 1,
+      rotation: 0,
+      visible: true,
+      locked: false,
+      layerId,
+    });
+  }
+
+  return {
+    paths,
+    palette: paths.length > 0 ? ['#111827'] : [],
+    colorCount: paths.length > 0 ? 1 : 0,
+    anchorCount: totalAnchors,
+  };
+}
+
 export function traceRasterBufferToPaths(
   rawBuffer: RasterBuffer,
   targetBounds: BoundingBox,
   options: ImageTraceOptions,
   layerId: string
 ): ImageTraceResult {
-  const work = downscaleBuffer(rawBuffer, 160);
+  let work = downscaleBuffer(rawBuffer, 640);
+  if (options.preset === 'photo' || options.preset === 'color' || options.preset === 'logo') {
+    work = bilateralSmoothBuffer(work, options.preset === 'logo' ? 20 : 28);
+  }
+  if (options.preset === 'centerline') {
+    return traceCenterlinePaths(work, targetBounds, options, layerId);
+  }
+
   const { width, height } = work;
   const { labels, palette } = quantizeBuffer(work, options);
 
@@ -683,7 +963,7 @@ export function traceRasterBufferToPaths(
  */
 export function loadRasterBufferFromUrl(
   src: string,
-  maxDim = 160
+  maxDim = 480
 ): Promise<{ buffer: RasterBuffer; naturalWidth: number; naturalHeight: number }> {
   return new Promise((resolve, reject) => {
     if (typeof Image === 'undefined' || typeof document === 'undefined') {

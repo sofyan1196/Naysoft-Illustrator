@@ -4,6 +4,7 @@ import path from 'node:path';
 import fs from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { WebSocketServer, WebSocket } from 'ws';
+import { GoogleGenAI, Type } from '@google/genai';
 import {
   applyIdempotentDelta,
   sanitizeRoomId,
@@ -86,6 +87,28 @@ setInterval(() => {
   }
 }, 5 * 60 * 1000).unref();
 
+function getGeminiClient(): GoogleGenAI | null {
+  const apiKey = (process.env.GEMINI_API_KEY || '').trim();
+  if (!apiKey) return null;
+  return new GoogleGenAI({
+    apiKey,
+    httpOptions: { headers: { 'User-Agent': 'aistudio-build' } },
+  });
+}
+
+function parseBase64Image(raw: string): { mimeType: string; data: string } | null {
+  const match = raw.match(/^data:(image\/(?:png|jpeg|jpg|webp));base64,(.+)$/i);
+  if (match) {
+    const mimeType = match[1].toLowerCase() === 'image/jpg' ? 'image/jpeg' : match[1].toLowerCase();
+    return { mimeType, data: match[2].replace(/\s+/g, '') };
+  }
+  const clean = raw.replace(/\s+/g, '');
+  if (clean.length > 32) {
+    return { mimeType: 'image/png', data: clean };
+  }
+  return null;
+}
+
 async function startServer(): Promise<void> {
   const __dirname = path.dirname(fileURLToPath(import.meta.url));
   const app = express();
@@ -93,13 +116,187 @@ async function startServer(): Promise<void> {
   const PORT = Number(process.env.PORT || 3000);
   const isProd = process.env.NODE_ENV === 'production';
 
+  app.use(express.json({ limit: '15mb' }));
+
   app.get('/api/health', (_req, res) => {
     res.json({
       ok: true,
       service: 'VektorAI Studio Collaboration Server',
+      aiConfigured: Boolean((process.env.GEMINI_API_KEY || '').trim()),
       activeRooms: rooms.size,
       timestamp: Date.now(),
     });
+  });
+
+  app.post('/api/ai/vectorize', async (req, res) => {
+    const ai = getGeminiClient();
+    if (!ai) {
+      res.status(503).json({
+        ok: false,
+        error: 'Layanan AI Vector belum aktif: GEMINI_API_KEY belum dikonfigurasi pada server.',
+      });
+      return;
+    }
+
+    const body = req.body as {
+      prompt?: string;
+      style?: string;
+      width?: number;
+      height?: number;
+      colorLimit?: number;
+      referenceImageBase64?: string;
+    };
+
+    const promptText = String(body?.prompt || '').trim();
+    const style = String(body?.style || 'Flat Minimalis').trim();
+    const targetW = Math.min(2000, Math.max(120, Math.round(Number(body?.width) || 400)));
+    const targetH = Math.min(2000, Math.max(120, Math.round(Number(body?.height) || 400)));
+    const colorLimit = Math.min(16, Math.max(2, Math.round(Number(body?.colorLimit) || 6)));
+    const refImageRaw = typeof body?.referenceImageBase64 === 'string' ? body.referenceImageBase64 : '';
+    const refImage = refImageRaw ? parseBase64Image(refImageRaw) : null;
+
+    if (!promptText && !refImage) {
+      res.status(400).json({
+        ok: false,
+        error: 'Masukkan deskripsi ilustrasi atau unggah gambar referensi terlebih dahulu.',
+      });
+      return;
+    }
+
+    try {
+      const systemInstruction =
+        'You are a senior vector graphic illustrator. Produce clean, layered, editable SVG markup ' +
+        'with viewBox="0 0 W H" using explicit <path>, <circle>, <ellipse>, <rect>, <polygon>, and <g> elements. ' +
+        'Avoid raster <image>, <foreignObject>, external URLs, or scripts. Use cohesive hex colors and smooth cubic Bezier curves (C/S/Q).';
+
+      const userInstruction = refImage
+        ? `Reconstruct and vectorize the provided reference image as crisp layered SVG artwork (${targetW}x${targetH}, viewBox="0 0 ${targetW} ${targetH}"). ` +
+          `Style: ${style}. Max palette colors: ${colorLimit}. ${promptText ? `Additional user guidance: ${promptText}` : ''}`
+        : `Design a clean editable SVG illustration (${targetW}x${targetH}, viewBox="0 0 ${targetW} ${targetH}") in "${style}" style using up to ${colorLimit} cohesive hex colors for: "${promptText}".`;
+
+      const contents: Array<string | { inlineData: { mimeType: string; data: string } }> = [];
+      if (refImage) {
+        contents.push({ inlineData: refImage });
+      }
+      contents.push(userInstruction);
+
+      const response = await ai.models.generateContent({
+        model: 'gemini-4-hydrogen',
+        contents,
+        config: {
+          systemInstruction,
+          responseMimeType: 'application/json',
+          responseSchema: {
+            type: Type.OBJECT,
+            properties: {
+              title: { type: Type.STRING },
+              description: { type: Type.STRING },
+              svg: { type: Type.STRING },
+              suggestedPalette: {
+                type: Type.ARRAY,
+                items: { type: Type.STRING },
+              },
+            },
+            required: ['title', 'description', 'svg', 'suggestedPalette'],
+          },
+        },
+      });
+
+      const rawText = (response.text || '').trim();
+      const parsed = JSON.parse(rawText) as {
+        title?: string;
+        description?: string;
+        svg?: string;
+        suggestedPalette?: string[];
+      };
+      const svgMarkup = String(parsed?.svg || '').trim();
+      if (!svgMarkup.toLowerCase().includes('<svg')) {
+        res.status(500).json({
+          ok: false,
+          error: 'Model tidak menghasilkan markup <svg> yang valid.',
+        });
+        return;
+      }
+
+      res.json({
+        ok: true,
+        title: String(parsed?.title || 'AI Vector Artwork'),
+        description: String(parsed?.description || ''),
+        svg: svgMarkup,
+        suggestedPalette: Array.isArray(parsed?.suggestedPalette) ? parsed.suggestedPalette : [],
+      });
+    } catch (err) {
+      const message = err instanceof Error ? err.message : 'Gagal menghubungi layanan AI Vector.';
+      res.status(500).json({ ok: false, error: message });
+    }
+  });
+
+  app.post('/api/ai/suggest-layers', async (req, res) => {
+    const ai = getGeminiClient();
+    if (!ai) {
+      res.status(503).json({
+        ok: false,
+        error: 'Layanan AI belum aktif: GEMINI_API_KEY belum dikonfigurasi pada server.',
+      });
+      return;
+    }
+
+    const body = req.body as {
+      objects?: Array<{
+        id: string;
+        type: string;
+        name: string;
+        fill?: string | null;
+        bounds?: { x: number; y: number; width: number; height: number };
+      }>;
+    };
+
+    const items = Array.isArray(body?.objects) ? body.objects.slice(0, 60) : [];
+    if (items.length === 0) {
+      res.status(400).json({ ok: false, error: 'Tidak ada objek kanvas untuk dianalisis.' });
+      return;
+    }
+
+    try {
+      const response = await ai.models.generateContent({
+        model: 'gemini-4-hydrogen',
+        contents: `Analyze these vector canvas objects and suggest semantic, concise Indonesian designer layer/object names (max 3 words each) plus a short 1-sentence color harmony note:\n${JSON.stringify(items)}`,
+        config: {
+          responseMimeType: 'application/json',
+          responseSchema: {
+            type: Type.OBJECT,
+            properties: {
+              suggestions: {
+                type: Type.ARRAY,
+                items: {
+                  type: Type.OBJECT,
+                  properties: {
+                    id: { type: Type.STRING },
+                    name: { type: Type.STRING },
+                  },
+                  required: ['id', 'name'],
+                },
+              },
+              paletteHarmony: { type: Type.STRING },
+            },
+            required: ['suggestions', 'paletteHarmony'],
+          },
+        },
+      });
+
+      const parsed = JSON.parse((response.text || '').trim()) as {
+        suggestions?: Array<{ id: string; name: string }>;
+        paletteHarmony?: string;
+      };
+      res.json({
+        ok: true,
+        suggestions: Array.isArray(parsed?.suggestions) ? parsed.suggestions : [],
+        paletteHarmony: String(parsed?.paletteHarmony || ''),
+      });
+    } catch (err) {
+      const message = err instanceof Error ? err.message : 'Gagal menganalisis layer dengan AI.';
+      res.status(500).json({ ok: false, error: message });
+    }
   });
 
   app.get('/api/collab/rooms/:roomId', (req, res) => {

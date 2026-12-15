@@ -2,6 +2,8 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   convertObjectToPath,
   deleteAnchorPoint,
+  findObjectsIntersectingPolygon,
+  findObjectsMatchingStyle,
   generateSpiralPath,
   getMultiBounds,
   getObjectBounds,
@@ -15,6 +17,7 @@ import {
   splitPathAtSegment,
   toggleAnchorSmooth,
   translateObject,
+  translateSelectedAnchors,
   uid,
 } from '../vector/geometry';
 import { eraseWithBrushStroke, knifeSliceObjects } from '../vector/boolean';
@@ -154,6 +157,11 @@ interface ArtboardCanvasProps {
   onNotify?: (msg: string) => void;
   selectedAnchor: { objectId: string; pointIdx: number } | null;
   onSelectAnchor: (anchor: { objectId: string; pointIdx: number } | null) => void;
+  selectedAnchors?: Array<{ objectId: string; pointIdx: number }>;
+  onSelectAnchors?: (anchors: Array<{ objectId: string; pointIdx: number }>) => void;
+  isolatedGroupId?: string | null;
+  onIsolateGroup?: (groupId: string | null) => void;
+  magicWandTolerance?: number;
   freeTransformMode: FreeTransformMode;
   liquifyMode: LiquifyMode;
   liquifyRadius: number;
@@ -176,6 +184,7 @@ type DragMode =
   | { type: 'none' }
   | { type: 'pan'; startClientX: number; startClientY: number; startPanX: number; startPanY: number }
   | { type: 'marquee'; startX: number; startY: number; currX: number; currY: number }
+  | { type: 'lasso'; points: Array<{ x: number; y: number }> }
   | {
       type: 'move';
       startX: number;
@@ -261,6 +270,7 @@ type DragMode =
       objectId: string;
       pointIdx: number;
       kind: 'point' | 'in' | 'out';
+      startPt: { x: number; y: number };
       initialObjects: VectorObject[];
     }
   | {
@@ -416,6 +426,11 @@ export const ArtboardCanvas: React.FC<ArtboardCanvasProps> = ({
   onNotify,
   selectedAnchor,
   onSelectAnchor,
+  selectedAnchors = [],
+  onSelectAnchors,
+  isolatedGroupId = null,
+  onIsolateGroup,
+  magicWandTolerance = 32,
   freeTransformMode,
   liquifyMode,
   liquifyRadius,
@@ -770,8 +785,17 @@ export const ArtboardCanvas: React.FC<ArtboardCanvasProps> = ({
     );
 
     if (activeTool === 'zoom') {
-      const factor = e.altKey ? 0.8 : 1.25;
-      const nextZoom = Math.min(4, Math.max(0.15, +(zoom * factor).toFixed(2)));
+      const factor = e.altKey ? 0.67 : 1.5;
+      const nextZoom = Math.min(64, Math.max(0.05, +(zoom * factor).toFixed(3)));
+      const rect = containerRef.current?.getBoundingClientRect();
+      if (rect && zoom > 0) {
+        const cx = e.clientX - rect.left;
+        const cy = e.clientY - rect.top;
+        onPanChange({
+          x: round2(cx - ((cx - pan.x) * nextZoom) / zoom),
+          y: round2(cy - ((cy - pan.y) * nextZoom) / zoom),
+        });
+      }
       onZoomChange(nextZoom);
       return;
     }
@@ -1090,10 +1114,21 @@ export const ArtboardCanvas: React.FC<ArtboardCanvasProps> = ({
       return;
     }
 
+    if (activeTool === 'lasso') {
+      if (!e.shiftKey) {
+        onSelectIds([]);
+        onSelectAnchor(null);
+        onSelectAnchors?.([]);
+      }
+      setDrag({ type: 'lasso', points: [{ x: pt.x, y: pt.y }] });
+      return;
+    }
+
     if (activeTool === 'select' || activeTool === 'groupSelect' || activeTool === 'direct' || activeTool === 'freeTransform') {
       if (!e.shiftKey) {
         onSelectIds([]);
         onSelectAnchor(null);
+        onSelectAnchors?.([]);
       }
       setDrag({
         type: 'marquee',
@@ -1186,6 +1221,8 @@ export const ArtboardCanvas: React.FC<ArtboardCanvasProps> = ({
       (activeTool !== 'select' &&
         activeTool !== 'groupSelect' &&
         activeTool !== 'direct' &&
+        activeTool !== 'lasso' &&
+        activeTool !== 'magicWand' &&
         activeTool !== 'freeTransform' &&
         activeTool !== 'eyedropper' &&
         activeTool !== 'scissors' &&
@@ -1194,6 +1231,36 @@ export const ArtboardCanvas: React.FC<ArtboardCanvasProps> = ({
       return;
     }
     e.stopPropagation();
+
+    if (isolatedGroupId && obj.groupId !== isolatedGroupId) {
+      return;
+    }
+
+    const pt = toArtboardCoords(e.clientX, e.clientY, false);
+
+    if (activeTool === 'lasso') {
+      if (!e.shiftKey) {
+        onSelectIds([]);
+        onSelectAnchor(null);
+        onSelectAnchors?.([]);
+      }
+      setDrag({ type: 'lasso', points: [{ x: pt.x, y: pt.y }] });
+      return;
+    }
+
+    if (activeTool === 'magicWand') {
+      if (isObjectLocked(obj)) return;
+      const pool = isolatedGroupId
+        ? objects.filter((o) => o.groupId === isolatedGroupId)
+        : objects;
+      const matched = findObjectsMatchingStyle(pool, obj, magicWandTolerance, layers);
+      const nextSel = e.shiftKey
+        ? Array.from(new Set([...selectedIds, ...matched]))
+        : matched;
+      onSelectIds(nextSel);
+      onNotify?.(`Magic Wand memilih ${nextSel.length} objek dengan warna serupa (toleransi ${magicWandTolerance}).`);
+      return;
+    }
 
     if (activeTool === 'eyedropper') {
       onSampleColor(obj.fill, obj.stroke, obj);
@@ -1216,8 +1283,6 @@ export const ArtboardCanvas: React.FC<ArtboardCanvasProps> = ({
       }
       return;
     }
-
-    const pt = toArtboardCoords(e.clientX, e.clientY, false);
 
     if (activeTool === 'scissors') {
       if (obj.type === 'image' || obj.type === 'symbol' || obj.type === 'text') return;
@@ -1248,18 +1313,19 @@ export const ArtboardCanvas: React.FC<ArtboardCanvasProps> = ({
       return;
     }
 
-    // Group-aware selection (Group Selection tool isolates member first, expands on 2nd click)
-    const groupSiblings = obj.groupId
-      ? objects.filter((o) => o.groupId === obj.groupId && !isObjectLocked(o)).map((o) => o.id)
-      : [obj.id];
+    // Group-aware selection (inside Group Isolation mode, click directly selects individual member)
+    const groupSiblings =
+      obj.groupId && !isolatedGroupId
+        ? objects.filter((o) => o.groupId === obj.groupId && !isObjectLocked(o)).map((o) => o.id)
+        : [obj.id];
 
     let nextSelected = selectedIds;
-    if (activeTool === 'groupSelect') {
+    if (activeTool === 'groupSelect' || isolatedGroupId) {
       if (e.shiftKey) {
         nextSelected = selectedIds.includes(obj.id)
           ? selectedIds.filter((id) => id !== obj.id)
           : [...selectedIds, obj.id];
-      } else if (obj.groupId && selectedIds.length === 1 && selectedIds[0] === obj.id) {
+      } else if (!isolatedGroupId && obj.groupId && selectedIds.length === 1 && selectedIds[0] === obj.id) {
         nextSelected = groupSiblings;
       } else if (!selectedIds.includes(obj.id) || selectedIds.length > 1) {
         nextSelected = [obj.id];
@@ -1388,7 +1454,8 @@ export const ArtboardCanvas: React.FC<ArtboardCanvasProps> = ({
       drag.type === 'knife' ||
       drag.type === 'eraser' ||
       drag.type === 'brush' ||
-      drag.type === 'blobBrush'
+      drag.type === 'blobBrush' ||
+      drag.type === 'lasso'
     ) {
       const last = drag.points[drag.points.length - 1];
       if (!last || Math.hypot(pt.x - last.x, pt.y - last.y) >= 3) {
@@ -1852,26 +1919,36 @@ export const ArtboardCanvas: React.FC<ArtboardCanvasProps> = ({
     if (drag.type === 'anchor') {
       const next = drag.initialObjects.map((o) => {
         if (o.id !== drag.objectId || o.type !== 'path') return o;
+        if (drag.kind === 'point') {
+          const dx = pt.x - drag.startPt.x;
+          const dy = pt.y - drag.startPt.y;
+          const multiForObj = selectedAnchors
+            .filter((a) => a.objectId === drag.objectId)
+            .map((a) => a.pointIdx);
+          const targetIndices = multiForObj.includes(drag.pointIdx)
+            ? multiForObj
+            : [drag.pointIdx];
+          return translateSelectedAnchors(o, targetIndices, dx, dy);
+        }
         const pts = o.points.map((p, idx) => {
           if (idx !== drag.pointIdx) return p;
-          if (drag.kind === 'point') {
-            return { ...p, x: pt.x, y: pt.y };
-          }
-          if (drag.kind === 'in') {
-            const dx = pt.x - p.x;
-            const dy = pt.y - p.y;
-            return {
-              ...p,
-              handleIn: { dx, dy },
-              handleOut: p.smooth ? { dx: -dx, dy: -dy } : p.handleOut,
-            };
-          }
           const dx = pt.x - p.x;
           const dy = pt.y - p.y;
+          const breakSym = e.altKey;
+          const keepSym = p.smooth && !breakSym;
+          if (drag.kind === 'in') {
+            return {
+              ...p,
+              smooth: breakSym ? false : p.smooth,
+              handleIn: { dx, dy },
+              handleOut: keepSym ? { dx: -dx, dy: -dy } : p.handleOut,
+            };
+          }
           return {
             ...p,
+            smooth: breakSym ? false : p.smooth,
             handleOut: { dx, dy },
-            handleIn: p.smooth ? { dx: -dx, dy: -dy } : p.handleIn,
+            handleIn: keepSym ? { dx: -dx, dy: -dy } : p.handleIn,
           };
         });
         return { ...o, points: pts };
@@ -2236,12 +2313,37 @@ export const ArtboardCanvas: React.FC<ArtboardCanvasProps> = ({
       return;
     }
 
+    if (drag.type === 'lasso') {
+      if (drag.points.length >= 3) {
+        const pool = isolatedGroupId
+          ? visibleObjects.filter((o) => o.groupId === isolatedGroupId)
+          : visibleObjects;
+        const hits = findObjectsIntersectingPolygon(pool, drag.points, layers);
+        onSelectIds(hits);
+      }
+      setDrag({ type: 'none' });
+      return;
+    }
+
     if (drag.type === 'marquee') {
       const x1 = Math.min(drag.startX, drag.currX);
       const y1 = Math.min(drag.startY, drag.currY);
       const x2 = Math.max(drag.startX, drag.currX);
       const y2 = Math.max(drag.startY, drag.currY);
       if (x2 - x1 > 4 || y2 - y1 > 4) {
+        // Multi-anchor marquee selection when Direct Selection (A) has a path selected
+        if (activeTool === 'direct' && singleSelected && singleSelected.type === 'path') {
+          const matchedAnchors = singleSelected.points
+            .map((p, idx) => ({ p, idx }))
+            .filter(({ p }) => p.x >= x1 && p.x <= x2 && p.y >= y1 && p.y <= y2)
+            .map(({ idx }) => ({ objectId: singleSelected.id, pointIdx: idx }));
+          if (matchedAnchors.length > 0) {
+            onSelectAnchors?.(matchedAnchors);
+            onSelectAnchor(matchedAnchors[0]);
+            setDrag({ type: 'none' });
+            return;
+          }
+        }
         const queryHits = spatialIndex.queryRect({
           x: x1,
           y: y1,
@@ -2251,7 +2353,10 @@ export const ArtboardCanvas: React.FC<ArtboardCanvasProps> = ({
         const visibleById = new Map(visibleObjects.map((o) => [o.id, o]));
         const hits = queryHits
           .map((entry) => visibleById.get(entry.id))
-          .filter((o): o is VectorObject => Boolean(o && !isObjectLocked(o)))
+          .filter(
+            (o): o is VectorObject =>
+              Boolean(o && !isObjectLocked(o) && (!isolatedGroupId || o.groupId === isolatedGroupId))
+          )
           .map((o) => o.id);
         onSelectIds(hits);
       }
@@ -2500,8 +2605,18 @@ export const ArtboardCanvas: React.FC<ArtboardCanvasProps> = ({
   const handleWheel = (e: React.WheelEvent) => {
     if (e.ctrlKey || e.metaKey) {
       e.preventDefault();
-      const delta = e.deltaY < 0 ? 0.1 : -0.1;
-      onZoomChange(Math.min(4, Math.max(0.15, +(zoom + delta).toFixed(2))));
+      const factor = e.deltaY < 0 ? 1.12 : 1 / 1.12;
+      const nextZoom = Math.min(64, Math.max(0.05, +(zoom * factor).toFixed(3)));
+      const rect = containerRef.current?.getBoundingClientRect();
+      if (rect && zoom > 0) {
+        const cx = e.clientX - rect.left;
+        const cy = e.clientY - rect.top;
+        onPanChange({
+          x: round2(cx - ((cx - pan.x) * nextZoom) / zoom),
+          y: round2(cy - ((cy - pan.y) * nextZoom) / zoom),
+        });
+      }
+      onZoomChange(nextZoom);
     } else {
       onPanChange({
         x: pan.x - e.deltaX,
@@ -2533,6 +2648,8 @@ export const ArtboardCanvas: React.FC<ArtboardCanvasProps> = ({
         activeTool === 'width' ||
         activeTool === 'scissors' ||
         activeTool === 'knife' ||
+        activeTool === 'lasso' ||
+        activeTool === 'magicWand' ||
         activeTool === 'shapeBuilder' ||
         activeTool === 'blend' ||
         activeTool === 'gradient' ||
@@ -2636,6 +2753,8 @@ export const ArtboardCanvas: React.FC<ArtboardCanvasProps> = ({
     const hasOverprint =
       printSettings.overprintPreview && Boolean(obj.overprintFill || obj.overprintStroke);
 
+    const dimmedByIsolation = Boolean(isolatedGroupId && obj.groupId !== isolatedGroupId);
+
     const commonProps = {
       fill: fillProp,
       stroke: strokeProp,
@@ -2643,7 +2762,7 @@ export const ArtboardCanvas: React.FC<ArtboardCanvasProps> = ({
       strokeDasharray: outlineMode ? undefined : isMaskObj ? `${4 / zoom} ${3 / zoom}` : dashArray,
       strokeLinecap: obj.strokeCap ?? 'round',
       strokeLinejoin: obj.strokeJoin ?? 'round',
-      opacity: outlineMode ? 0.95 : obj.opacity,
+      opacity: (outlineMode ? 0.95 : obj.opacity) * (dimmedByIsolation ? 0.18 : 1),
       transform,
       filter: !outlineMode && !isMaskObj && hasEffects(obj) ? `url(#fx_${obj.id})` : undefined,
       clipPath: !isMaskObj && obj.clipGroupId ? `url(#clip_${obj.clipGroupId})` : undefined,
@@ -2661,6 +2780,12 @@ export const ArtboardCanvas: React.FC<ArtboardCanvasProps> = ({
       },
       onDoubleClick: (e: React.MouseEvent) => {
         e.stopPropagation();
+        if (!isolatedGroupId && obj.groupId && obj.type !== 'text') {
+          onIsolateGroup?.(obj.groupId);
+          onSelectIds([obj.id]);
+          onNotify?.('Masuk Mode Isolasi Grup — klik ganda ruang kosong atau tekan Esc untuk keluar.');
+          return;
+        }
         if (obj.type === 'text') {
           setEditingTextId(obj.id);
           setEditingTextValue(obj.text);
@@ -2675,6 +2800,7 @@ export const ArtboardCanvas: React.FC<ArtboardCanvasProps> = ({
       },
       style: {
         cursor: activeTool === 'select' || activeTool === 'groupSelect' ? 'move' : undefined,
+        pointerEvents: dimmedByIsolation ? ('none' as const) : undefined,
         mixBlendMode:
           !outlineMode && !isMaskObj
             ? hasOverprint
@@ -3313,14 +3439,14 @@ export const ArtboardCanvas: React.FC<ArtboardCanvasProps> = ({
 
   const rulerTicksX = useMemo(() => {
     const ticks: number[] = [];
-    const step = zoom < 0.5 ? 200 : 100;
+    const step = zoom < 0.2 ? 500 : zoom < 0.5 ? 200 : zoom >= 4 ? 25 : 100;
     for (let v = 0; v <= Math.max(activeAb.width, 1600); v += step) ticks.push(v);
     return ticks;
   }, [activeAb.width, zoom]);
 
   const rulerTicksY = useMemo(() => {
     const ticks: number[] = [];
-    const step = zoom < 0.5 ? 200 : 100;
+    const step = zoom < 0.2 ? 500 : zoom < 0.5 ? 200 : zoom >= 4 ? 25 : 100;
     for (let v = 0; v <= Math.max(activeAb.height, 1200); v += step) ticks.push(v);
     return ticks;
   }, [activeAb.height, zoom]);
@@ -3373,6 +3499,11 @@ export const ArtboardCanvas: React.FC<ArtboardCanvasProps> = ({
       data-separations={printSettings.separations.enabled ? 'active' : 'off'}
       data-unit={printSettings.unit}
       onMouseDown={handleCanvasMouseDown}
+      onDoubleClick={() => {
+        if (isolatedGroupId) {
+          onIsolateGroup?.(null);
+        }
+      }}
       onMouseMove={handleMouseMove}
       onMouseUp={handleMouseUp}
       onMouseLeave={handleMouseUp}
@@ -3645,11 +3776,11 @@ export const ArtboardCanvas: React.FC<ArtboardCanvasProps> = ({
                       : outlineMode
                       ? '#475569'
                       : isAbActive
-                      ? 'rgba(255,255,255,0.14)'
-                      : 'rgba(255,255,255,0.08)'
+                      ? 'rgba(24,24,27,0.45)'
+                      : 'rgba(24,24,27,0.28)'
                   }
                   strokeWidth={(activeTool === 'artboard' && isAbActive ? 2 : 1) / zoom}
-                  style={{ filter: 'drop-shadow(0 18px 42px rgba(0,0,0,0.55))' }}
+                  style={{ filter: 'drop-shadow(0 10px 28px rgba(0,0,0,0.28))' }}
                 />
                 {(artboards.length > 1 || activeTool === 'artboard') && (
                   <text
@@ -4003,6 +4134,18 @@ export const ArtboardCanvas: React.FC<ArtboardCanvasProps> = ({
             />
           )}
 
+          {/* Lasso Freehand Selection Path */}
+          {drag.type === 'lasso' && drag.points.length > 1 && (
+            <polyline
+              points={drag.points.map((p) => `${p.x},${p.y}`).join(' ')}
+              fill="rgba(56, 189, 248, 0.12)"
+              stroke="#06B6D4"
+              strokeWidth={1.5 / zoom}
+              strokeDasharray={`${4 / zoom} ${3 / zoom}`}
+              className="pointer-events-none"
+            />
+          )}
+
           {/* Area Type Frame Drag Preview */}
           {drag.type === 'areaType' && (
             <rect
@@ -4346,7 +4489,8 @@ export const ArtboardCanvas: React.FC<ArtboardCanvasProps> = ({
               })}
               {singleSelected.points.map((pt, idx) => {
                 const isAnchorSel =
-                  selectedAnchor?.objectId === singleSelected.id && selectedAnchor.pointIdx === idx;
+                  (selectedAnchor?.objectId === singleSelected.id && selectedAnchor.pointIdx === idx) ||
+                  selectedAnchors.some((a) => a.objectId === singleSelected.id && a.pointIdx === idx);
                 return (
                   <g key={idx}>
                     {pt.handleIn && (
@@ -4369,12 +4513,14 @@ export const ArtboardCanvas: React.FC<ArtboardCanvasProps> = ({
                           style={{ cursor: 'pointer' }}
                           onMouseDown={(e) => {
                             e.stopPropagation();
+                            const startPt = toArtboardCoords(e.clientX, e.clientY, false);
                             onSelectAnchor({ objectId: singleSelected.id, pointIdx: idx });
                             setDrag({
                               type: 'anchor',
                               objectId: singleSelected.id,
                               pointIdx: idx,
                               kind: 'in',
+                              startPt,
                               initialObjects: objects,
                             });
                           }}
@@ -4401,12 +4547,14 @@ export const ArtboardCanvas: React.FC<ArtboardCanvasProps> = ({
                           style={{ cursor: 'pointer' }}
                           onMouseDown={(e) => {
                             e.stopPropagation();
+                            const startPt = toArtboardCoords(e.clientX, e.clientY, false);
                             onSelectAnchor({ objectId: singleSelected.id, pointIdx: idx });
                             setDrag({
                               type: 'anchor',
                               objectId: singleSelected.id,
                               pointIdx: idx,
                               kind: 'out',
+                              startPt,
                               initialObjects: objects,
                             });
                           }}
@@ -4424,12 +4572,31 @@ export const ArtboardCanvas: React.FC<ArtboardCanvasProps> = ({
                       style={{ cursor: 'move' }}
                       onMouseDown={(e) => {
                         e.stopPropagation();
+                        const startPt = toArtboardCoords(e.clientX, e.clientY, false);
+                        if (e.shiftKey) {
+                          const exists = selectedAnchors.some(
+                            (a) => a.objectId === singleSelected.id && a.pointIdx === idx
+                          );
+                          const nextList = exists
+                            ? selectedAnchors.filter(
+                                (a) => !(a.objectId === singleSelected.id && a.pointIdx === idx)
+                              )
+                            : [...selectedAnchors, { objectId: singleSelected.id, pointIdx: idx }];
+                          onSelectAnchors?.(nextList);
+                        } else if (
+                          !selectedAnchors.some(
+                            (a) => a.objectId === singleSelected.id && a.pointIdx === idx
+                          )
+                        ) {
+                          onSelectAnchors?.([{ objectId: singleSelected.id, pointIdx: idx }]);
+                        }
                         onSelectAnchor({ objectId: singleSelected.id, pointIdx: idx });
                         setDrag({
                           type: 'anchor',
                           objectId: singleSelected.id,
                           pointIdx: idx,
                           kind: 'point',
+                          startPt,
                           initialObjects: objects,
                         });
                       }}
@@ -5404,6 +5571,25 @@ export const ArtboardCanvas: React.FC<ArtboardCanvasProps> = ({
           </div>
         );
       })()}
+
+      {isolatedGroupId && (
+        <div
+          onMouseDown={(e) => e.stopPropagation()}
+          className="absolute top-7 left-1/2 -translate-x-1/2 z-40 bg-[#1C1D21]/95 border border-[#FF9A00]/60 rounded-lg px-3 py-1.5 text-xs text-[#F3F4F6] shadow-xl flex items-center gap-3"
+        >
+          <span className="text-[#FF9A00] font-semibold">Mode Isolasi Grup</span>
+          <span className="text-[11px] text-[#9CA3AF] hidden sm:inline">
+            Edit anggota grup langsung tanpa memengaruhi luar grup
+          </span>
+          <button
+            type="button"
+            onClick={() => onIsolateGroup?.(null)}
+            className="px-2 py-0.5 rounded bg-[#25272C] hover:bg-[#32353D] border border-[#3B3F4A] text-[11px] text-white"
+          >
+            Keluar Isolasi (Esc)
+          </button>
+        </div>
+      )}
 
       {(activeTool === 'pen' || activeTool === 'curvature') && penPoints.length > 0 && (
         <div className="absolute bottom-4 left-1/2 -translate-x-1/2 bg-[#1C1D21]/95 border border-[#32353D] rounded-lg px-3 py-1.5 text-xs text-[#E5E7EB] shadow-lg pointer-events-none">

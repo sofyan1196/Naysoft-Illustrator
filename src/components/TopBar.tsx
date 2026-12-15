@@ -154,7 +154,7 @@ interface TopBarProps {
   inspectorCollapsed?: boolean;
   onToggleInspectorCollapsed?: () => void;
   onFocusInspectorTab?: (tab: 'properties' | 'layers' | 'swatches' | 'assets') => void;
-  themeMode?: 'dark' | 'light';
+  themeMode?: 'illustrator' | 'dark' | 'light';
   onToggleThemeMode?: () => void;
   onOpenCommandSearch?: () => void;
   onOpenShortcutSettings?: () => void;
@@ -170,6 +170,7 @@ interface TopBarProps {
   onDistribute?: (mode: DistributeMode, toArtboard?: boolean) => void;
   onOpenTransformEach?: () => void;
   onGenerateContour?: (direction: 'outward' | 'inward', steps: number, offsetPx: number) => void;
+  onOpenAiVectorModal?: () => void;
 }
 
 type MenuKey = 'file' | 'edit' | 'object' | 'type' | 'select' | 'effect' | 'view' | 'window' | 'help' | null;
@@ -288,7 +289,7 @@ export const TopBar: React.FC<TopBarProps> = ({
   inspectorCollapsed = false,
   onToggleInspectorCollapsed,
   onFocusInspectorTab,
-  themeMode = 'dark',
+  themeMode = 'illustrator',
   onToggleThemeMode,
   onOpenCommandSearch,
   onOpenShortcutSettings,
@@ -304,6 +305,7 @@ export const TopBar: React.FC<TopBarProps> = ({
   onDistribute,
   onOpenTransformEach,
   onGenerateContour,
+  onOpenAiVectorModal,
 }) => {
   const [openMenu, setOpenMenu] = useState<MenuKey>(null);
   const [editingTitle, setEditingTitle] = useState(false);
@@ -333,14 +335,14 @@ export const TopBar: React.FC<TopBarProps> = ({
   };
 
   return (
-    <header className="h-12 bg-[#1C1D21] border-b border-[#32353D] px-3 flex items-center justify-between gap-4 select-none shrink-0 z-30">
+    <header className="h-12 bg-[#1C1D21] border-b border-[#32353D] px-2.5 flex items-center justify-between gap-2 select-none shrink-0 z-30">
       {/* Left: Brand & Studio Menus */}
-      <div className="flex items-center gap-3 min-w-0" ref={menuRef}>
-        <div className="flex items-center gap-2 shrink-0">
+      <div className="flex items-center gap-1.5 shrink-0" ref={menuRef}>
+        <div className="flex items-center gap-1.5 shrink-0">
           <div className="w-7 h-7 rounded-md bg-[#331E0B] border border-[#FF9A00]/60 flex items-center justify-center text-[#FF9A00] font-bold text-xs tracking-tight">
             Ai
           </div>
-          <span className="font-semibold text-sm text-[#F3F4F6] whitespace-nowrap hidden sm:inline">
+          <span className="font-semibold text-sm text-[#F3F4F6] whitespace-nowrap hidden 2xl:inline">
             VektorAI Studio
           </span>
         </div>
@@ -351,7 +353,7 @@ export const TopBar: React.FC<TopBarProps> = ({
             <button
               type="button"
               onClick={() => setOpenMenu(openMenu === 'file' ? null : 'file')}
-              className={`px-2.5 py-1.5 rounded hover:bg-[#2A2D34] transition-colors whitespace-nowrap ${
+              className={`px-2 py-1 rounded hover:bg-[#2A2D34] transition-colors whitespace-nowrap ${
                 openMenu === 'file' ? 'bg-[#2A2D34] text-white' : ''
               }`}
             >
@@ -419,6 +421,18 @@ export const TopBar: React.FC<TopBarProps> = ({
                     className="w-full px-3 py-1.5 text-left text-xs hover:bg-[#2F80ED] hover:text-white flex items-center gap-2"
                   >
                     <Wand2 className="w-3.5 h-3.5 text-[#A855F7]" /> Image Trace (Raster → Vektor)...
+                  </button>
+                )}
+                {onOpenAiVectorModal && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setOpenMenu(null);
+                      onOpenAiVectorModal();
+                    }}
+                    className="w-full px-3 py-1.5 text-left text-xs hover:bg-[#2F80ED] hover:text-white flex items-center gap-2"
+                  >
+                    <Sparkles className="w-3.5 h-3.5 text-[#F59E0B]" /> AI Vector Studio (Generate SVG)...
                   </button>
                 )}
                 <div className="my-1 border-t border-[#32353D]" />
@@ -532,7 +546,7 @@ export const TopBar: React.FC<TopBarProps> = ({
             <button
               type="button"
               onClick={() => setOpenMenu(openMenu === 'edit' ? null : 'edit')}
-              className={`px-2.5 py-1.5 rounded hover:bg-[#2A2D34] transition-colors whitespace-nowrap ${
+              className={`px-2 py-1 rounded hover:bg-[#2A2D34] transition-colors whitespace-nowrap ${
                 openMenu === 'edit' ? 'bg-[#2A2D34] text-white' : ''
               }`}
             >
@@ -667,7 +681,7 @@ export const TopBar: React.FC<TopBarProps> = ({
             <button
               type="button"
               onClick={() => setOpenMenu(openMenu === 'object' ? null : 'object')}
-              className={`px-2.5 py-1.5 rounded hover:bg-[#2A2D34] transition-colors whitespace-nowrap ${
+              className={`px-2 py-1 rounded hover:bg-[#2A2D34] transition-colors whitespace-nowrap ${
                 openMenu === 'object' ? 'bg-[#2A2D34] text-white' : ''
               }`}
             >
@@ -1197,7 +1211,7 @@ export const TopBar: React.FC<TopBarProps> = ({
             <button
               type="button"
               onClick={() => setOpenMenu(openMenu === 'type' ? null : 'type')}
-              className={`px-2.5 py-1.5 rounded hover:bg-[#2A2D34] transition-colors whitespace-nowrap ${
+              className={`px-2 py-1 rounded hover:bg-[#2A2D34] transition-colors whitespace-nowrap ${
                 openMenu === 'type' ? 'bg-[#2A2D34] text-white' : ''
               }`}
             >
@@ -1754,7 +1768,9 @@ export const TopBar: React.FC<TopBarProps> = ({
                   className="w-full px-3 py-1.5 text-left text-xs hover:bg-[#2F80ED] hover:text-white flex items-center justify-between"
                 >
                   <span>Mode Tema Studio</span>
-                  <span className="text-[11px]">{themeMode === 'dark' ? 'Gelap' : 'Terang'}</span>
+                  <span className="text-[11px]">
+                    {themeMode === 'illustrator' ? 'Abu-Abu Ai' : themeMode === 'dark' ? 'Gelap' : 'Terang'}
+                  </span>
                 </button>
                 <button
                   type="button"
@@ -1869,8 +1885,8 @@ export const TopBar: React.FC<TopBarProps> = ({
         </nav>
       </div>
 
-      {/* Center: Document Title */}
-      <div className="hidden lg:flex items-center gap-2 min-w-0">
+      {/* Center: Document Title (2xl+ since ControlBar already displays full doc tabs) */}
+      <div className="hidden 2xl:flex flex-1 justify-center items-center gap-2 min-w-0 overflow-hidden">
         {editingTitle ? (
           <input
             aria-label="Nama Dokumen"
@@ -1905,22 +1921,22 @@ export const TopBar: React.FC<TopBarProps> = ({
       </div>
 
       {/* Right: Undo/Redo, Search, Theme, Zoom, Open & Export */}
-      <div className="flex items-center gap-1.5 shrink-0">
+      <div className="flex items-center gap-1 shrink-0">
         {onOpenCommandSearch && (
           <button
             type="button"
             aria-label="Pencarian Perintah (Ctrl+K)"
             title="Cari Alat & Perintah (Ctrl+K)"
             onClick={onOpenCommandSearch}
-            className="hidden xl:flex items-center gap-1.5 px-2 py-1 rounded-md bg-[#141518] border border-[#32353D] hover:border-[#60A5FA] text-[11px] text-[#9CA3AF] hover:text-white transition-colors"
+            className="hidden xl:flex items-center gap-1.5 px-2 py-1 rounded-md bg-[#141518] border border-[#32353D] hover:border-[#60A5FA] text-[11px] text-[#9CA3AF] hover:text-white transition-colors shrink-0 whitespace-nowrap"
           >
-            <Search className="w-3 h-3" />
+            <Search className="w-3 h-3 shrink-0" />
             <span>Cari...</span>
             <kbd className="text-[9px] px-1 rounded bg-[#25272C] text-[#D1D5DB] font-mono-num">Ctrl+K</kbd>
           </button>
         )}
 
-        <div className="hidden sm:flex items-center gap-0.5 mr-1">
+        <div className="hidden sm:flex items-center gap-0.5">
           <button
             type="button"
             aria-label="Undo"
@@ -1943,11 +1959,11 @@ export const TopBar: React.FC<TopBarProps> = ({
           </button>
         </div>
 
-        <div className="hidden sm:flex items-center bg-[#141518] border border-[#32353D] rounded-md px-1 py-0.5 mr-1">
+        <div className="hidden sm:flex items-center bg-[#141518] border border-[#32353D] rounded-md px-1 py-0.5">
           <button
             type="button"
             aria-label="Perkecil Zoom"
-            onClick={() => onZoomChange(Math.max(0.15, +(zoom - 0.15).toFixed(2)))}
+            onClick={() => onZoomChange(Math.max(0.05, +(zoom / 1.25).toFixed(3)))}
             className="p-1 text-[#9CA3AF] hover:text-white"
           >
             <ZoomOut className="w-3.5 h-3.5" />
@@ -1963,17 +1979,30 @@ export const TopBar: React.FC<TopBarProps> = ({
           <button
             type="button"
             aria-label="Perbesar Zoom"
-            onClick={() => onZoomChange(Math.min(4, +(zoom + 0.15).toFixed(2)))}
+            onClick={() => onZoomChange(Math.min(64, +(zoom * 1.25).toFixed(3)))}
             className="p-1 text-[#9CA3AF] hover:text-white"
           >
             <ZoomIn className="w-3.5 h-3.5" />
           </button>
         </div>
 
+        {onOpenAiVectorModal && (
+          <button
+            type="button"
+            onClick={onOpenAiVectorModal}
+            title="AI Vector Studio — Buat Ilustrasi & Ikon Vektor"
+            className="px-2 py-1.5 rounded-md bg-[#25272C] hover:bg-[#32353D] border border-[#3B3F4A] text-xs font-medium text-[#F3F4F6] flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0"
+          >
+            <Sparkles className="w-3.5 h-3.5 text-[#F59E0B]" />
+            <span className="hidden xl:inline">AI Vector</span>
+          </button>
+        )}
+
         {onOpenCloudModal && (
           <button
             type="button"
             onClick={() => onOpenCloudModal(collabConnected ? 'collab' : 'cloudSync')}
+            aria-label="Cloud Sync & Kolaborasi Live"
             title={
               collabConnected
                 ? `Kolaborasi Live Aktif (${collabParticipantCount} pengguna)`
@@ -1981,14 +2010,14 @@ export const TopBar: React.FC<TopBarProps> = ({
                   ? `Cloud Sync (${cloudUserEmail}) & Kolaborasi`
                   : 'Cloud Sync, Aset Bersama & Kolaborasi Live'
             }
-            className={`px-2.5 py-1.5 rounded-md border text-xs font-medium flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0 ${
+            className={`px-2 py-1.5 rounded-md border text-xs font-medium flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0 ${
               collabConnected
                 ? 'bg-emerald-500/15 border-emerald-500/50 text-emerald-300 hover:bg-emerald-500/25'
                 : 'bg-[#25272C] hover:bg-[#32353D] border-[#3B3F4A] text-[#F3F4F6]'
             }`}
           >
             <Cloud className={`w-3.5 h-3.5 ${collabConnected ? 'text-emerald-400' : 'text-[#38BDF8]'}`} />
-            <span className="hidden xl:inline">
+            <span className="hidden 2xl:inline">
               {collabConnected
                 ? `Live (${collabParticipantCount})`
                 : cloudUserEmail
@@ -2002,28 +2031,31 @@ export const TopBar: React.FC<TopBarProps> = ({
           <button
             type="button"
             onClick={() => onOpenPrintSetup('setup')}
+            aria-label="Setup Cetak & Profil Warna ICC"
             title="Setup Cetak, Profil Warna ICC & Preflight"
-            className="px-2.5 py-1.5 rounded-md bg-[#25272C] hover:bg-[#32353D] border border-[#3B3F4A] text-xs font-medium text-[#F3F4F6] flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0"
+            className="px-2 py-1.5 rounded-md bg-[#25272C] hover:bg-[#32353D] border border-[#3B3F4A] text-xs font-medium text-[#F3F4F6] flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0"
           >
             <Printer className="w-3.5 h-3.5 text-[#38BDF8]" />
-            <span className="hidden xl:inline">Cetak &amp; ICC</span>
+            <span className="hidden 2xl:inline">Cetak &amp; ICC</span>
           </button>
         )}
 
         <button
           type="button"
           onClick={onOpenFileModal}
-          className="px-3 py-1.5 rounded-md bg-[#25272C] hover:bg-[#32353D] border border-[#3B3F4A] text-xs font-medium text-[#F3F4F6] flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0"
+          aria-label="Buka File"
+          title="Buka File (.AI, .SVG, .PDF, .EPS, .PSD)"
+          className="px-2 sm:px-2.5 py-1.5 rounded-md bg-[#25272C] hover:bg-[#32353D] border border-[#3B3F4A] text-xs font-medium text-[#F3F4F6] flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0"
         >
           <FolderOpen className="w-3.5 h-3.5 text-[#FF9A00]" />
-          <span>Buka File</span>
+          <span className="hidden sm:inline">Buka File</span>
           <ChevronDown className="w-3 h-3 opacity-60 hidden sm:inline" />
         </button>
 
         <button
           type="button"
           onClick={onOpenExportModal}
-          className="px-3 py-1.5 rounded-md bg-[#2F80ED] hover:bg-[#2563EB] text-xs font-medium text-white flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0"
+          className="px-2.5 py-1.5 rounded-md bg-[#2F80ED] hover:bg-[#2563EB] text-xs font-medium text-white flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0"
         >
           <Download className="w-3.5 h-3.5" />
           <span>Ekspor</span>
@@ -2032,12 +2064,22 @@ export const TopBar: React.FC<TopBarProps> = ({
         {onToggleThemeMode && (
           <button
             type="button"
-            aria-label="Ganti Tema Gelap / Terang"
-            title={themeMode === 'dark' ? 'Beralih ke Mode Terang' : 'Beralih ke Mode Gelap'}
+            aria-label="Ganti Tema Studio"
+            title={
+              themeMode === 'illustrator'
+                ? 'Tema Abu-Abu Ai (Klik untuk Gelap Pekat)'
+                : themeMode === 'dark'
+                ? 'Tema Gelap (Klik untuk Terang)'
+                : 'Tema Terang (Klik untuk Abu-Abu Ai)'
+            }
             onClick={onToggleThemeMode}
             className="hidden md:flex p-1.5 rounded-md bg-[#25272C] hover:bg-[#32353D] border border-[#32353D] text-[#E5E7EB]"
           >
-            {themeMode === 'dark' ? <Sun className="w-3.5 h-3.5 text-amber-400" /> : <Moon className="w-3.5 h-3.5 text-sky-400" />}
+            {themeMode === 'light' ? (
+              <Moon className="w-3.5 h-3.5 text-sky-400" />
+            ) : (
+              <Sun className={`w-3.5 h-3.5 ${themeMode === 'illustrator' ? 'text-[#FF9A00]' : 'text-amber-400'}`} />
+            )}
           </button>
         )}
 

@@ -51,80 +51,285 @@
   background-position: 0 0, 0 4px, 4px -4px, -4px 0;
 }
 
-/* Light Studio Mode (when html lacks .dark) */
-html:not(.dark) body,
-html:not(.dark) .studio-shell {
+/* =========================================================================
+   ADOBE ILLUSTRATOR MEDIUM GRAY THEME (html.theme-illustrator)
+   Palet resmi Illustrator CC: #535353 panel/bar, #383838 tab/border, #606060 kanvas
+   ========================================================================= */
+html.theme-illustrator body,
+html.theme-illustrator .studio-shell {
+  background-color: #535353 !important;
+  color: #EAEAEA !important;
+}
+
+html.theme-illustrator ::-webkit-scrollbar-thumb {
+  background: #6B6B6B;
+}
+
+html.theme-illustrator ::-webkit-scrollbar-thumb:hover {
+  background: #848484;
+}
+
+/* Top Bar, Control Bar, ToolRail, Right Inspector, Footer */
+html.theme-illustrator header,
+html.theme-illustrator .controlbar-shell,
+html.theme-illustrator .controlbar-options,
+html.theme-illustrator aside {
+  background-color: #535353 !important;
+  border-color: #383838 !important;
+  color: #E8E8E8 !important;
+}
+
+/* Document Tab Strip (recessed darker charcoal strip just like Ai) */
+html.theme-illustrator .controlbar-tabs {
+  background-color: #3B3B3B !important;
+  border-color: #313131 !important;
+}
+
+html.theme-illustrator .controlbar-tab-active {
+  background-color: #535353 !important;
+  border-color: #323232 !important;
+  color: #F5F5F5 !important;
+}
+
+html.theme-illustrator .controlbar-tab-idle {
+  background-color: #3B3B3B !important;
+  color: #B8B8B8 !important;
+}
+
+html.theme-illustrator .controlbar-tab-idle:hover {
+  background-color: #464646 !important;
+  color: #F0F0F0 !important;
+}
+
+/* Footer status bar */
+html.theme-illustrator footer {
+  background-color: #484848 !important;
+  border-color: #353535 !important;
+  color: #D4D4D4 !important;
+}
+
+/* Main Workspace / Pasteboard (#606060) */
+html.theme-illustrator main,
+html.theme-illustrator main > div.bg-\[\#141518\] {
+  background-color: #606060 !important;
+}
+
+/* Rulers on canvas */
+html.theme-illustrator main .bg-\[\#1C1D21\] {
+  background-color: #4A4A4A !important;
+  border-color: #383838 !important;
+}
+
+/* Floating HUDs & menus on canvas */
+html.theme-illustrator main .bg-\[\#141518\]\/95,
+html.theme-illustrator main .bg-\[\#1C1D21\]\/95,
+html.theme-illustrator main .bg-\[\#23252B\] {
+  background-color: #424242 !important;
+  border-color: #323232 !important;
+  color: #F2F2F2 !important;
+}
+
+/* Dropdown menus, sub-cards, & recessed surfaces */
+html.theme-illustrator header .bg-\[\#23252B\],
+html.theme-illustrator aside .bg-\[\#23252B\],
+html.theme-illustrator aside .bg-\[\#1C1D21\],
+html.theme-illustrator aside .bg-\[\#18191D\],
+html.theme-illustrator aside .bg-\[\#141518\] {
+  background-color: #464646 !important;
+  border-color: #383838 !important;
+}
+
+/* Inputs, Selects & Textareas inside chrome & modals */
+html.theme-illustrator header .bg-\[\#141518\],
+html.theme-illustrator .controlbar-shell .bg-\[\#141518\],
+html.theme-illustrator footer .bg-\[\#141518\],
+html.theme-illustrator aside input:not([type="color"]):not([type="range"]):not([type="checkbox"]),
+html.theme-illustrator aside select,
+html.theme-illustrator aside textarea,
+html.theme-illustrator .controlbar-shell input:not([type="color"]),
+html.theme-illustrator .controlbar-shell select,
+html.theme-illustrator footer select {
+  background-color: #3B3B3B !important;
+  border-color: #303030 !important;
+  color: #F2F2F2 !important;
+}
+
+/* Buttons inside bars & panels */
+html.theme-illustrator header .bg-\[\#25272C\],
+html.theme-illustrator .controlbar-shell .bg-\[\#25272C\],
+html.theme-illustrator aside .bg-\[\#25272C\],
+html.theme-illustrator aside .bg-\[\#2A2D34\] {
+  background-color: #474747 !important;
+  border-color: #383838 !important;
+  color: #EBEBEB !important;
+}
+
+html.theme-illustrator header .bg-\[\#25272C\]:hover,
+html.theme-illustrator .controlbar-shell .bg-\[\#25272C\]:hover,
+html.theme-illustrator aside .bg-\[\#25272C\]:hover {
+  background-color: #5C5C5C !important;
+}
+
+/* Active Tool button on ToolRail (Adobe recessed charcoal tile) */
+html.theme-illustrator aside[aria-label="Alat Menggambar Vektor"] button[aria-pressed="true"] {
+  background-color: #363636 !important;
+  box-shadow: inset 0 1px 2px rgba(0, 0, 0, 0.45), 0 0 0 1px #2D2D2D;
+  color: #FFFFFF !important;
+}
+
+html.theme-illustrator aside[aria-label="Alat Menggambar Vektor"] button[aria-pressed="false"] {
+  color: #DCDCDC !important;
+}
+
+html.theme-illustrator aside[aria-label="Alat Menggambar Vektor"] button[aria-pressed="false"]:hover {
+  background-color: #464646 !important;
+  color: #FFFFFF !important;
+}
+
+/* Crisp readable labels on #535353 */
+html.theme-illustrator aside .text-\[\#9CA3AF\],
+html.theme-illustrator header .text-\[\#9CA3AF\],
+html.theme-illustrator .controlbar-shell .text-\[\#9CA3AF\],
+html.theme-illustrator footer .text-\[\#9CA3AF\],
+html.theme-illustrator aside .text-\[\#6B7280\] {
+  color: #C7C7C7 !important;
+}
+
+html.theme-illustrator aside .border-\[\#32353D\],
+html.theme-illustrator aside .border-\[\#2A2D34\],
+html.theme-illustrator header .border-\[\#32353D\],
+html.theme-illustrator .controlbar-shell .border-\[\#32353D\],
+html.theme-illustrator .controlbar-shell .bg-\[\#32353D\] {
+  border-color: #3B3B3B !important;
+}
+
+/* Modals matching Adobe Neutral Gray */
+html.theme-illustrator div.fixed.inset-0 > div.bg-\[\#1C1D22\],
+html.theme-illustrator div.fixed.inset-0 > div.bg-\[\#1E2025\],
+html.theme-illustrator div.fixed.inset-0 > div.bg-\[\#18191D\] {
+  background-color: #4E4E4E !important;
+  border-color: #363636 !important;
+  color: #EFEFEF !important;
+}
+
+html.theme-illustrator div.fixed.inset-0 .bg-\[\#17181C\],
+html.theme-illustrator div.fixed.inset-0 .bg-\[\#141518\] {
+  background-color: #3D3D3D !important;
+  border-color: #313131 !important;
+}
+
+html.theme-illustrator div.fixed.inset-0 .bg-\[\#23252B\],
+html.theme-illustrator div.fixed.inset-0 .bg-\[\#25272C\] {
+  background-color: #454545 !important;
+  border-color: #373737 !important;
+}
+
+html.theme-illustrator div.fixed.inset-0 input:not([type="color"]):not([type="range"]):not([type="checkbox"]),
+html.theme-illustrator div.fixed.inset-0 select,
+html.theme-illustrator div.fixed.inset-0 textarea {
+  background-color: #383838 !important;
+  border-color: #2D2D2D !important;
+  color: #F3F3F3 !important;
+}
+
+/* =========================================================================
+   LIGHT STUDIO MODE (html.theme-light)
+   ========================================================================= */
+html.theme-light body,
+html.theme-light .studio-shell {
   background-color: #E5E7EB !important;
   color: #111827 !important;
 }
 
-html:not(.dark) header,
-html:not(.dark) aside,
-html:not(.dark) footer,
-html:not(.dark) [role="dialog"] > div {
+html.theme-light header,
+html.theme-light aside,
+html.theme-light footer,
+html.theme-light .controlbar-shell,
+html.theme-light .controlbar-options,
+html.theme-light [role="dialog"] > div {
   background-color: #F3F4F6 !important;
   border-color: #D1D5DB !important;
   color: #111827 !important;
 }
 
-html:not(.dark) header nav,
-html:not(.dark) header button,
-html:not(.dark) aside button,
-html:not(.dark) aside label,
-html:not(.dark) footer,
-html:not(.dark) [role="dialog"] label,
-html:not(.dark) [role="dialog"] h2,
-html:not(.dark) [role="dialog"] p {
+html.theme-light .controlbar-tabs {
+  background-color: #E5E7EB !important;
+  border-color: #D1D5DB !important;
+}
+
+html.theme-light .controlbar-tab-active {
+  background-color: #F3F4F6 !important;
+  border-color: #D1D5DB !important;
+  color: #111827 !important;
+}
+
+html.theme-light .controlbar-tab-idle {
+  background-color: #E5E7EB !important;
+  color: #4B5563 !important;
+}
+
+html.theme-light header nav,
+html.theme-light header button,
+html.theme-light aside button,
+html.theme-light aside label,
+html.theme-light footer,
+html.theme-light [role="dialog"] label,
+html.theme-light [role="dialog"] h2,
+html.theme-light [role="dialog"] p {
   color: #1F2937;
 }
 
-html:not(.dark) header .bg-\[\#23252B\],
-html:not(.dark) aside .bg-\[\#23252B\],
-html:not(.dark) [role="dialog"] .bg-\[\#23252B\] {
+html.theme-light header .bg-\[\#23252B\],
+html.theme-light aside .bg-\[\#23252B\],
+html.theme-light [role="dialog"] .bg-\[\#23252B\] {
   background-color: #FFFFFF !important;
   border-color: #D1D5DB !important;
   color: #111827 !important;
 }
 
-html:not(.dark) header .bg-\[\#141518\],
-html:not(.dark) aside .bg-\[\#141518\],
-html:not(.dark) footer .bg-\[\#141518\],
-html:not(.dark) [role="dialog"] .bg-\[\#141518\],
-html:not(.dark) aside input,
-html:not(.dark) aside select,
-html:not(.dark) footer select,
-html:not(.dark) [role="dialog"] input,
-html:not(.dark) [role="dialog"] select {
+html.theme-light header .bg-\[\#141518\],
+html.theme-light aside .bg-\[\#141518\],
+html.theme-light footer .bg-\[\#141518\],
+html.theme-light .controlbar-shell .bg-\[\#141518\],
+html.theme-light [role="dialog"] .bg-\[\#141518\],
+html.theme-light aside input:not([type="color"]):not([type="range"]):not([type="checkbox"]),
+html.theme-light aside select,
+html.theme-light footer select,
+html.theme-light .controlbar-shell input:not([type="color"]),
+html.theme-light .controlbar-shell select,
+html.theme-light [role="dialog"] input:not([type="color"]):not([type="range"]):not([type="checkbox"]),
+html.theme-light [role="dialog"] select {
   background-color: #FFFFFF !important;
   border-color: #CBD5E1 !important;
   color: #111827 !important;
 }
 
-html:not(.dark) header .bg-\[\#25272C\],
-html:not(.dark) aside .bg-\[\#25272C\],
-html:not(.dark) aside .bg-\[\#2A2D34\] {
+html.theme-light header .bg-\[\#25272C\],
+html.theme-light .controlbar-shell .bg-\[\#25272C\],
+html.theme-light aside .bg-\[\#25272C\],
+html.theme-light aside .bg-\[\#2A2D34\] {
   background-color: #E5E7EB !important;
   border-color: #CBD5E1 !important;
   color: #111827 !important;
 }
 
-html:not(.dark) aside .text-white,
-html:not(.dark) header .text-white,
-html:not(.dark) footer .text-white,
-html:not(.dark) [role="dialog"] .text-white {
+html.theme-light aside .text-white,
+html.theme-light header .text-white,
+html.theme-light footer .text-white,
+html.theme-light [role="dialog"] .text-white {
   color: #111827 !important;
 }
 
-html:not(.dark) aside .bg-\[\#2F80ED\],
-html:not(.dark) header .bg-\[\#2F80ED\],
-html:not(.dark) [role="dialog"] .bg-\[\#2F80ED\] {
+html.theme-light aside .bg-\[\#2F80ED\],
+html.theme-light header .bg-\[\#2F80ED\],
+html.theme-light [role="dialog"] .bg-\[\#2F80ED\] {
   color: #FFFFFF !important;
 }
 
-html:not(.dark) main {
+html.theme-light main {
   background-color: #E2E8F0 !important;
 }
 
-html:not(.dark) main .bg-\[\#141518\] {
+html.theme-light main .bg-\[\#141518\] {
   background-color: #CBD5E1 !important;
 }

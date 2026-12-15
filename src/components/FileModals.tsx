@@ -193,6 +193,8 @@ interface ExportModalProps {
   isOpen: boolean;
   onClose: () => void;
   title: string;
+  artboardWidth?: number;
+  artboardHeight?: number;
   onExport: (
     format: ExportFormatId,
     scale?: number,
@@ -204,18 +206,60 @@ export const ExportModal: React.FC<ExportModalProps> = ({
   isOpen,
   onClose,
   title,
+  artboardWidth = 800,
+  artboardHeight = 600,
   onExport,
 }) => {
-  const [rasterScale, setRasterScale] = useState(2);
+  const [dpi, setDpi] = useState<72 | 150 | 300 | 600>(150);
+  const [useCustomSize, setUseCustomSize] = useState(false);
+  const [customWidthPx, setCustomWidthPx] = useState(Math.round(artboardWidth * 2));
+  const [customHeightPx, setCustomHeightPx] = useState(Math.round(artboardHeight * 2));
+  const [lockAspect, setLockAspect] = useState(true);
+  const [transparentBg, setTransparentBg] = useState(true);
   const [includePrintMarks, setIncludePrintMarks] = useState(false);
+  const [outlineTextInPdf, setOutlineTextInPdf] = useState(false);
   const [pdfxStandard, setPdfxStandard] = useState<'PDF/X-1a:2001' | 'PDF/X-4'>('PDF/X-1a:2001');
   const [pltCutOnly, setPltCutOnly] = useState(false);
   if (!isOpen) return null;
+
+  const effectiveScale = +(dpi / 72).toFixed(4);
+  const outWidthPx = useCustomSize
+    ? Math.max(1, Math.round(customWidthPx))
+    : Math.max(1, Math.round(artboardWidth * effectiveScale));
+  const outHeightPx = useCustomSize
+    ? Math.max(1, Math.round(customHeightPx))
+    : Math.max(1, Math.round(artboardHeight * effectiveScale));
 
   const printOpts: PrintExportOptions = {
     includePrintMarks,
     includeBleed: includePrintMarks,
     pltCutOnly,
+    outlineTextInPdf,
+    dpi,
+  };
+
+  const rasterOpts: PrintExportOptions = {
+    ...printOpts,
+    transparentBg,
+    dpi,
+    customWidthPx: useCustomSize ? outWidthPx : undefined,
+    customHeightPx: useCustomSize ? outHeightPx : undefined,
+  };
+
+  const handleWidthChange = (nextW: number) => {
+    const clamped = Math.max(1, Math.round(nextW || 1));
+    setCustomWidthPx(clamped);
+    if (lockAspect && artboardWidth > 0) {
+      setCustomHeightPx(Math.max(1, Math.round((clamped * artboardHeight) / artboardWidth)));
+    }
+  };
+
+  const handleHeightChange = (nextH: number) => {
+    const clamped = Math.max(1, Math.round(nextH || 1));
+    setCustomHeightPx(clamped);
+    if (lockAspect && artboardHeight > 0) {
+      setCustomWidthPx(Math.max(1, Math.round((clamped * artboardWidth) / artboardHeight)));
+    }
   };
 
   return (
@@ -242,31 +286,45 @@ export const ExportModal: React.FC<ExportModalProps> = ({
         </div>
 
         <div className="p-5 space-y-2.5 overflow-y-auto">
-          <label className="flex items-center justify-between gap-2 p-2.5 rounded-lg bg-[#18191D] border border-[#32353D] cursor-pointer">
-            <div className="flex items-center gap-2.5">
-              <Printer className="w-4 h-4 text-[#FF9A00]" />
-              <div>
-                <div className="text-xs font-medium text-white">
-                  Mode Siap Cetak (Bleed + Crop Marks + Registration + Color Bars)
-                </div>
-                <div className="text-[10px] text-[#9CA3AF]">
-                  Menambahkan margin bleed &amp; tanda potong ke PDF, PDF/X, AI, dan SVG
+          <div className="rounded-lg bg-[#18191D] border border-[#32353D] p-2.5 space-y-2">
+            <label className="flex items-center justify-between gap-2 cursor-pointer">
+              <div className="flex items-center gap-2.5">
+                <Printer className="w-4 h-4 text-[#FF9A00]" />
+                <div>
+                  <div className="text-xs font-medium text-white">
+                    Mode Siap Cetak (Bleed + Crop Marks + Registration + Color Bars)
+                  </div>
+                  <div className="text-[10px] text-[#9CA3AF]">
+                    Menambahkan margin bleed &amp; tanda potong ke PDF, PDF/X, AI, dan SVG
+                  </div>
                 </div>
               </div>
-            </div>
-            <input
-              type="checkbox"
-              aria-label="Mode Siap Cetak"
-              checked={includePrintMarks}
-              onChange={(e) => setIncludePrintMarks(e.target.checked)}
-              className="accent-[#2F80ED] w-4 h-4"
-            />
-          </label>
+              <input
+                type="checkbox"
+                aria-label="Mode Siap Cetak"
+                checked={includePrintMarks}
+                onChange={(e) => setIncludePrintMarks(e.target.checked)}
+                className="accent-[#2F80ED] w-4 h-4"
+              />
+            </label>
+            <label className="flex items-center justify-between gap-2 pt-1.5 border-t border-[#2A2D34] cursor-pointer">
+              <span className="text-[11px] text-[#D1D5DB]">
+                Konversi Teks ke Kurva Outline di PDF / PDF-X / AI
+              </span>
+              <input
+                type="checkbox"
+                aria-label="Konversi Teks ke Kurva Outline"
+                checked={outlineTextInPdf}
+                onChange={(e) => setOutlineTextInPdf(e.target.checked)}
+                className="accent-[#2F80ED] w-3.5 h-3.5"
+              />
+            </label>
+          </div>
 
           <button
             type="button"
             onClick={() => {
-              onExport('ai', 2, printOpts);
+              onExport('ai', effectiveScale, printOpts);
               onClose();
             }}
             className="w-full p-3 rounded-lg bg-[#23252B] hover:bg-[#2B2E36] border border-[#32353D] hover:border-[#FF9A00]/60 flex items-center justify-between text-left transition-colors"
@@ -289,7 +347,7 @@ export const ExportModal: React.FC<ExportModalProps> = ({
             <button
               type="button"
               onClick={() => {
-                onExport('svg', 2, printOpts);
+                onExport('svg', effectiveScale, printOpts);
                 onClose();
               }}
               className="p-3 rounded-lg bg-[#23252B] hover:bg-[#2B2E36] border border-[#32353D] hover:border-[#2F80ED]/60 flex items-center justify-between text-left transition-colors"
@@ -309,7 +367,7 @@ export const ExportModal: React.FC<ExportModalProps> = ({
             <button
               type="button"
               onClick={() => {
-                onExport('eps', 2, printOpts);
+                onExport('eps', effectiveScale, printOpts);
                 onClose();
               }}
               className="p-3 rounded-lg bg-[#23252B] hover:bg-[#2B2E36] border border-[#32353D] hover:border-purple-500/60 flex items-center justify-between text-left transition-colors"
@@ -331,7 +389,7 @@ export const ExportModal: React.FC<ExportModalProps> = ({
             <button
               type="button"
               onClick={() => {
-                onExport('pdf', 2, printOpts);
+                onExport('pdf', effectiveScale, printOpts);
                 onClose();
               }}
               className="p-3 rounded-lg bg-[#23252B] hover:bg-[#2B2E36] border border-[#32353D] hover:border-rose-500/60 flex items-center justify-between text-left transition-colors"
@@ -342,7 +400,7 @@ export const ExportModal: React.FC<ExportModalProps> = ({
                 </div>
                 <div>
                   <div className="text-xs font-medium text-white">Vektor PDF (.pdf)</div>
-                  <div className="text-[10px] text-[#9CA3AF]">Bezier 1.4 multi-halaman</div>
+                  <div className="text-[10px] text-[#9CA3AF]">Gradien, opacity &amp; multi-halaman</div>
                 </div>
               </div>
               <Download className="w-3.5 h-3.5 text-[#9CA3AF]" />
@@ -369,7 +427,7 @@ export const ExportModal: React.FC<ExportModalProps> = ({
               <button
                 type="button"
                 onClick={() => {
-                  onExport('pdfx', 2, { ...printOpts, pdfxStandard });
+                  onExport('pdfx', effectiveScale, { ...printOpts, pdfxStandard });
                   onClose();
                 }}
                 className="px-2.5 py-1.5 rounded bg-rose-600 hover:bg-rose-500 text-[11px] font-medium text-white shrink-0"
@@ -414,7 +472,7 @@ export const ExportModal: React.FC<ExportModalProps> = ({
                 <button
                   type="button"
                   onClick={() => {
-                    onExport('plt', 2, printOpts);
+                    onExport('plt', effectiveScale, printOpts);
                     onClose();
                   }}
                   className="px-2.5 py-1.5 rounded bg-[#E11D48] hover:bg-[#BE123C] text-[11px] font-medium text-white shrink-0"
@@ -434,57 +492,129 @@ export const ExportModal: React.FC<ExportModalProps> = ({
             </div>
           </div>
 
-          <div className="p-3 rounded-lg bg-[#23252B] border border-[#32353D] flex flex-wrap items-center justify-between gap-2.5">
-            <div className="flex items-center gap-3">
-              <div className="w-9 h-9 rounded-md bg-[#132A23] border border-emerald-500/40 flex items-center justify-center text-emerald-400 shrink-0">
-                <FileImage className="w-4 h-4" />
+          <div className="p-3 rounded-lg bg-[#23252B] border border-[#32353D] space-y-2.5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2.5">
+                <div className="w-9 h-9 rounded-md bg-[#132A23] border border-emerald-500/40 flex items-center justify-center text-emerald-400 shrink-0">
+                  <FileImage className="w-4 h-4" />
+                </div>
+                <div>
+                  <div className="text-sm font-medium text-white">Gambar Raster (PNG / JPG / TIFF)</div>
+                  <div className="text-[11px] text-[#9CA3AF] font-mono-num">
+                    Output: {outWidthPx} × {outHeightPx} px · {dpi} DPI
+                  </div>
+                </div>
               </div>
-              <div>
-                <div className="text-sm font-medium text-white">Gambar Raster (PNG / JPG / TIFF)</div>
-                <div className="text-xs text-[#9CA3AF]">Ekspor resolusi tinggi dari artboard aktif</div>
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => {
+                    onExport('png', effectiveScale, rasterOpts);
+                    onClose();
+                  }}
+                  className="px-2.5 py-1.5 rounded bg-[#2F80ED] hover:bg-[#2563EB] text-xs font-medium text-white"
+                >
+                  PNG
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    onExport('jpg', effectiveScale, { ...rasterOpts, transparentBg: false });
+                    onClose();
+                  }}
+                  className="px-2.5 py-1.5 rounded bg-emerald-600 hover:bg-emerald-500 text-xs font-medium text-white"
+                >
+                  JPG
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    onExport('tiff', effectiveScale, rasterOpts);
+                    onClose();
+                  }}
+                  className="px-2.5 py-1.5 rounded bg-indigo-600 hover:bg-indigo-500 text-xs font-medium text-white"
+                >
+                  TIFF
+                </button>
               </div>
             </div>
-            <div className="flex items-center gap-1.5">
-              <select
-                aria-label="Skala Ekspor Raster"
-                value={rasterScale}
-                onChange={(e) => setRasterScale(Number(e.target.value))}
-                className="bg-[#141518] border border-[#32353D] rounded px-2 py-1 text-xs font-mono-num text-white"
-              >
-                <option value={1}>1x</option>
-                <option value={2}>2x</option>
-                <option value={3}>3x</option>
-              </select>
-              <button
-                type="button"
-                onClick={() => {
-                  onExport('png', rasterScale);
-                  onClose();
-                }}
-                className="px-2.5 py-1.5 rounded bg-[#2F80ED] hover:bg-[#2563EB] text-xs font-medium text-white"
-              >
-                PNG
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  onExport('jpg', rasterScale);
-                  onClose();
-                }}
-                className="px-2.5 py-1.5 rounded bg-emerald-600 hover:bg-emerald-500 text-xs font-medium text-white"
-              >
-                JPG
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  onExport('tiff', rasterScale);
-                  onClose();
-                }}
-                className="px-2.5 py-1.5 rounded bg-indigo-600 hover:bg-indigo-500 text-xs font-medium text-white"
-              >
-                TIFF
-              </button>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 pt-2 border-t border-[#32353D] text-[11px]">
+              <div className="flex items-center gap-1.5">
+                <span className="text-[#9CA3AF] shrink-0">DPI:</span>
+                {([72, 150, 300, 600] as const).map((presetDpi) => (
+                  <button
+                    key={presetDpi}
+                    type="button"
+                    onClick={() => {
+                      setDpi(presetDpi);
+                      setUseCustomSize(false);
+                    }}
+                    className={`px-2 py-0.5 rounded font-mono-num border ${
+                      dpi === presetDpi && !useCustomSize
+                        ? 'bg-[#2F80ED]/25 border-[#2F80ED] text-white'
+                        : 'bg-[#141518] border-[#32353D] text-[#D1D5DB]'
+                    }`}
+                  >
+                    {presetDpi}
+                  </button>
+                ))}
+              </div>
+              <label className="flex items-center justify-end gap-1.5 text-[#D1D5DB] cursor-pointer">
+                <input
+                  type="checkbox"
+                  aria-label="Latar Transparan PNG/TIFF"
+                  checked={transparentBg}
+                  onChange={(e) => setTransparentBg(e.target.checked)}
+                  className="accent-[#2F80ED] w-3.5 h-3.5"
+                />
+                <span>Latar Transparan (PNG/TIFF)</span>
+              </label>
+            </div>
+
+            <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
+              <label className="flex items-center gap-1.5 text-[#D1D5DB] cursor-pointer">
+                <input
+                  type="checkbox"
+                  aria-label="Ukuran Piksel Kustom"
+                  checked={useCustomSize}
+                  onChange={(e) => setUseCustomSize(e.target.checked)}
+                  className="accent-[#2F80ED] w-3.5 h-3.5"
+                />
+                <span>Dimensi Kustom (px)</span>
+              </label>
+              {useCustomSize && (
+                <div className="flex items-center gap-1.5">
+                  <input
+                    aria-label="Lebar Ekspor (px)"
+                    type="number"
+                    min={1}
+                    max={16000}
+                    value={customWidthPx}
+                    onChange={(e) => handleWidthChange(Number(e.target.value))}
+                    className="w-20 bg-[#141518] border border-[#32353D] rounded px-2 py-0.5 font-mono-num text-white"
+                  />
+                  <span className="text-[#9CA3AF]">×</span>
+                  <input
+                    aria-label="Tinggi Ekspor (px)"
+                    type="number"
+                    min={1}
+                    max={16000}
+                    value={customHeightPx}
+                    onChange={(e) => handleHeightChange(Number(e.target.value))}
+                    className="w-20 bg-[#141518] border border-[#32353D] rounded px-2 py-0.5 font-mono-num text-white"
+                  />
+                  <label className="flex items-center gap-1 text-[10px] text-[#9CA3AF] cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={lockAspect}
+                      onChange={(e) => setLockAspect(e.target.checked)}
+                      className="accent-[#2F80ED]"
+                    />
+                    Kunci Rasio
+                  </label>
+                </div>
+              )}
             </div>
           </div>
 

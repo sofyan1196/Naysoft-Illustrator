@@ -1,6 +1,7 @@
 import polygonClipping from 'polygon-clipping';
 import {
   convertObjectToPath,
+  fitPolygonToCubicAnchors,
   getObjectBounds,
   round2,
   uid,
@@ -114,6 +115,30 @@ export function flattenObjectToPolygon(obj: VectorObject, curveSteps = 20): Poly
   return [outer, ...holes];
 }
 
+function ringAbsArea(ring: Ring): number {
+  if (!ring || ring.length < 3) return 0;
+  let sum = 0;
+  for (let i = 0; i < ring.length; i++) {
+    const a = ring[i];
+    const b = ring[(i + 1) % ring.length];
+    sum += a[0] * b[1] - b[0] * a[1];
+  }
+  return Math.abs(sum) / 2;
+}
+
+function ringToCurveAnchors(ring: Ring): AnchorPoint[] {
+  if (!ring || ring.length < 3) return [];
+  const first = ring[0];
+  const last = ring[ring.length - 1];
+  const trimmed = Math.hypot(first[0] - last[0], first[1] - last[1]) < 0.01 ? ring.slice(0, -1) : ring;
+  if (trimmed.length < 3) return [];
+  return fitPolygonToCubicAnchors(
+    trimmed.map(([x, y]) => ({ x, y })),
+    true,
+    { errorTolerance: 0.9, cornerAngleDeg: 38, maxCornerEdgePx: 24 }
+  );
+}
+
 export function applyPathfinder(
   objects: VectorObject[],
   selectedIds: string[],
@@ -124,67 +149,146 @@ export function applyPathfinder(
     return { objects, newSelectedIds: selectedIds };
   }
 
-  const polys: Polygon[] = selected
-    .map((o) => flattenObjectToPolygon(o))
-    .filter((p) => p.length > 0 && p[0].length >= 4);
+  const paired = selected
+    .map((obj) => ({ obj, poly: flattenObjectToPolygon(obj) }))
+    .filter((p) => p.poly.length > 0 && p.poly[0].length >= 4);
 
-  if (polys.length < 2) {
+  if (paired.length < 2) {
     return { objects, newSelectedIds: selectedIds };
   }
 
-  let result: Polygon[] = [];
-  const [firstPoly, ...restPolys] = polys;
-
-  if (op === 'unite') {
-    result = polygonClipping.union(firstPoly, ...restPolys);
-  } else if (op === 'minus') {
-    result = polygonClipping.difference(firstPoly, ...restPolys);
-  } else if (op === 'intersect') {
-    result = restPolys.reduce<Polygon[]>(
-      (acc, poly) => (acc.length > 0 ? polygonClipping.intersection(acc[0], poly) : []),
-      [firstPoly]
-    );
-  } else if (op === 'exclude') {
-    result = polygonClipping.xor(firstPoly, ...restPolys);
-  }
-
-  const styleRef = op === 'minus' ? selected[0] : selected[selected.length - 1];
+  const polys: Polygon[] = paired.map((p) => p.poly);
   const firstSelIdx = objects.findIndex((o) => selectedIds.includes(o.id));
-
   const newPaths: VectorPath[] = [];
-  for (let i = 0; i < result.length; i++) {
-    const outerRing = result[i][0];
-    if (!outerRing || outerRing.length < 3) continue;
-    const cleaned = outerRing.slice(0, -1).map(([x, y]) => ({ x: round2(x), y: round2(y) }));
-    if (cleaned.length < 3) continue;
 
-    const holes: AnchorPoint[][] = result[i]
-      .slice(1)
-      .map((hr) => hr.slice(0, -1).map(([x, y]) => ({ x: round2(x), y: round2(y) })))
-      .filter((h) => h.length >= 3);
+  if (op === 'divide') {
+    let cells: Array<{ poly: Polygon; styleRef: VectorObject }> = [];
+    for (const { obj, poly } of paired.slice(0, 10)) {
+      if (ringAbsArea(poly[0]) < 2) continue;
+      if (cells.length === 0) {
+        cells.push({ poly, styleRef: obj });
+        continue;
+      }
+      const nextCells: Array<{ poly: Polygon; styleRef: VectorObject }> = [];
+      let newRemainder: Polygon[] = [poly];
+      for (const cell of cells) {
+        const inter = polygonClipping.intersection(cell.poly, poly).filter((p) => ringAbsArea(p[0]) > 2);
+        if (inter.length === 0) {
+          nextCells.push(cell);
+          continue;
+        }
+        for (const ip of inter) {
+          nextCells.push({ poly: ip, styleRef: obj });
+        }
+        for (const dp of polygonClipping.difference(cell.poly, poly)) {
+          if (ringAbsArea(dp[0]) > 2) nextCells.push({ poly: dp, styleRef: cell.styleRef });
+        }
+        const nextRem: Polygon[] = [];
+        for (const rem of newRemainder) {
+          for (const dn of polygonClipping.difference(rem, cell.poly)) {
+            if (ringAbsArea(dn[0]) > 2) nextRem.push(dn);
+          }
+        }
+        newRemainder = nextRem;
+      }
+      for (const rem of newRemainder) {
+        if (ringAbsArea(rem[0]) > 2) nextCells.push({ poly: rem, styleRef: obj });
+      }
+      cells = nextCells;
+    }
 
-    newPaths.push({
-      id: uid('pf'),
-      type: 'path',
-      name: `${styleRef.name} (${op})`,
-      points: cleaned,
-      holes: holes.length > 0 ? holes : undefined,
-      closed: true,
-      fill: styleRef.fill,
-      gradient: styleRef.gradient ?? null,
-      stroke: styleRef.stroke,
-      strokeWidth: styleRef.strokeWidth,
-      strokeDash: styleRef.strokeDash,
-      strokeCap: styleRef.strokeCap,
-      strokeJoin: styleRef.strokeJoin,
-      blendMode: styleRef.blendMode,
-      effects: styleRef.effects,
-      opacity: styleRef.opacity,
-      rotation: 0,
-      visible: true,
-      locked: false,
-      layerId: styleRef.layerId,
-    });
+    for (let i = 0; i < cells.length; i++) {
+      const { poly, styleRef } = cells[i];
+      const cleaned = ringToCurveAnchors(poly[0]);
+      if (cleaned.length < 3) continue;
+      const holes = poly.slice(1).map(ringToCurveAnchors).filter((h) => h.length >= 3);
+      newPaths.push({
+        id: uid('pf'),
+        type: 'path',
+        name: `${styleRef.name} (divide ${i + 1})`,
+        points: cleaned,
+        holes: holes.length > 0 ? holes : undefined,
+        fillRule: holes.length > 0 ? 'evenodd' : undefined,
+        closed: true,
+        fill: styleRef.fill,
+        gradient: styleRef.gradient ?? null,
+        stroke: styleRef.stroke,
+        strokeWidth: styleRef.strokeWidth,
+        strokeDash: styleRef.strokeDash,
+        strokeCap: styleRef.strokeCap,
+        strokeJoin: styleRef.strokeJoin,
+        blendMode: styleRef.blendMode,
+        effects: styleRef.effects,
+        opacity: styleRef.opacity,
+        rotation: 0,
+        visible: true,
+        locked: false,
+        layerId: styleRef.layerId,
+      });
+    }
+  } else {
+    let result: Polygon[] = [];
+    const [firstPoly, ...restPolys] = polys;
+
+    if (op === 'unite') {
+      result = polygonClipping.union(firstPoly, ...restPolys);
+    } else if (op === 'minus') {
+      result = polygonClipping.difference(firstPoly, ...restPolys);
+    } else if (op === 'minusBack') {
+      const backPoly = polys[polys.length - 1];
+      const earlierPolys = polys.slice(0, -1);
+      result = polygonClipping.difference(backPoly, ...earlierPolys);
+    } else if (op === 'intersect') {
+      result = restPolys.reduce<Polygon[]>(
+        (acc, poly) => (acc.length > 0 ? polygonClipping.intersection(acc[0], poly) : []),
+        [firstPoly]
+      );
+    } else if (op === 'exclude') {
+      result = polygonClipping.xor(firstPoly, ...restPolys);
+    }
+
+    const styleRef =
+      op === 'minus'
+        ? selected[0]
+        : op === 'minusBack'
+        ? selected[selected.length - 1]
+        : selected[selected.length - 1];
+
+    for (let i = 0; i < result.length; i++) {
+      const outerRing = result[i][0];
+      if (!outerRing || outerRing.length < 3) continue;
+      const cleaned = ringToCurveAnchors(outerRing);
+      if (cleaned.length < 3) continue;
+
+      const holes: AnchorPoint[][] = result[i]
+        .slice(1)
+        .map(ringToCurveAnchors)
+        .filter((h) => h.length >= 3);
+
+      newPaths.push({
+        id: uid('pf'),
+        type: 'path',
+        name: `${styleRef.name} (${op})`,
+        points: cleaned,
+        holes: holes.length > 0 ? holes : undefined,
+        fillRule: holes.length > 0 ? 'evenodd' : undefined,
+        closed: true,
+        fill: styleRef.fill,
+        gradient: styleRef.gradient ?? null,
+        stroke: styleRef.stroke,
+        strokeWidth: styleRef.strokeWidth,
+        strokeDash: styleRef.strokeDash,
+        strokeCap: styleRef.strokeCap,
+        strokeJoin: styleRef.strokeJoin,
+        blendMode: styleRef.blendMode,
+        effects: styleRef.effects,
+        opacity: styleRef.opacity,
+        rotation: 0,
+        visible: true,
+        locked: false,
+        layerId: styleRef.layerId,
+      });
+    }
   }
 
   const remaining = objects.filter((o) => !selectedIds.includes(o.id));
