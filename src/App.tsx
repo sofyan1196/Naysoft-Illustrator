@@ -168,7 +168,6 @@ import {
   uid,
 } from './vector/geometry';
 import {
-  expandAppearance,
   makeCompoundPath,
   outlineStroke,
   releaseCompoundPath,
@@ -263,6 +262,13 @@ import {
   loadCustomPlugins,
   saveCustomPlugins,
 } from './vector/pluginApi';
+import {
+  ILLUSTRATOR_DEFAULT_FILL,
+  ILLUSTRATOR_DEFAULT_STROKE,
+  ILLUSTRATOR_DEFAULT_STROKE_WIDTH,
+  applyDefaultColorsToObjects,
+  expandSelectionObjects,
+} from './vector/illustratorTools';
 import {
   DistributeMode,
   PowerDuplicateDelta,
@@ -481,9 +487,9 @@ export default function App() {
   );
   const [activeTool, setActiveTool] = useState<ToolId>('select');
 
-  const [activeFill, setActiveFill] = useState<string | null>('#2F80ED');
-  const [activeStroke, setActiveStroke] = useState<string | null>('#0F172A');
-  const [activeStrokeWidth, setActiveStrokeWidth] = useState<number>(2);
+  const [activeFill, setActiveFill] = useState<string | null>(ILLUSTRATOR_DEFAULT_FILL);
+  const [activeStroke, setActiveStroke] = useState<string | null>(ILLUSTRATOR_DEFAULT_STROKE);
+  const [activeStrokeWidth, setActiveStrokeWidth] = useState<number>(ILLUSTRATOR_DEFAULT_STROKE_WIDTH);
   const [activeColorTarget, setActiveColorTarget] = useState<'fill' | 'stroke'>('fill');
   const [eraserSize, setEraserSize] = useState<number>(14);
   const [eraserShape, setEraserShape] = useState<'circle' | 'square'>('circle');
@@ -589,10 +595,30 @@ export default function App() {
   const [shortcutModalOpen, setShortcutModalOpen] = useState(false);
   const [helpModalOpen, setHelpModalOpen] = useState(false);
   const [aboutModalOpen, setAboutModalOpen] = useState(false);
-  const [showSplash, setShowSplash] = useState(true);
+  const [showSplash, setShowSplash] = useState(() => {
+    try {
+      if (typeof window !== 'undefined') {
+        const sp = new URLSearchParams(window.location.search);
+        if (sp.get('autostart') === '1') return false;
+      }
+    } catch {
+      // ignore URL error
+    }
+    return true;
+  });
   const [showcaseGalleryOpen, setShowcaseGalleryOpen] = useState(false);
   const [tutorialTourOpen, setTutorialTourOpen] = useState(false);
-  const [showTourPrompt, setShowTourPrompt] = useState<boolean>(() => !hasCompletedTour());
+  const [showTourPrompt, setShowTourPrompt] = useState<boolean>(() => {
+    try {
+      if (typeof window !== 'undefined') {
+        const sp = new URLSearchParams(window.location.search);
+        if (sp.get('autostart') === '1') return false;
+      }
+    } catch {
+      // ignore URL error
+    }
+    return !hasCompletedTour();
+  });
   const [recoveryModalOpen, setRecoveryModalOpen] = useState(false);
   const [recoveryModalTab, setRecoveryModalTab] = useState<RecoveryModalTab>('recovery');
   const [printSignOpen, setPrintSignOpen] = useState(false);
@@ -615,6 +641,17 @@ export default function App() {
   const selectedIdsRef = useRef(selectedIds);
   selectedIdsRef.current = selectedIds;
   const lastCollabCursorRef = useRef<{ x: number | null; y: number | null }>({ x: null, y: null });
+  const penHistoryRef = useRef<{
+    undo: () => boolean;
+    redo: () => boolean;
+    canUndo: () => boolean;
+    canRedo: () => boolean;
+  } | null>(null);
+  const [penHistoryState, setPenHistoryState] = useState({
+    canUndo: false,
+    canRedo: false,
+    pointCount: 0,
+  });
   const [transformEachOpen, setTransformEachOpen] = useState(false);
   const [rotateModalOpen, setRotateModalOpen] = useState(false);
   const [rotatePivot, setRotatePivot] = useState<{ x: number; y: number } | null>(null);
@@ -1278,11 +1315,17 @@ export default function App() {
   );
 
   const handleUndo = useCallback(() => {
+    if (penHistoryRef.current?.canUndo() && penHistoryRef.current.undo()) {
+      return;
+    }
     if (activeHist.idx <= 0) return;
     handleJumpToHistory(activeHist.idx - 1);
   }, [activeHist.idx, handleJumpToHistory]);
 
   const handleRedo = useCallback(() => {
+    if (penHistoryRef.current?.canRedo() && penHistoryRef.current.redo()) {
+      return;
+    }
     if (activeHist.idx >= activeHist.stack.length - 1) return;
     handleJumpToHistory(activeHist.idx + 1);
   }, [activeHist.idx, activeHist.stack.length, handleJumpToHistory]);
@@ -1698,6 +1741,22 @@ export default function App() {
     [commitObjects, appendMacroStep]
   );
 
+  const handleCommitMoveCopy = useCallback(
+    (nextObjects: VectorObject[], newIds: string[], dx: number, dy: number) => {
+      powerDuplicateDeltaRef.current = {
+        dx,
+        dy,
+        dRotation: 0,
+        scaleX: 1,
+        scaleY: 1,
+      };
+      powerDuplicateSeedRef.current = { ids: newIds, baseObjects: nextObjects };
+      commitObjects(nextObjects, newIds, 'Duplikat Geser (Alt+Drag)');
+      appendMacroStep('duplicate', 'Duplikat Geser (Alt+Drag)', { dx, dy });
+    },
+    [commitObjects, appendMacroStep]
+  );
+
   const handleApplyRotateModal = useCallback(
     (angleDeg: number, pivot: { x: number; y: number }, copy: boolean) => {
       const base = rotatePreviewBaseObjectsRef.current ?? docRef.current.objects;
@@ -1830,12 +1889,15 @@ export default function App() {
 
   const handleExpandAppearance = useCallback(() => {
     if (selectedIds.length === 0) return;
-    const res = expandAppearance(doc.objects, selectedIds);
+    const res = expandSelectionObjects(doc.objects, selectedIds, {
+      symbols: docSymbols,
+      patterns: docPatterns,
+    });
     if (res.objects !== doc.objects) {
-      commitObjects(res.objects, res.newSelectedIds);
-      setNoticeBanner('Appearance diekspansi menjadi objek vektor independen.');
+      commitObjects(res.objects, res.newSelectedIds, 'Expand / Create Outlines');
+      setNoticeBanner(res.summary || 'Objek diekspansi menjadi path vektor independen.');
     }
-  }, [doc.objects, selectedIds, commitObjects]);
+  }, [doc.objects, selectedIds, docSymbols, docPatterns, commitObjects]);
 
   const handleSimplifyPath = useCallback(() => {
     let changed = false;
@@ -1969,7 +2031,7 @@ export default function App() {
         if (!selectedIds.includes(o.id) || o.type === 'text') return o;
         return {
           ...o,
-          stroke: o.stroke ?? activeStroke ?? '#111827',
+          stroke: o.stroke ?? activeStroke ?? ILLUSTRATOR_DEFAULT_STROKE,
           strokeWidth: Math.max(2, preset.size),
           brushMeta: createBrushStrokeMeta(preset),
         };
@@ -2010,7 +2072,7 @@ export default function App() {
         }
         return {
           ...o,
-          stroke: o.stroke ?? activeStroke ?? '#111827',
+          stroke: o.stroke ?? activeStroke ?? ILLUSTRATOR_DEFAULT_STROKE,
           strokeWidth: sw,
           widthProfile: profile,
         };
@@ -2618,10 +2680,16 @@ export default function App() {
   }, [activeFill, activeStroke, selectedIds, doc.objects, commitObjects]);
 
   const handleResetColors = useCallback(() => {
-    setActiveFill('#FFFFFF');
-    setActiveStroke('#000000');
-    setActiveStrokeWidth(2);
-  }, []);
+    setActiveFill(ILLUSTRATOR_DEFAULT_FILL);
+    setActiveStroke(ILLUSTRATOR_DEFAULT_STROKE);
+    setActiveStrokeWidth(ILLUSTRATOR_DEFAULT_STROKE_WIDTH);
+    if (selectedIds.length > 0) {
+      const next = applyDefaultColorsToObjects(doc.objects, selectedIds);
+      if (next !== doc.objects) {
+        commitObjects(next, undefined, 'Reset Warna Default (D)');
+      }
+    }
+  }, [selectedIds, doc.objects, commitObjects]);
 
   const handleClearActiveColor = useCallback(() => {
     if (activeColorTarget === 'fill') {
@@ -2952,7 +3020,7 @@ export default function App() {
 
   const handleApplyGradientPreset = useCallback(
     (gradient: GradientFill) => {
-      const fallbackHex = gradient.stops[0]?.color ?? '#2F80ED';
+      const fallbackHex = gradient.stops[0]?.color ?? '#FFFFFF';
       setActiveFill(fallbackHex);
       if (selectedIds.length > 0) {
         commitObjects(
@@ -4010,7 +4078,8 @@ export default function App() {
       const isInput =
         target instanceof HTMLInputElement ||
         target instanceof HTMLTextAreaElement ||
-        target instanceof HTMLSelectElement;
+        target instanceof HTMLSelectElement ||
+        Boolean(target?.isContentEditable);
       if (isInput) return;
 
       const meta = e.metaKey || e.ctrlKey;
@@ -4190,9 +4259,36 @@ export default function App() {
         return;
       }
       if (e.key === 'Delete' || e.key === 'Backspace') {
-        if (activeTool === 'direct' && selectedAnchor) {
+        if (activeTool === 'direct' && (selectedAnchors.length > 0 || selectedAnchor)) {
           e.preventDefault();
-          handleDeleteAnchor(selectedAnchor.objectId, selectedAnchor.pointIdx);
+          const targets =
+            selectedAnchors.length > 0
+              ? selectedAnchors
+              : selectedAnchor
+              ? [selectedAnchor]
+              : [];
+          if (targets.length === 1) {
+            handleDeleteAnchor(targets[0].objectId, targets[0].pointIdx);
+          } else if (targets.length > 1) {
+            const byObj = new Map<string, number[]>();
+            for (const a of targets) {
+              const arr = byObj.get(a.objectId) ?? [];
+              if (!arr.includes(a.pointIdx)) arr.push(a.pointIdx);
+              byObj.set(a.objectId, arr);
+            }
+            const next = doc.objects.map((o) => {
+              const idxs = byObj.get(o.id);
+              if (!idxs || o.type !== 'path') return o;
+              let curr = o;
+              for (const idx of [...idxs].sort((a, b) => b - a)) {
+                curr = deleteAnchorPoint(curr, idx);
+              }
+              return curr;
+            });
+            commitObjects(next, undefined, 'Hapus Titik Anchor');
+            setSelectedAnchor(null);
+            setSelectedAnchors([]);
+          }
           return;
         }
         if (selectedIds.length > 0) {
@@ -4253,9 +4349,16 @@ export default function App() {
       }
 
       const k = e.key.toLowerCase();
-      if (k === 'x') handleSwapFillStroke();
-      else if (k === 'd') handleResetColors();
-      else if (k === '/') handleClearActiveColor();
+      if (k === 'x') {
+        if (e.shiftKey) handleSwapFillStroke();
+        else setActiveColorTarget((t) => (t === 'fill' ? 'stroke' : 'fill'));
+      } else if ((e.key === '~' || e.key === '`') && e.shiftKey) {
+        setActiveTool('curvature');
+      } else if (k === 'd') {
+        handleResetColors();
+      } else if (k === '/') {
+        handleClearActiveColor();
+      }
     };
 
     window.addEventListener('keydown', onKeyDown);
@@ -4326,8 +4429,8 @@ export default function App() {
         zoom={zoom}
         onZoomChange={setZoom}
         onFitArtboard={() => fitArtboard(doc.artboard)}
-        canUndo={activeHist.idx > 0}
-        canRedo={activeHist.idx < activeHist.stack.length - 1}
+        canUndo={penHistoryState.canUndo || activeHist.idx > 0}
+        canRedo={penHistoryState.canRedo || activeHist.idx < activeHist.stack.length - 1}
         onUndo={handleUndo}
         onRedo={handleRedo}
         onOpenNewDoc={() => setNewDocModal(true)}
@@ -4582,7 +4685,7 @@ export default function App() {
             commitObjects(
               doc.objects.map((o) =>
                 selectedIds.includes(o.id)
-                  ? { ...o, strokeWidth: w, stroke: w > 0 ? o.stroke ?? '#111827' : null }
+                  ? { ...o, strokeWidth: w, stroke: w > 0 ? o.stroke ?? ILLUSTRATOR_DEFAULT_STROKE : null }
                   : o
               )
             );
@@ -4646,6 +4749,9 @@ export default function App() {
         onGroupSelected={handleGroupSelected}
         onUngroupSelected={handleUngroupSelected}
         onConvertToPath={handleConvertToPath}
+        onCreateTextOutlines={handleConvertTextToOutlines}
+        onExpandAppearance={handleExpandAppearance}
+        onOutlineStroke={handleOutlineStroke}
         outlineMode={outlineMode}
         onToggleOutline={() => setOutlineMode((v) => !v)}
         smartGuides={smartGuides}
@@ -4799,7 +4905,38 @@ export default function App() {
               if (sampledObj && sampledObj.strokeWidth > 0) {
                 setActiveStrokeWidth(sampledObj.strokeWidth);
               }
-              setActiveTool('select');
+              if (selectedIds.length > 0 && sampledObj) {
+                const next = doc.objects.map((o) => {
+                  if (!selectedIds.includes(o.id) || o.id === sampledObj.id) return o;
+                  if (o.type === 'image' || o.type === 'symbol') return o;
+                  if (o.type === 'text' && sampledObj.type === 'text') {
+                    return {
+                      ...o,
+                      fill: sampledObj.fill,
+                      stroke: sampledObj.stroke,
+                      strokeWidth: sampledObj.strokeWidth,
+                      opacity: sampledObj.opacity,
+                      fontFamily: sampledObj.fontFamily,
+                      fontSize: sampledObj.fontSize,
+                      fontWeight: sampledObj.fontWeight,
+                      fontStyle: sampledObj.fontStyle,
+                    };
+                  }
+                  return {
+                    ...o,
+                    fill: sampledObj.fill,
+                    gradient: sampledObj.gradient ? { ...sampledObj.gradient, stops: [...sampledObj.gradient.stops] } : null,
+                    stroke: sampledObj.stroke,
+                    strokeWidth: sampledObj.strokeWidth,
+                    strokeDash: sampledObj.strokeDash,
+                    opacity: sampledObj.opacity,
+                  };
+                });
+                const didChange = next.some((o, i) => o !== doc.objects[i]);
+                if (didChange) {
+                  commitObjects(next, undefined, 'Terapkan Gaya Eyedropper');
+                }
+              }
             }}
             onCursorMove={(pos) => {
               setCursorPos(pos);
@@ -4822,6 +4959,11 @@ export default function App() {
             onMakeClippingMask={handleMakeClippingMask}
             onReleaseClippingMask={handleReleaseClippingMask}
             onOffsetPath={handleOffsetPath}
+            onCreateTextOutlines={handleConvertTextToOutlines}
+            onExpandObjects={handleExpandAppearance}
+            onOutlineStroke={handleOutlineStroke}
+            onConvertToPath={handleConvertToPath}
+            onJoinPaths={handleJoinPaths}
             onNotify={setNoticeBanner}
             selectedAnchor={selectedAnchor}
             onSelectAnchor={setSelectedAnchor}
@@ -4850,6 +4992,9 @@ export default function App() {
             onChangeRotatePivot={setRotatePivot}
             onOpenRotateDialog={(piv) => handleOpenRotateModal(piv)}
             onCommitRotateCopy={handleCommitRotateCopy}
+            onCommitMoveCopy={handleCommitMoveCopy}
+            penHistoryRef={penHistoryRef}
+            onPenHistoryStateChange={setPenHistoryState}
           />
         </main>
 

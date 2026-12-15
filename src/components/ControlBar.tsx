@@ -6,16 +6,19 @@ import {
   AlignEndVertical,
   AlignStartHorizontal,
   AlignStartVertical,
+  Expand,
   Eye,
   Group,
   Magnet,
   Plus,
   Spline,
+  Type,
   Ungroup,
   X,
 } from 'lucide-react';
 import { AlignMode, ToolId, VectorDocument, VectorObject } from '../vector/types';
 import { getMultiBounds, round2 } from '../vector/geometry';
+import { describeSelectionExpandability } from '../vector/illustratorTools';
 
 interface ControlBarProps {
   documents: VectorDocument[];
@@ -39,6 +42,9 @@ interface ControlBarProps {
   onGroupSelected: () => void;
   onUngroupSelected: () => void;
   onConvertToPath: () => void;
+  onCreateTextOutlines?: () => void;
+  onExpandAppearance?: () => void;
+  onOutlineStroke?: () => void;
   outlineMode: boolean;
   onToggleOutline: () => void;
   smartGuides: boolean;
@@ -67,6 +73,9 @@ export const ControlBar: React.FC<ControlBarProps> = ({
   onGroupSelected,
   onUngroupSelected,
   onConvertToPath,
+  onCreateTextOutlines,
+  onExpandAppearance,
+  onOutlineStroke,
   outlineMode,
   onToggleOutline,
   smartGuides,
@@ -74,6 +83,7 @@ export const ControlBar: React.FC<ControlBarProps> = ({
 }) => {
   const primary = selectedObjects.length === 1 ? selectedObjects[0] : null;
   const selBounds = selectedObjects.length > 0 ? getMultiBounds(selectedObjects) : null;
+  const expandInfo = describeSelectionExpandability(selectedObjects);
   const displayFill =
     activeTool === 'livePaint'
       ? activeFill
@@ -227,13 +237,13 @@ export const ControlBar: React.FC<ControlBarProps> = ({
             <input
               aria-label="Control Bar Warna Fill"
               type="color"
-              value={(displayFill ?? '#FF9A00').toLowerCase()}
+              value={(displayFill ?? '#FFFFFF').toLowerCase()}
               onChange={(e) => onChangeFill(e.target.value.toUpperCase())}
               className="w-5 h-5 rounded border border-[#454545] bg-[#1E1E1E] p-0 cursor-pointer"
             />
             <button
               type="button"
-              onClick={() => onChangeFill(displayFill ? null : '#FF9A00')}
+              onClick={() => onChangeFill(displayFill ? null : '#FFFFFF')}
               className="text-[11px] text-[#F2F2F2] hover:text-white px-1.5 py-0.5 rounded bg-[#323232] border border-[#454545] whitespace-nowrap"
             >
               {displayFill ? 'None' : 'Isi'}
@@ -248,7 +258,7 @@ export const ControlBar: React.FC<ControlBarProps> = ({
             <input
               aria-label="Control Bar Warna Stroke"
               type="color"
-              value={displayStroke ?? '#1E1E1E'}
+              value={(displayStroke ?? '#000000').toLowerCase()}
               onChange={(e) => onChangeStroke(e.target.value.toUpperCase())}
               className="w-5 h-5 rounded border border-[#454545] bg-[#1E1E1E] p-0 cursor-pointer"
             />
@@ -371,13 +381,44 @@ export const ControlBar: React.FC<ControlBarProps> = ({
               <Ungroup className="w-3 h-3" /> Ungroup
             </button>
           )}
-          {primary && primary.type !== 'path' && (
+          {expandInfo.hasText && onCreateTextOutlines && (
             <button
               type="button"
-              onClick={onConvertToPath}
+              title="Ubah Teks menjadi Path Kurva (Ctrl+Shift+O)"
+              onClick={onCreateTextOutlines}
               className="px-2 py-0.5 rounded bg-[#323232] hover:bg-[#3A3A3A] border border-[#454545] text-[11px] text-[#F2F2F2] flex items-center gap-1 whitespace-nowrap"
             >
-              <Spline className="w-3 h-3 text-[#FF9A00]" /> Expand ke Path
+              <Type className="w-3 h-3 text-[#FF9A00]" /> Create Outlines
+            </button>
+          )}
+          {expandInfo.canExpand && onExpandAppearance && (
+            <button
+              type="button"
+              title="Object → Expand / Expand Appearance"
+              onClick={onExpandAppearance}
+              className="px-2 py-0.5 rounded bg-[#323232] hover:bg-[#3A3A3A] border border-[#454545] text-[11px] text-[#F2F2F2] flex items-center gap-1 whitespace-nowrap"
+            >
+              <Expand className="w-3 h-3 text-[#38BDF8]" /> {expandInfo.primaryLabel}
+            </button>
+          )}
+          {expandInfo.hasStrokeToOutline && onOutlineStroke && (
+            <button
+              type="button"
+              title="Ubah Garis Stroke menjadi Bentuk Tertutup (Outline Stroke)"
+              onClick={onOutlineStroke}
+              className="hidden xl:flex px-2 py-0.5 rounded bg-[#323232] hover:bg-[#3A3A3A] border border-[#454545] text-[11px] text-[#F2F2F2] items-center gap-1 whitespace-nowrap"
+            >
+              Outline Stroke
+            </button>
+          )}
+          {primary && primary.type !== 'path' && primary.type !== 'text' && (
+            <button
+              type="button"
+              title="Konversi Bentuk ke Path Bezier"
+              onClick={onConvertToPath}
+              className="hidden xl:flex px-2 py-0.5 rounded bg-[#323232] hover:bg-[#3A3A3A] border border-[#454545] text-[11px] text-[#F2F2F2] items-center gap-1 whitespace-nowrap"
+            >
+              <Spline className="w-3 h-3 text-[#FF9A00]" /> Convert to Path
             </button>
           )}
         </div>

@@ -144,15 +144,27 @@ import { executeWorkerRequest } from './workerHandler';
 import {
   applyOpenTypeCase,
   computePathTextGlyphPlacements,
+  computeTextEditOverlayGeometry,
   computeThreadedTextLayout,
   convertTextToOutlines,
   countTextMatches,
   createTextOnPathFromObject,
   findAndReplaceInObjects,
   getThreadedTextDisplayText,
+  hitTestTextCharIndex,
   parseFontBufferInfo,
   wrapAreaTextLines,
 } from './typography';
+import {
+  applyPenDragHandles,
+  commitPenDraftPoints,
+  computePenRubberBandD,
+  createEmptyPenDraftState,
+  redoPenDraft,
+  retractLastPenHandleOut,
+  snapAngle45,
+  undoPenDraft,
+} from './penTool';
 import { CURRENT_DOCUMENT_SCHEMA_VERSION, VectorText } from './types';
 import {
   applyTintToHex,
@@ -257,6 +269,22 @@ import {
   serializeMacrosJson,
 } from './graphAndMacro';
 import { TOOL_CURSORS, resolveCanvasToolCursor } from '../components/toolCursors';
+import {
+  applyDefaultColorsToObjects,
+  clampShapeSides,
+  computeSelectionResizeBox,
+  constrainDeltaAxis45,
+  describeSelectionExpandability,
+  expandSelectionObjects,
+  findNearestSegmentIndexOnPath,
+  ILLUSTRATOR_DEFAULT_FILL,
+  ILLUSTRATOR_DEFAULT_STROKE,
+  ILLUSTRATOR_DEFAULT_STROKE_WIDTH,
+  ILLUSTRATOR_DEFAULT_TEXT_FILL,
+  resolveNewTextFill,
+  resolveStrokePaint,
+} from './illustratorTools';
+import { DEFAULT_PATTERN_LIBRARY } from './assets';
 
 test('svgPathToSubpaths parses cubic Bezier and line commands accurately', () => {
   const subpaths = svgPathToSubpaths('M 10 20 L 110 20 C 130 20, 130 80, 110 80 Z');
@@ -3786,7 +3814,285 @@ test('Illustrator-style canvas cursors: distinct SVG cursors for Pen states, Sel
   assert.equal(new Set(distinctTools).size, distinctTools.length, 'Every core tool should have a distinct cursor icon');
   assert.notEqual(TOOL_CURSORS.select, TOOL_CURSORS.selectHover);
   assert.equal(resolveCanvasToolCursor('pen', { spacePressed: true }), undefined);
+  const penConvert = resolveCanvasToolCursor('pen', { spacePressed: false, penState: 'convert' });
+  assert.ok(penConvert?.startsWith('url("data:image/svg+xml,'));
+  assert.notEqual(penConvert, penDraw);
 });
+
+test('Pen Tool Adobe Illustrator mechanics: step-by-step Undo/Redo, smooth & Alt-cusp handles, retract handleOut, Shift 45° snap & cubic rubber-band', () => {
+  // 1. Draft Undo/Redo steps cleanly point-by-point
+  let draft = createEmptyPenDraftState();
+  const p0 = { x: 100, y: 100, smooth: false };
+  draft = commitPenDraftPoints(draft, [p0]);
+  assert.equal(draft.points.length, 1);
+  assert.equal(draft.undoStack.length, 1);
+
+  const p1Smooth = applyPenDragHandles({ x: 240, y: 100 }, { x: 280, y: 140 });
+  assert.equal(p1Smooth.smooth, true);
+  assert.deepEqual(p1Smooth.handleOut, { dx: 40, dy: 40 });
+  assert.deepEqual(p1Smooth.handleIn, { dx: -40, dy: -40 });
+  draft = commitPenDraftPoints(draft, [p0, p1Smooth]);
+  assert.equal(draft.points.length, 2);
+
+  // 2. Retract last anchor handleOut (Illustrator corner click on last anchor)
+  const retracted = retractLastPenHandleOut(draft.points);
+  assert.equal(retracted[1].handleOut, undefined);
+  assert.deepEqual(retracted[1].handleIn, { dx: -40, dy: -40 });
+  assert.equal(retracted[1].smooth, false);
+  draft = commitPenDraftPoints(draft, retracted);
+  assert.equal(draft.points.length, 2);
+
+  // 3. Alt+drag breaks symmetry while keeping handleIn intact
+  const cuspDragged = applyPenDragHandles(draft.points[1], { x: 240, y: 40 }, { altKey: true });
+  assert.equal(cuspDragged.smooth, false);
+  assert.deepEqual(cuspDragged.handleIn, { dx: -40, dy: -40 });
+  assert.deepEqual(cuspDragged.handleOut, { dx: 0, dy: -60 });
+
+  // 4. Undo steps backward and Redo restores exact anchor state
+  draft = undoPenDraft(draft); // restores p1Smooth with handleOut
+  assert.deepEqual(draft.points[1].handleOut, { dx: 40, dy: 40 });
+  draft = undoPenDraft(draft); // back to [p0]
+  assert.equal(draft.points.length, 1);
+  draft = undoPenDraft(draft); // back to []
+  assert.equal(draft.points.length, 0);
+  assert.equal(draft.undoStack.length, 0);
+  assert.equal(draft.redoStack.length, 3);
+
+  draft = redoPenDraft(draft); // [p0]
+  assert.equal(draft.points.length, 1);
+  draft = redoPenDraft(draft); // [p0, p1Smooth]
+  assert.equal(draft.points.length, 2);
+  assert.deepEqual(draft.points[1].handleOut, { dx: 40, dy: 40 });
+
+  // 5. Cubic Bezier rubber-band curve reflects handleOut of last point & closing handleIn
+  const curveRubber = computePenRubberBandD(draft.points, { x: 340, y: 200 });
+  assert.ok(curveRubber?.startsWith('M 240 100 C 280 140, 340 200, 340 200'));
+
+  // 6. Shift 45-degree angle snap & closing handle drag on P0
+  const snapped = snapAngle45({ x: 100, y: 100 }, { x: 200, y: 112 });
+  assert.equal(snapped.y, 100);
+  const p0Close = applyPenDragHandles(p0, { x: 130, y: 70 }, { isClosingFirst: true });
+  assert.deepEqual(p0Close.handleIn, { dx: -30, dy: 30 });
+  assert.deepEqual(p0Close.handleOut, { dx: 30, dy: -30 });
+});
+
+test('WYSIWYG Adobe Illustrator Type Tool: caret geometry, multi-line & Area Type selection rects, hit-testing, and cursors', () => {
+  // 1. Point Type single & multiline caret, baselineGuides, center alignment
+  const pointText: VectorText = {
+    id: 'txt_wysiwyg_1',
+    type: 'text',
+    typeMode: 'point',
+    name: 'Lorem ipsum',
+    x: 200,
+    y: 120,
+    text: 'NAYSOFT\n\nVECTOR',
+    fontSize: 28,
+    fontFamily: 'Plus Jakarta Sans',
+    fontWeight: '600',
+    lineHeight: 1.25,
+    textAlign: 'left',
+    fill: '#111827',
+    stroke: null,
+    strokeWidth: 0,
+    opacity: 1,
+    rotation: 0,
+    visible: true,
+    locked: false,
+    layerId: 'l1',
+  };
+
+  // Caret on line 2 ('VECTOR', offset 9 + 3 = 12)
+  const fixedMeasurer = (_lineIdx: number, _txt: string, col: number) => col * 16;
+  const geomMid = computeTextEditOverlayGeometry(pointText, 12, 12, fixedMeasurer);
+  assert.equal(geomMid.lines.length, 3);
+  assert.equal(geomMid.baselineGuides.length, 3);
+  assert.equal(geomMid.caret.lineIdx, 2);
+  assert.equal(geomMid.caret.col, 3);
+  assert.equal(geomMid.caret.x, 200 + 48);
+  assert.ok(geomMid.caret.topY > 120 + 28); // Third line is below first line
+
+  // Full selection across empty middle line creates 3 selection rects
+  const geomAll = computeTextEditOverlayGeometry(pointText, 0, pointText.text.length, fixedMeasurer);
+  assert.equal(geomAll.selectionRects.length, 3);
+  assert.ok(geomAll.selectionRects[0].width >= 7 * 16);
+
+  // Center-aligned Point Type shifts startX left by half totalWidth
+  const centeredGeom = computeTextEditOverlayGeometry(
+    { ...pointText, textAlign: 'center', text: 'ABCD' },
+    2,
+    4,
+    fixedMeasurer
+  );
+  assert.equal(centeredGeom.lines[0].startX, 200 - 32);
+  assert.equal(centeredGeom.caret.x, 200 + 32);
+
+  // 2. Click-to-place-caret hit testing across lines & rotated text
+  const hitLine0Col2 = hitTestTextCharIndex(
+    pointText,
+    { x: 200 + 31, y: 120 - 8 },
+    fixedMeasurer
+  );
+  assert.equal(hitLine0Col2, 2);
+
+  const hitLine2Col4 = hitTestTextCharIndex(
+    pointText,
+    { x: 200 + 64, y: 120 + 2 * 28 * 1.25 - 8 },
+    fixedMeasurer
+  );
+  assert.equal(hitLine2Col4, 9 + 4);
+
+  const rotatedText: VectorText = {
+    ...pointText,
+    text: 'ALPHA',
+    rotation: 90,
+  };
+  const rotBounds = getObjectBounds(rotatedText);
+  const rotCx = rotBounds.x + rotBounds.width / 2;
+  const rotCy = rotBounds.y + rotBounds.height / 2;
+  // Rotating end-of-word (+40px in X from center) by +90 deg maps to (rotCx, rotCy + 40)
+  const hitRotatedEnd = hitTestTextCharIndex(
+    rotatedText,
+    { x: rotCx, y: rotCy + 80 },
+    fixedMeasurer
+  );
+  assert.equal(hitRotatedEnd, 5);
+
+  // 3. Area Type word wrapping maps wrapped line caret & omits Point Type baseline hairlines
+  const areaText: VectorText = {
+    ...pointText,
+    id: 'txt_area_wysiwyg',
+    typeMode: 'area',
+    x: 100,
+    y: 100,
+    boxWidth: 160,
+    boxHeight: 140,
+    fontSize: 18,
+    text: 'Lorem ipsum dolor sit amet consectetur',
+  };
+  const areaGeom = computeTextEditOverlayGeometry(areaText, 0, areaText.text.length);
+  assert.ok(areaGeom.lines.length >= 2, 'Area text should wrap into multiple lines');
+  assert.equal(areaGeom.baselineGuides.length, 0, 'Area Type uses frame border instead of Point Type baseline hairlines');
+  assert.ok(areaGeom.selectionRects.length >= 2);
+  assert.equal(areaGeom.caret.lineIdx, areaGeom.lines.length - 1);
+
+  const areaLine2Hit = hitTestTextCharIndex(areaText, {
+    x: areaGeom.lines[1].startX + 4,
+    y: areaGeom.lines[1].baselineY - 6,
+  });
+  assert.ok(areaLine2Hit >= areaGeom.lines[1].startIdx && areaLine2Hit <= areaGeom.lines[1].endIdx);
+
+  // 4. Text & Area Type Adobe Illustrator SVG cursors
+  const textCursor = resolveCanvasToolCursor('text', { spacePressed: false });
+  const areaCursor = resolveCanvasToolCursor('areaType', { spacePressed: false });
+  assert.ok(textCursor?.includes('data:image/svg+xml'));
+  assert.ok(areaCursor?.includes('data:image/svg+xml'));
+  assert.notEqual(textCursor, areaCursor);
+});
+
+test('Adobe Illustrator defaults, text color resolution, Expand / Create Outlines, and tool helpers', () => {
+  // 1. Default Illustrator color tokens & text color resolution
+  assert.equal(ILLUSTRATOR_DEFAULT_FILL, '#FFFFFF');
+  assert.equal(ILLUSTRATOR_DEFAULT_STROKE, '#000000');
+  assert.equal(ILLUSTRATOR_DEFAULT_STROKE_WIDTH, 1);
+  assert.equal(ILLUSTRATOR_DEFAULT_TEXT_FILL, '#000000');
+  assert.equal(resolveNewTextFill('#FFFFFF'), '#000000');
+  assert.equal(resolveNewTextFill(null), '#000000');
+  assert.equal(resolveNewTextFill('#EF4444'), '#EF4444');
+  assert.deepEqual(resolveStrokePaint(null, null, 0), { stroke: '#000000', strokeWidth: 1 });
+
+  // 2. applyDefaultColorsToObjects (D shortcut parity)
+  const sampleRect = {
+    id: 'ai_rect_1',
+    type: 'rect' as const,
+    name: 'Box',
+    x: 40,
+    y: 40,
+    width: 120,
+    height: 80,
+    rx: 0,
+    fill: '#2F80ED',
+    stroke: '#10B981',
+    strokeWidth: 4,
+    opacity: 1,
+    rotation: 0,
+    visible: true,
+    locked: false,
+    layerId: 'l1',
+  };
+  const sampleText: VectorText = {
+    id: 'ai_txt_1',
+    type: 'text',
+    typeMode: 'point',
+    name: 'Judul',
+    x: 100,
+    y: 200,
+    text: 'AI',
+    fontSize: 32,
+    fontFamily: 'Plus Jakarta Sans',
+    fontWeight: '700',
+    fill: '#2F80ED',
+    stroke: '#FF0000',
+    strokeWidth: 2,
+    opacity: 1,
+    rotation: 0,
+    visible: true,
+    locked: false,
+    layerId: 'l1',
+  };
+  const resetRes = applyDefaultColorsToObjects([sampleRect, sampleText], ['ai_rect_1', 'ai_txt_1']);
+  assert.equal(resetRes[0].fill, '#FFFFFF');
+  assert.equal(resetRes[0].stroke, '#000000');
+  assert.equal(resetRes[0].strokeWidth, 1);
+  assert.equal(resetRes[1].fill, '#000000');
+  assert.equal(resetRes[1].stroke, null);
+  assert.equal(resetRes[1].strokeWidth, 0);
+
+  // 3. describeSelectionExpandability + unified expandSelectionObjects (Text + Symbol + Stroked Shape + Pattern)
+  const expInfoText = describeSelectionExpandability([sampleText]);
+  assert.equal(expInfoText.hasText, true);
+  assert.equal(expInfoText.canCreateOutlines, true);
+  assert.equal(expInfoText.canExpand, true);
+
+  const symInst = instantiateSymbol(DEFAULT_SYMBOL_LIBRARY[0], 300, 300, 'l1', 1, 0);
+  const patRect = { ...sampleRect, id: 'ai_pat_1', stroke: null, strokeWidth: 0, patternId: DEFAULT_PATTERN_LIBRARY[0].id };
+  const unifiedExp = expandSelectionObjects(
+    [sampleRect, sampleText, symInst, patRect],
+    ['ai_rect_1', 'ai_txt_1', symInst.id, 'ai_pat_1'],
+    { symbols: DEFAULT_SYMBOL_LIBRARY, patterns: DEFAULT_PATTERN_LIBRARY }
+  );
+  assert.ok(unifiedExp.newSelectedIds.length >= 6);
+  assert.ok(unifiedExp.objects.every((o) => o.type !== 'text' && o.type !== 'symbol' && o.type !== 'rect'));
+  assert.ok(unifiedExp.summary.includes('teks di-outline'));
+  assert.ok(unifiedExp.summary.includes('simbol di-expand'));
+
+  // 4. Selection Shift 45-degree constrain, proportional corner/center resize, Scissors nearest segment, and shape sides clamp
+  assert.deepEqual(constrainDeltaAxis45(100, 12), { dx: 100.72, dy: 0 });
+  const diag = constrainDeltaAxis45(50, 48);
+  assert.ok(Math.abs(Math.abs(diag.dx) - Math.abs(diag.dy)) < 0.01);
+
+  const startBox = { x: 100, y: 100, width: 200, height: 100 };
+  const propCorner = computeSelectionResizeBox(startBox, 'se', { x: 400, y: 220 }, { shiftKey: true, altKey: false });
+  assert.equal(propCorner.width, 300);
+  assert.equal(propCorner.height, 150);
+
+  const centerScale = computeSelectionResizeBox(startBox, 'se', { x: 350, y: 250 }, { shiftKey: false, altKey: true });
+  assert.equal(centerScale.x, 50);
+  assert.equal(centerScale.y, 50);
+  assert.equal(centerScale.width, 300);
+  assert.equal(centerScale.height, 200);
+
+  const rectPath = convertObjectToPath(sampleRect);
+  // Top edge y=40 between p0(40,40) and p1(160,40) -> segment 0; right edge x=160 -> segment 1
+  assert.equal(findNearestSegmentIndexOnPath(rectPath, { x: 100, y: 41 }), 0);
+  assert.equal(findNearestSegmentIndexOnPath(rectPath, { x: 159, y: 80 }), 1);
+
+  assert.equal(clampShapeSides(2), 3);
+  assert.equal(clampShapeSides(30), 24);
+  assert.equal(clampShapeSides(7), 7);
+});
+
+
+
 
 
 

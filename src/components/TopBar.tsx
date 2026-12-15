@@ -803,11 +803,22 @@ export const TopBar: React.FC<TopBarProps> = ({
                   disabled={!hasSelection}
                   onClick={() => {
                     setOpenMenu(null);
-                    onConvertToPath();
+                    onExpandAppearance();
                   }}
                   className="w-full px-3 py-1.5 text-left text-xs hover:bg-[#2F80ED] hover:text-white disabled:opacity-40"
                 >
-                  Konversi ke Path Bezier
+                  Expand... (Fill, Stroke, Teks, Simbol, Pola)
+                </button>
+                <button
+                  type="button"
+                  disabled={!hasSelection}
+                  onClick={() => {
+                    setOpenMenu(null);
+                    onExpandAppearance();
+                  }}
+                  className="w-full px-3 py-1.5 text-left text-xs hover:bg-[#2F80ED] hover:text-white disabled:opacity-40"
+                >
+                  Expand Appearance
                 </button>
                 <button
                   type="button"
@@ -825,11 +836,11 @@ export const TopBar: React.FC<TopBarProps> = ({
                   disabled={!hasSelection}
                   onClick={() => {
                     setOpenMenu(null);
-                    onExpandAppearance();
+                    onConvertToPath();
                   }}
                   className="w-full px-3 py-1.5 text-left text-xs hover:bg-[#2F80ED] hover:text-white disabled:opacity-40"
                 >
-                  Expand Appearance
+                  Konversi ke Path Bezier
                 </button>
                 <button
                   type="button"
@@ -1593,7 +1604,7 @@ export const TopBar: React.FC<TopBarProps> = ({
                   }}
                   className="w-full px-3 py-1.5 text-left text-xs hover:bg-[#2F80ED] hover:text-white disabled:opacity-40 flex items-center justify-between"
                 >
-                  <span>Ubah Teks ke Outlines</span>
+                  <span>Create Outlines (Teks → Kurva)</span>
                   <span className="text-[10px] opacity-60 font-mono-num">Ctrl+Shift+O</span>
                 </button>
                 <div className="my-1 border-t border-[#32353D]" />

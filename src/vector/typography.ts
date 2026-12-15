@@ -1202,3 +1202,302 @@ export function getThreadedTextDisplayText(
   return map.get(obj.id)?.displayText ?? obj.text;
 }
 
+export interface TextEditLineSpan {
+  lineIdx: number;
+  text: string;
+  startIdx: number;
+  endIdx: number;
+  baselineY: number;
+  startX: number;
+  totalWidth: number;
+  lineHeightPx: number;
+}
+
+export interface TextEditOverlayGeometry {
+  lines: TextEditLineSpan[];
+  caret: {
+    x: number;
+    topY: number;
+    bottomY: number;
+    lineIdx: number;
+    col: number;
+  };
+  selectionRects: Array<{ x: number; y: number; width: number; height: number }>;
+  baselineGuides: Array<{ x1: number; x2: number; y: number }>;
+}
+
+export type LinePrefixMeasurer = (lineIdx: number, lineText: string, col: number) => number;
+
+function buildLineSpans(obj: VectorText, measurePrefix?: LinePrefixMeasurer): TextEditLineSpan[] {
+  const lh = Math.max(8, obj.fontSize * (obj.lineHeight ?? 1.25));
+  const bShift = obj.baselineShift ?? 0;
+  const sx = Math.max(0.25, (obj.scaleX ?? 100) / 100);
+  const measureCol = (lineIdx: number, lineText: string, col: number): number => {
+    const safeCol = clamp(col, 0, lineText.length);
+    if (safeCol === 0 || lineText.length === 0) return 0;
+    if (measurePrefix) {
+      const measured = measurePrefix(lineIdx, lineText, safeCol);
+      if (Number.isFinite(measured) && measured >= 0) return measured;
+    }
+    return measureStringAdvance(lineText.slice(0, safeCol), obj);
+  };
+
+  if (obj.typeMode === 'area') {
+    const boxW = Math.max(40, obj.boxWidth ?? 260);
+    const { lines: wrapped } = wrapAreaTextLines(obj);
+    const rawText = obj.text;
+    const rawUpperOrLower = applyOpenTypeCase(rawText, obj.openTypeCase);
+    const spans: TextEditLineSpan[] = [];
+    let scanIdx = 0;
+
+    for (let i = 0; i < wrapped.length; i++) {
+      const ln = wrapped[i];
+      const baselineY = round2(obj.y + obj.fontSize * 0.92 + ln.yOffset - bShift);
+      let startIdx = scanIdx;
+      let endIdx = scanIdx;
+
+      if (ln.text.length === 0) {
+        // Empty paragraph line; advance past single '\n' if present
+        startIdx = clamp(scanIdx, 0, rawText.length);
+        endIdx = startIdx;
+        if (ln.isParaEnd && scanIdx < rawText.length && rawText[scanIdx] === '\n') {
+          scanIdx += 1;
+        }
+      } else {
+        while (scanIdx < rawText.length && (rawText[scanIdx] === ' ' || rawText[scanIdx] === '\t')) {
+          scanIdx += 1;
+        }
+        startIdx = scanIdx;
+        // Advance through rawText matching non-whitespace tokens of ln.text
+        const words = ln.text.split(' ').filter(Boolean);
+        let cursor = startIdx;
+        for (let wi = 0; wi < words.length; wi++) {
+          const w = words[wi];
+          const found = rawUpperOrLower.indexOf(w, cursor);
+          if (found !== -1) {
+            cursor = found + w.length;
+          } else {
+            cursor = Math.min(rawText.length, cursor + w.length);
+          }
+        }
+        endIdx = cursor;
+        if (ln.isParaEnd) {
+          // Include trailing spaces on the last line of paragraph before newline
+          while (endIdx < rawText.length && (rawText[endIdx] === ' ' || rawText[endIdx] === '\t')) {
+            endIdx += 1;
+          }
+          scanIdx = endIdx < rawText.length && rawText[endIdx] === '\n' ? endIdx + 1 : endIdx;
+        } else {
+          scanIdx = endIdx < rawText.length && rawText[endIdx] === ' ' ? endIdx + 1 : endIdx;
+        }
+      }
+
+      const rawSlice = applyOpenTypeCase(rawText.slice(startIdx, endIdx), obj.openTypeCase);
+      const displayLine = ln.isParaEnd && rawSlice.length > ln.text.length ? rawSlice : ln.text;
+      const totalWidth = measureCol(i, displayLine, displayLine.length) * (measurePrefix ? 1 : 1);
+      const startX =
+        obj.textAlign === 'center'
+          ? round2(obj.x + boxW / 2 - totalWidth / 2)
+          : obj.textAlign === 'right'
+          ? round2(obj.x + boxW - totalWidth)
+          : round2(obj.x + ln.indentX);
+
+      spans.push({
+        lineIdx: i,
+        text: displayLine,
+        startIdx,
+        endIdx,
+        baselineY,
+        startX,
+        totalWidth: round2(totalWidth),
+        lineHeightPx: lh,
+      });
+    }
+
+    if (spans.length === 0) {
+      spans.push({
+        lineIdx: 0,
+        text: '',
+        startIdx: 0,
+        endIdx: 0,
+        baselineY: round2(obj.y + obj.fontSize * 0.92 - bShift),
+        startX: obj.x,
+        totalWidth: 0,
+        lineHeightPx: lh,
+      });
+    }
+    return spans;
+  }
+
+  // Point Type (or fallback)
+  const rawLines = obj.text.split('\n');
+  const spans: TextEditLineSpan[] = [];
+  let offset = 0;
+  for (let i = 0; i < rawLines.length; i++) {
+    const rawLine = rawLines[i];
+    const displayLine = applyOpenTypeCase(rawLine, obj.openTypeCase);
+    const totalWidth = measureCol(i, displayLine, displayLine.length) * (measurePrefix ? sx : 1);
+    const startX =
+      obj.textAlign === 'center'
+        ? round2(obj.x - totalWidth / 2)
+        : obj.textAlign === 'right'
+        ? round2(obj.x - totalWidth)
+        : round2(obj.x);
+    spans.push({
+      lineIdx: i,
+      text: displayLine,
+      startIdx: offset,
+      endIdx: offset + rawLine.length,
+      baselineY: round2(obj.y - bShift + i * lh),
+      startX,
+      totalWidth: round2(totalWidth),
+      lineHeightPx: lh,
+    });
+    offset += rawLine.length + 1;
+  }
+  return spans;
+}
+
+export function computeTextEditOverlayGeometry(
+  obj: VectorText,
+  selectionStart: number,
+  selectionEnd: number,
+  measurePrefix?: LinePrefixMeasurer
+): TextEditOverlayGeometry {
+  const spans = buildLineSpans(obj, measurePrefix);
+  const textLen = obj.text.length;
+  const caretOffset = clamp(selectionEnd, 0, textLen);
+  const selA = clamp(Math.min(selectionStart, selectionEnd), 0, textLen);
+  const selB = clamp(Math.max(selectionStart, selectionEnd), 0, textLen);
+  const sx = Math.max(0.25, (obj.scaleX ?? 100) / 100);
+
+  const measureColX = (span: TextEditLineSpan, col: number): number => {
+    const safeCol = clamp(col, 0, span.text.length);
+    if (safeCol === 0 || span.text.length === 0) return span.startX;
+    const rawW = measurePrefix
+      ? measurePrefix(span.lineIdx, span.text, safeCol) * sx
+      : measureStringAdvance(span.text.slice(0, safeCol), obj);
+    return round2(span.startX + Math.max(0, rawW));
+  };
+
+  let caretSpan = spans[spans.length - 1];
+  for (const sp of spans) {
+    if (caretOffset >= sp.startIdx && caretOffset <= sp.endIdx) {
+      caretSpan = sp;
+      break;
+    }
+  }
+  const caretCol = clamp(caretOffset - caretSpan.startIdx, 0, caretSpan.text.length);
+  const caretX = measureColX(caretSpan, caretCol);
+  const caretTopY = round2(caretSpan.baselineY - obj.fontSize * 0.88);
+  const caretBottomY = round2(caretSpan.baselineY + obj.fontSize * 0.22);
+
+  const selectionRects: Array<{ x: number; y: number; width: number; height: number }> = [];
+  if (selB > selA) {
+    const rectH = round2(obj.fontSize * 1.12);
+    for (const sp of spans) {
+      if (selB < sp.startIdx || selA > sp.endIdx) continue;
+      // If selection starts exactly at the newline after an earlier line with 0 overlap on this line
+      if (selA === sp.endIdx && selB > sp.endIdx && sp.text.length === 0) {
+        selectionRects.push({
+          x: sp.startX,
+          y: round2(sp.baselineY - obj.fontSize * 0.88),
+          width: round2(Math.max(6, obj.fontSize * 0.35)),
+          height: rectH,
+        });
+        continue;
+      }
+      const localA = clamp(selA - sp.startIdx, 0, sp.text.length);
+      const localB = clamp(selB - sp.startIdx, 0, sp.text.length);
+      if (localB > localA || (selB > sp.endIdx && localA === sp.text.length)) {
+        const x1 = measureColX(sp, localA);
+        const x2 = measureColX(sp, localB);
+        const trailingStub = selB > sp.endIdx ? Math.max(5, obj.fontSize * 0.28) : 0;
+        const w = Math.max(4, x2 - x1 + trailingStub);
+        selectionRects.push({
+          x: x1,
+          y: round2(sp.baselineY - obj.fontSize * 0.88),
+          width: round2(w),
+          height: rectH,
+        });
+      }
+    }
+  }
+
+  const baselineGuides =
+    obj.typeMode === 'area' || obj.typeMode === 'onPath'
+      ? []
+      : spans.map((sp) => ({
+          x1: sp.startX,
+          x2: round2(Math.max(sp.startX + sp.totalWidth, sp.startX + obj.fontSize * 0.65)),
+          y: round2(sp.baselineY + 1.5),
+        }));
+
+  return {
+    lines: spans,
+    caret: {
+      x: caretX,
+      topY: caretTopY,
+      bottomY: caretBottomY,
+      lineIdx: caretSpan.lineIdx,
+      col: caretCol,
+    },
+    selectionRects,
+    baselineGuides,
+  };
+}
+
+export function hitTestTextCharIndex(
+  obj: VectorText,
+  artboardPt: { x: number; y: number },
+  measurePrefix?: LinePrefixMeasurer
+): number {
+  // Un-rotate click point around bounding center if object is rotated
+  let localPt = artboardPt;
+  if (obj.rotation) {
+    const b = getObjectBounds(obj);
+    const cx = b.x + b.width / 2;
+    const cy = b.y + b.height / 2;
+    const rad = (-obj.rotation * Math.PI) / 180;
+    const cos = Math.cos(rad);
+    const sin = Math.sin(rad);
+    const dx = artboardPt.x - cx;
+    const dy = artboardPt.y - cy;
+    localPt = { x: cx + dx * cos - dy * sin, y: cy + dx * sin + dy * cos };
+  }
+
+  const spans = buildLineSpans(obj, measurePrefix);
+  if (spans.length === 0) return 0;
+
+  let bestSpan = spans[0];
+  let bestDy = Infinity;
+  const visualCenterOffset = obj.fontSize * 0.35;
+  for (const sp of spans) {
+    const dy = Math.abs(localPt.y - (sp.baselineY - visualCenterOffset));
+    if (dy < bestDy) {
+      bestDy = dy;
+      bestSpan = sp;
+    }
+  }
+
+  const sx = Math.max(0.25, (obj.scaleX ?? 100) / 100);
+  let bestCol = 0;
+  let bestDx = Infinity;
+  for (let c = 0; c <= bestSpan.text.length; c++) {
+    const colX =
+      c === 0 || bestSpan.text.length === 0
+        ? bestSpan.startX
+        : bestSpan.startX +
+          (measurePrefix
+            ? measurePrefix(bestSpan.lineIdx, bestSpan.text, c) * sx
+            : measureStringAdvance(bestSpan.text.slice(0, c), obj));
+    const dx = Math.abs(localPt.x - colX);
+    if (dx < bestDx) {
+      bestDx = dx;
+      bestCol = c;
+    }
+  }
+  return clamp(bestSpan.startIdx + bestCol, 0, obj.text.length);
+}
+
+

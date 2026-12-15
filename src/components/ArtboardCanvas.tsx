@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { TOOL_CURSORS, makeRotateCursor, resolveCanvasToolCursor } from './toolCursors';
 import {
   convertObjectToPath,
@@ -23,6 +23,19 @@ import {
   translateSelectedAnchors,
   uid,
 } from '../vector/geometry';
+import {
+  applyPenDragHandles,
+  cloneAnchorPoints,
+  commitPenDraftPoints,
+  computePenRubberBandD,
+  createEmptyPenDraftState,
+  fitCurvatureAnchors,
+  PenDraftHistoryState,
+  redoPenDraft,
+  retractLastPenHandleOut,
+  snapAngle45,
+  undoPenDraft,
+} from '../vector/penTool';
 import { eraseWithBrushStroke, knifeSliceObjects } from '../vector/boolean';
 import { createBlendGroup } from '../vector/blend';
 import { createBrushStrokeMeta, generateBrushShapes } from '../vector/brushEngine';
@@ -55,10 +68,13 @@ import {
 import {
   applyOpenTypeCase,
   computePathTextGlyphPlacements,
+  computeTextEditOverlayGeometry,
   computeThreadedTextLayout,
   createTextOnPathFromObject,
   getEffectiveTextDecoration,
+  hitTestTextCharIndex,
   measureStringAdvance,
+  TextEditOverlayGeometry,
   wrapAreaTextLines,
 } from '../vector/typography';
 import {
@@ -128,6 +144,16 @@ import {
 } from '../vector/types';
 import type { CollabParticipant } from '../vector/collabSync';
 import { createDimensionCalloutObjects } from '../vector/precisionTools';
+import {
+  ILLUSTRATOR_DEFAULT_STROKE,
+  clampShapeSides,
+  computeSelectionResizeBox,
+  constrainDeltaAxis45,
+  describeSelectionExpandability,
+  findNearestSegmentIndexOnPath,
+  resolveNewTextFill,
+  resolveStrokePaint,
+} from '../vector/illustratorTools';
 
 interface ArtboardCanvasProps {
   artboard: Artboard;
@@ -218,6 +244,28 @@ interface ArtboardCanvasProps {
     deltaDeg: number,
     pivot: { x: number; y: number }
   ) => void;
+  onCommitMoveCopy?: (
+    objects: VectorObject[],
+    newIds: string[],
+    dx: number,
+    dy: number
+  ) => void;
+  onCreateTextOutlines?: () => void;
+  onExpandObjects?: () => void;
+  onOutlineStroke?: () => void;
+  onConvertToPath?: () => void;
+  onJoinPaths?: () => void;
+  penHistoryRef?: React.MutableRefObject<{
+    undo: () => boolean;
+    redo: () => boolean;
+    canUndo: () => boolean;
+    canRedo: () => boolean;
+  } | null>;
+  onPenHistoryStateChange?: (state: {
+    canUndo: boolean;
+    canRedo: boolean;
+    pointCount: number;
+  }) => void;
 }
 
 type DragMode =
@@ -227,10 +275,25 @@ type DragMode =
   | { type: 'marquee'; startX: number; startY: number; currX: number; currY: number }
   | { type: 'lasso'; points: Array<{ x: number; y: number }> }
   | {
+      type: 'zoomMarquee';
+      startClientX: number;
+      startClientY: number;
+      currClientX: number;
+      currClientY: number;
+      startX: number;
+      startY: number;
+      currX: number;
+      currY: number;
+      altKey: boolean;
+    }
+  | {
       type: 'move';
       startX: number;
       startY: number;
       initialObjects: VectorObject[];
+      altCopy?: boolean;
+      clonedIds?: string[];
+      clones?: VectorObject[];
     }
   | {
       type: 'resize';
@@ -269,6 +332,7 @@ type DragMode =
       currY: number;
       shiftKey: boolean;
       altKey: boolean;
+      sides?: number;
     }
   | {
       type: 'cornerRadius';
@@ -332,6 +396,28 @@ type DragMode =
   | {
       type: 'penDrag';
       pointIdx: number;
+      isClosingFirst: boolean;
+      didDrag: boolean;
+      basePoints: AnchorPoint[];
+      lastPt: { x: number; y: number };
+    }
+  | {
+      type: 'textClickPending';
+      startX: number;
+      startY: number;
+      currX: number;
+      currY: number;
+    }
+  | {
+      type: 'editExistingTextPending';
+      textObj: Extract<VectorObject, { type: 'text' }>;
+      startClientX: number;
+      startClientY: number;
+    }
+  | {
+      type: 'textSelect';
+      objectId: string;
+      anchorIdx: number;
     }
   | {
       type: 'knife';
@@ -511,6 +597,14 @@ export const ArtboardCanvas: React.FC<ArtboardCanvasProps> = ({
   onChangeRotatePivot,
   onOpenRotateDialog,
   onCommitRotateCopy,
+  onCommitMoveCopy,
+  onCreateTextOutlines,
+  onExpandObjects,
+  onOutlineStroke,
+  onConvertToPath,
+  onJoinPaths,
+  penHistoryRef,
+  onPenHistoryStateChange,
 }) => {
   const printSettings = printSettingsProp ?? DEFAULT_PRINT_SETTINGS;
   const swatches = swatchesProp ?? DEFAULT_SWATCHES;
@@ -564,8 +658,30 @@ export const ArtboardCanvas: React.FC<ArtboardCanvasProps> = ({
   }, []);
 
   const [drag, setDrag] = useState<DragMode>({ type: 'none' });
-  const [penPoints, setPenPoints] = useState<AnchorPoint[]>([]);
+  const dragRef = useRef<DragMode>(drag);
+  dragRef.current = drag;
+  const moveDeltaRef = useRef<{ dx: number; dy: number }>({ dx: 0, dy: 0 });
+  const [shapePrompt, setShapePrompt] = useState<{
+    tool: 'rect' | 'roundedRect' | 'ellipse' | 'polygon' | 'star' | 'line' | 'spiral';
+    x: number;
+    y: number;
+    width: number;
+    height: number;
+    radius: number;
+    sides: number;
+    length: number;
+    angleDeg: number;
+  } | null>(null);
+  const [penDraft, setPenDraft] = useState<PenDraftHistoryState>(createEmptyPenDraftState);
+  const penPoints = penDraft.points;
+  const penDraftRef = useRef(penDraft);
+  penDraftRef.current = penDraft;
+  const continuingPathIdRef = useRef<string | null>(null);
   const [penCursor, setPenCursor] = useState<{ x: number; y: number } | null>(null);
+  const [penModifiers, setPenModifiers] = useState<{ shift: boolean; alt: boolean }>({
+    shift: false,
+    alt: false,
+  });
   const [hoverPt, setHoverPt] = useState<{ x: number; y: number } | null>(null);
   const [hoveredRegionId, setHoveredRegionId] = useState<string | null>(null);
   const [hoveredLiveFaceId, setHoveredLiveFaceId] = useState<string | null>(null);
@@ -588,8 +704,26 @@ export const ArtboardCanvas: React.FC<ArtboardCanvasProps> = ({
   const [activeGuides, setActiveGuides] = useState<SmartGuide[]>([]);
   const [pointSnapTarget, setPointSnapTarget] = useState<{ x: number; y: number } | null>(null);
   const [spacePressed, setSpacePressed] = useState(false);
+  const objectsRef = useRef<VectorObject[]>(objects);
+  objectsRef.current = objects;
   const [editingTextId, setEditingTextId] = useState<string | null>(null);
+  const editingTextIdRef = useRef<string | null>(null);
+  editingTextIdRef.current = editingTextId;
   const [editingTextValue, setEditingTextValue] = useState('');
+  const editingTextValueRef = useRef('');
+  editingTextValueRef.current = editingTextValue;
+  const [textSelection, setTextSelection] = useState<{ start: number; end: number }>({
+    start: 0,
+    end: 0,
+  });
+  const [textOverlayGeom, setTextOverlayGeom] = useState<TextEditOverlayGeometry | null>(null);
+  const [caretBlinkVisible, setCaretBlinkVisible] = useState(true);
+  const inlineTextAreaRef = useRef<HTMLTextAreaElement | null>(null);
+  const editingTspanRefs = useRef<Map<number, SVGTSpanElement>>(new Map());
+  const textEditOpenedAtRef = useRef<number>(0);
+  const pendingSelectionOnOpenRef = useRef<{ start: number; end: number } | null>(null);
+  const isNewTextDraftRef = useRef<boolean>(false);
+  const originalTextOnEditStartRef = useRef<string>('');
   const [fileDragOver, setFileDragOver] = useState(false);
   const [contextMenu, setContextMenu] = useState<{ x: number; y: number } | null>(null);
   const [hudBadge, setHudBadge] = useState<{ clientX: number; clientY: number; label: string } | null>(null);
@@ -649,6 +783,11 @@ export const ArtboardCanvas: React.FC<ArtboardCanvasProps> = ({
   const selectedObjects = useMemo(
     () => objects.filter((o) => selectedIds.includes(o.id)),
     [objects, selectedIds]
+  );
+
+  const expandInfo = useMemo(
+    () => describeSelectionExpandability(selectedObjects),
+    [selectedObjects]
   );
 
   const shapeBuilderRegions = useMemo(
@@ -772,33 +911,202 @@ export const ArtboardCanvas: React.FC<ArtboardCanvasProps> = ({
     [pan, zoom, snapToGrid, snapToPixel, viewRotationDeg, containerSize.width, containerSize.height, perspectiveGrid, activeAb.width]
   );
 
-  const fitCurvatureAnchors = (pts: AnchorPoint[], closed: boolean): AnchorPoint[] => {
-    if (pts.length < 2) return pts;
-    return pts.map((pt, i) => {
-      const prev = i > 0 ? pts[i - 1] : closed ? pts[pts.length - 1] : null;
-      const next = i < pts.length - 1 ? pts[i + 1] : closed ? pts[0] : null;
-      if (!prev && !next) return { x: pt.x, y: pt.y, smooth: true };
-      const ax = prev ? prev.x : pt.x;
-      const ay = prev ? prev.y : pt.y;
-      const bx = next ? next.x : pt.x;
-      const by = next ? next.y : pt.y;
-      const tx = round2((bx - ax) * 0.22);
-      const ty = round2((by - ay) * 0.22);
-      return {
-        x: pt.x,
-        y: pt.y,
-        smooth: true,
-        handleIn: prev ? { dx: -tx, dy: -ty } : undefined,
-        handleOut: next ? { dx: tx, dy: ty } : undefined,
-      };
+  const activeEditingTextObj = useMemo(() => {
+    if (!editingTextId) return null;
+    const found = objects.find((o) => o.id === editingTextId);
+    if (!found || found.type !== 'text') return null;
+    return { ...found, text: editingTextValue };
+  }, [editingTextId, objects, editingTextValue]);
+
+  const measureTspanPrefix = useCallback(
+    (lineIdx: number, lineText: string, col: number): number => {
+      const safeCol = Math.max(0, Math.min(lineText.length, col));
+      if (safeCol === 0 || lineText.length === 0) return 0;
+      const tspan = editingTspanRefs.current.get(lineIdx);
+      if (tspan && typeof tspan.getSubStringLength === 'function') {
+        try {
+          const numChars = tspan.getNumberOfChars();
+          if (numChars >= safeCol) {
+            const w = tspan.getSubStringLength(0, safeCol);
+            if (Number.isFinite(w) && w >= 0) return w;
+          }
+        } catch {
+          // Fall back to analytical font metrics if SVG measurement is unavailable
+        }
+      }
+      if (activeEditingTextObj) {
+        return measureStringAdvance(lineText.slice(0, safeCol), activeEditingTextObj);
+      }
+      return 0;
+    },
+    [activeEditingTextObj]
+  );
+
+  const syncTextareaSelection = useCallback((start: number, end: number) => {
+    const a = Math.min(start, end);
+    const b = Math.max(start, end);
+    const dir = end < start ? 'backward' : 'forward';
+    setTextSelection({ start: a, end: b });
+    setCaretBlinkVisible(true);
+    const el = inlineTextAreaRef.current;
+    if (el) {
+      if (document.activeElement !== el) {
+        el.focus({ preventScroll: true });
+      }
+      try {
+        el.setSelectionRange(a, b, dir);
+      } catch {
+        // Ignore if element is not yet mounted
+      }
+    }
+  }, []);
+
+  const openInlineTextEditor = useCallback(
+    (
+      obj: Extract<VectorObject, { type: 'text' }>,
+      selectAll = false,
+      initialSelection?: { start: number; end: number },
+      isNewDraft = false
+    ) => {
+      const len = obj.text.length;
+      const start = initialSelection
+        ? Math.max(0, Math.min(len, initialSelection.start))
+        : selectAll
+        ? 0
+        : len;
+      const end = initialSelection
+        ? Math.max(0, Math.min(len, initialSelection.end))
+        : len;
+      isNewTextDraftRef.current = isNewDraft;
+      originalTextOnEditStartRef.current = obj.text;
+      pendingSelectionOnOpenRef.current = { start, end };
+      textEditOpenedAtRef.current = typeof performance !== 'undefined' ? performance.now() : Date.now();
+      editingTextIdRef.current = obj.id;
+      editingTextValueRef.current = obj.text;
+      setEditingTextId(obj.id);
+      setEditingTextValue(obj.text);
+      setTextSelection({ start: Math.min(start, end), end: Math.max(start, end) });
+      setCaretBlinkVisible(true);
+    },
+    []
+  );
+
+  useEffect(() => {
+    if (!editingTextId) {
+      setTextOverlayGeom(null);
+      editingTspanRefs.current.clear();
+      return;
+    }
+    const focusTarget = () => {
+      const el = inlineTextAreaRef.current;
+      if (!el) return;
+      if (document.activeElement !== el) {
+        el.focus({ preventScroll: true });
+      }
+      if (pendingSelectionOnOpenRef.current) {
+        const { start, end } = pendingSelectionOnOpenRef.current;
+        const a = Math.min(start, end);
+        const b = Math.max(start, end);
+        const dir = end < start ? 'backward' : 'forward';
+        try {
+          el.setSelectionRange(a, b, dir);
+        } catch {
+          // Ignore selection errors before layout
+        }
+        pendingSelectionOnOpenRef.current = null;
+      }
+    };
+    focusTarget();
+    const raf = window.requestAnimationFrame(focusTarget);
+    const t = window.setTimeout(focusTarget, 18);
+    return () => {
+      window.cancelAnimationFrame(raf);
+      window.clearTimeout(t);
+    };
+  }, [editingTextId]);
+
+  useEffect(() => {
+    if (!editingTextId) return;
+    setCaretBlinkVisible(true);
+    const timer = window.setInterval(() => {
+      setCaretBlinkVisible((v) => !v);
+    }, 530);
+    return () => window.clearInterval(timer);
+  }, [editingTextId, editingTextValue, textSelection.start, textSelection.end]);
+
+  useLayoutEffect(() => {
+    if (
+      !activeEditingTextObj ||
+      activeEditingTextObj.typeMode === 'onPath' ||
+      activeEditingTextObj.verticalText
+    ) {
+      setTextOverlayGeom(null);
+      return;
+    }
+    const geom = computeTextEditOverlayGeometry(
+      activeEditingTextObj,
+      textSelection.start,
+      textSelection.end,
+      measureTspanPrefix
+    );
+    setTextOverlayGeom(geom);
+  }, [activeEditingTextObj, textSelection.start, textSelection.end, measureTspanPrefix]);
+
+  useEffect(() => {
+    onPenHistoryStateChange?.({
+      canUndo: penDraft.undoStack.length > 0,
+      canRedo: penDraft.redoStack.length > 0,
+      pointCount: penDraft.points.length,
     });
-  };
+  }, [penDraft, onPenHistoryStateChange]);
+
+  useEffect(() => {
+    if (!penHistoryRef) return;
+    penHistoryRef.current = {
+      canUndo: () => penDraftRef.current.undoStack.length > 0,
+      canRedo: () => penDraftRef.current.redoStack.length > 0,
+      undo: () => {
+        if (penDraftRef.current.undoStack.length === 0) return false;
+        setPenDraft((prev) => undoPenDraft(prev));
+        return true;
+      },
+      redo: () => {
+        if (penDraftRef.current.redoStack.length === 0) return false;
+        setPenDraft((prev) => redoPenDraft(prev));
+        return true;
+      },
+    };
+    return () => {
+      penHistoryRef.current = null;
+    };
+  }, [penHistoryRef]);
 
   const finishPenPath = useCallback(
-    (closed: boolean) => {
-      if (penPoints.length >= 2) {
+    (closed: boolean, overridePoints?: AnchorPoint[]) => {
+      const sourcePts = overridePoints ?? penDraftRef.current.points;
+      if (sourcePts.length >= 2) {
         const finalPts =
-          activeTool === 'curvature' ? fitCurvatureAnchors(penPoints, closed) : penPoints;
+          activeTool === 'curvature' ? fitCurvatureAnchors(sourcePts, closed) : sourcePts;
+        const contId = continuingPathIdRef.current;
+        if (contId) {
+          const existing = objects.find((o) => o.id === contId && o.type === 'path');
+          if (existing && existing.type === 'path') {
+            const updatedPath: VectorPath = {
+              ...existing,
+              points: finalPts,
+              closed,
+              fill: closed ? existing.fill ?? activeFill : existing.fill,
+            };
+            onCommitObjects(
+              objects.map((o) => (o.id === contId ? updatedPath : o)),
+              [contId]
+            );
+            continuingPathIdRef.current = null;
+            setPenDraft(createEmptyPenDraftState());
+            setPenCursor(null);
+            return;
+          }
+        }
         const newPath: VectorPath = {
           id: uid('path'),
           type: 'path',
@@ -806,8 +1114,8 @@ export const ArtboardCanvas: React.FC<ArtboardCanvasProps> = ({
           points: finalPts,
           closed,
           fill: closed ? activeFill : null,
-          stroke: activeStroke ?? '#111827',
-          strokeWidth: Math.max(1, activeStrokeWidth),
+          stroke: activeStroke ?? (closed && activeFill ? null : ILLUSTRATOR_DEFAULT_STROKE),
+          strokeWidth: activeStroke ? Math.max(1, activeStrokeWidth) : closed && activeFill ? 0 : Math.max(1, activeStrokeWidth || 1),
           opacity: 1,
           rotation: 0,
           visible: true,
@@ -816,43 +1124,84 @@ export const ArtboardCanvas: React.FC<ArtboardCanvasProps> = ({
         };
         onCommitObjects([...objects, newPath], [newPath.id]);
       }
-      setPenPoints([]);
+      continuingPathIdRef.current = null;
+      setPenDraft(createEmptyPenDraftState());
       setPenCursor(null);
     },
-    [penPoints, activeTool, objects, activeFill, activeStroke, activeStrokeWidth, activeLayerId, onCommitObjects]
+    [activeTool, objects, activeFill, activeStroke, activeStrokeWidth, activeLayerId, onCommitObjects]
   );
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.code === 'Space' && !(e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement)) {
+      const target = e.target as HTMLElement | null;
+      const isEditingInput =
+        target instanceof HTMLInputElement ||
+        target instanceof HTMLTextAreaElement ||
+        target instanceof HTMLSelectElement ||
+        Boolean(target?.isContentEditable);
+      if (e.code === 'Space' && !isEditingInput) {
         setSpacePressed(true);
       }
-      if ((activeTool === 'pen' || activeTool === 'curvature') && penPoints.length > 0) {
-        if (e.key === 'Enter') {
-          e.preventDefault();
-          finishPenPath(false);
-        } else if (e.key === 'Escape') {
-          e.preventDefault();
-          setPenPoints([]);
-          setPenCursor(null);
+      setPenModifiers({ shift: e.shiftKey, alt: e.altKey });
+      const activeDrag = dragRef.current;
+      if (
+        !isEditingInput &&
+        activeDrag.type === 'draw' &&
+        (activeDrag.tool === 'polygon' || activeDrag.tool === 'star') &&
+        (e.key === 'ArrowUp' || e.key === 'ArrowDown')
+      ) {
+        e.preventDefault();
+        e.stopPropagation();
+        const currSides = activeDrag.sides ?? (activeDrag.tool === 'star' ? 5 : 6);
+        const nextSides = clampShapeSides(currSides + (e.key === 'ArrowUp' ? 1 : -1));
+        setDrag((prev) =>
+          prev.type === 'draw' ? { ...prev, sides: nextSides } : prev
+        );
+        setHudBadge((prev) =>
+          prev ? { ...prev, label: `Sisi: ${nextSides}` } : null
+        );
+        return;
+      }
+      if ((activeTool === 'pen' || activeTool === 'curvature') && !isEditingInput) {
+        const curDraft = penDraftRef.current;
+        if (curDraft.points.length > 0) {
+          if (e.key === 'Enter') {
+            e.preventDefault();
+            finishPenPath(false);
+          } else if (e.key === 'Escape') {
+            e.preventDefault();
+            continuingPathIdRef.current = null;
+            setPenDraft(createEmptyPenDraftState());
+            setPenCursor(null);
+          } else if ((e.key === 'Backspace' || e.key === 'Delete') && !e.metaKey && !e.ctrlKey) {
+            e.preventDefault();
+            setPenDraft((prev) => undoPenDraft(prev));
+          }
         }
       }
     };
     const onKeyUp = (e: KeyboardEvent) => {
       if (e.code === 'Space') setSpacePressed(false);
+      setPenModifiers({ shift: e.shiftKey, alt: e.altKey });
     };
-    window.addEventListener('keydown', onKeyDown);
+    window.addEventListener('keydown', onKeyDown, { capture: true });
     window.addEventListener('keyup', onKeyUp);
     return () => {
-      window.removeEventListener('keydown', onKeyDown);
+      window.removeEventListener('keydown', onKeyDown, { capture: true });
       window.removeEventListener('keyup', onKeyUp);
     };
-  }, [activeTool, penPoints.length, finishPenPath]);
+  }, [activeTool, finishPenPath]);
 
   useEffect(() => {
-    if (activeTool !== 'pen' && activeTool !== 'curvature' && penPoints.length > 0) {
-      setPenPoints([]);
-      setPenCursor(null);
+    if (activeTool !== 'pen' && activeTool !== 'curvature') {
+      const curPts = penDraftRef.current.points;
+      if (curPts.length >= 2) {
+        finishPenPath(false, curPts);
+      } else if (curPts.length > 0 || penDraftRef.current.redoStack.length > 0) {
+        continuingPathIdRef.current = null;
+        setPenDraft(createEmptyPenDraftState());
+        setPenCursor(null);
+      }
     }
     if (activeTool !== 'blend' && blendFirstId) {
       setBlendFirstId(null);
@@ -871,7 +1220,7 @@ export const ArtboardCanvas: React.FC<ArtboardCanvasProps> = ({
     }
   }, [
     activeTool,
-    penPoints.length,
+    finishPenPath,
     blendFirstId,
     hoveredRegionId,
     hoveredLiveFaceId,
@@ -887,7 +1236,15 @@ export const ArtboardCanvas: React.FC<ArtboardCanvasProps> = ({
 
   const handleCanvasMouseDown = (e: React.MouseEvent) => {
     setContextMenu(null);
-    if (editingTextId) return;
+    if (editingTextIdRef.current) {
+      if (activeTool === 'text' || activeTool === 'areaType') {
+        e.preventDefault();
+      }
+      commitInlineText(true);
+      if (activeTool !== 'text' && activeTool !== 'areaType') {
+        return;
+      }
+    }
     if (e.button === 2) return;
 
     if (e.button === 1 || spacePressed || activeTool === 'hand') {
@@ -924,36 +1281,117 @@ export const ArtboardCanvas: React.FC<ArtboardCanvasProps> = ({
     );
 
     if (activeTool === 'zoom') {
-      const factor = e.altKey ? 0.67 : 1.5;
-      const nextZoom = Math.min(64, Math.max(0.05, +(zoom * factor).toFixed(3)));
-      const rect = containerRef.current?.getBoundingClientRect();
-      if (rect && zoom > 0) {
-        const cx = e.clientX - rect.left;
-        const cy = e.clientY - rect.top;
-        onPanChange({
-          x: round2(cx - ((cx - pan.x) * nextZoom) / zoom),
-          y: round2(cy - ((cy - pan.y) * nextZoom) / zoom),
-        });
-      }
-      onZoomChange(nextZoom);
+      setDrag({
+        type: 'zoomMarquee',
+        startClientX: e.clientX,
+        startClientY: e.clientY,
+        currClientX: e.clientX,
+        currClientY: e.clientY,
+        startX: pt.x,
+        startY: pt.y,
+        currX: pt.x,
+        currY: pt.y,
+        altKey: e.altKey,
+      });
       return;
     }
 
     if (activeTool === 'pen' || activeTool === 'curvature') {
-      if (penPoints.length >= 2) {
-        const first = penPoints[0];
-        if (Math.hypot(pt.x - first.x, pt.y - first.y) <= 10 / zoom) {
-          finishPenPath(true);
+      const hitRadius = 10 / Math.max(0.1, zoom);
+      const basePoints = cloneAnchorPoints(penPoints);
+
+      // 1. Close loop if clicking first point when path has >= 2 points
+      if (basePoints.length >= 2) {
+        const first = basePoints[0];
+        if (Math.hypot(pt.x - first.x, pt.y - first.y) <= hitRadius) {
+          if (activeTool === 'curvature') {
+            finishPenPath(true);
+            return;
+          }
+          setDrag({
+            type: 'penDrag',
+            pointIdx: 0,
+            isClosingFirst: true,
+            didDrag: false,
+            basePoints,
+            lastPt: first,
+          });
           return;
         }
       }
-      const nextRaw = [...penPoints, { x: pt.x, y: pt.y }];
+
+      // 2. Adobe Illustrator: clicking the LAST anchor converts/retracts outgoing handle (or Alt+drag pulls new cusp handle)
+      if (activeTool === 'pen' && basePoints.length >= 1) {
+        const lastIdx = basePoints.length - 1;
+        const last = basePoints[lastIdx];
+        if (Math.hypot(pt.x - last.x, pt.y - last.y) <= 8 / Math.max(0.1, zoom)) {
+          const retracted = retractLastPenHandleOut(basePoints);
+          setPenDraft((prev) => ({ ...prev, points: retracted }));
+          setDrag({
+            type: 'penDrag',
+            pointIdx: lastIdx,
+            isClosingFirst: false,
+            didDrag: false,
+            basePoints,
+            lastPt: { x: last.x, y: last.y },
+          });
+          return;
+        }
+      }
+
+      // 3. When starting fresh, allow continuing an open selected VectorPath from its start/end endpoint
+      if (activeTool === 'pen' && basePoints.length === 0) {
+        const openSelected = selectedObjects.find(
+          (o): o is VectorPath => o.type === 'path' && !o.closed && o.points.length >= 2 && !isObjectLocked(o)
+        );
+        if (openSelected) {
+          const startAnchor = openSelected.points[0];
+          const endAnchor = openSelected.points[openSelected.points.length - 1];
+          const hitEnd = Math.hypot(pt.x - endAnchor.x, pt.y - endAnchor.y) <= 8 / Math.max(0.1, zoom);
+          const hitStart = Math.hypot(pt.x - startAnchor.x, pt.y - startAnchor.y) <= 8 / Math.max(0.1, zoom);
+          if (hitEnd || hitStart) {
+            const ordered = hitStart
+              ? [...openSelected.points].reverse().map((p) => ({
+                  ...p,
+                  handleIn: p.handleOut ? { ...p.handleOut } : undefined,
+                  handleOut: p.handleIn ? { ...p.handleIn } : undefined,
+                }))
+              : cloneAnchorPoints(openSelected.points);
+            continuingPathIdRef.current = openSelected.id;
+            const seeded = { points: ordered, undoStack: [[]] as AnchorPoint[][], redoStack: [] };
+            setPenDraft(seeded);
+            setDrag({
+              type: 'penDrag',
+              pointIdx: ordered.length - 1,
+              isClosingFirst: false,
+              didDrag: false,
+              basePoints: ordered,
+              lastPt: ordered[ordered.length - 1],
+            });
+            return;
+          }
+        }
+      }
+
+      // 4. Add new anchor point (Shift constrains angle to 45deg from previous point)
+      const placedPt =
+        e.shiftKey && basePoints.length > 0
+          ? snapAngle45(basePoints[basePoints.length - 1], pt)
+          : pt;
+      const nextRaw = [...basePoints, { x: placedPt.x, y: placedPt.y, smooth: false }];
       if (activeTool === 'curvature') {
-        setPenPoints(fitCurvatureAnchors(nextRaw, false));
+        setPenDraft((prev) => commitPenDraftPoints(prev, fitCurvatureAnchors(nextRaw, false)));
         return;
       }
-      setPenPoints(nextRaw);
-      setDrag({ type: 'penDrag', pointIdx: nextRaw.length - 1 });
+      setPenDraft((prev) => ({ ...prev, points: nextRaw }));
+      setDrag({
+        type: 'penDrag',
+        pointIdx: nextRaw.length - 1,
+        isClosingFirst: false,
+        didDrag: false,
+        basePoints,
+        lastPt: placedPt,
+      });
       return;
     }
 
@@ -1016,7 +1454,7 @@ export const ArtboardCanvas: React.FC<ArtboardCanvasProps> = ({
           if (o.id !== targetId) return o;
           return {
             ...o,
-            stroke: o.stroke ?? activeStroke ?? '#111827',
+            stroke: o.stroke ?? activeStroke ?? ILLUSTRATOR_DEFAULT_STROKE,
             strokeWidth: baseSw,
           };
         });
@@ -1038,7 +1476,7 @@ export const ArtboardCanvas: React.FC<ArtboardCanvasProps> = ({
     }
 
     if (activeTool === 'livePaint') {
-      const paintColor = e.altKey ? null : activeFill ?? '#2F80ED';
+      const paintColor = e.altKey ? null : activeFill ?? ILLUSTRATOR_DEFAULT_STROKE;
       const hitFace = hitTestLivePaintFace(objects, pt);
       if (hitFace) {
         const painted = paintLivePaintFace(objects, hitFace.id, paintColor);
@@ -1086,31 +1524,13 @@ export const ArtboardCanvas: React.FC<ArtboardCanvasProps> = ({
     }
 
     if (activeTool === 'text') {
-      const newTextId = uid('txt');
-      const newText: VectorObject = {
-        id: newTextId,
-        type: 'text',
-        typeMode: 'point',
-        name: 'Teks Baru',
-        x: pt.x,
-        y: pt.y,
-        text: 'Teks Baru',
-        fontSize: 28,
-        fontFamily: 'Plus Jakarta Sans',
-        fontWeight: '600',
-        fill: activeFill ?? '#111827',
-        stroke: null,
-        strokeWidth: 0,
-        opacity: 1,
-        rotation: 0,
-        visible: true,
-        locked: false,
-        layerId: activeLayerId,
-      };
-      onCommitObjects([...objects, newText], [newTextId]);
-      onSwitchTool('select');
-      setEditingTextId(newTextId);
-      setEditingTextValue('Teks Baru');
+      setDrag({
+        type: 'textClickPending',
+        startX: pt.x,
+        startY: pt.y,
+        currX: pt.x,
+        currY: pt.y,
+      });
       return;
     }
 
@@ -1179,6 +1599,7 @@ export const ArtboardCanvas: React.FC<ArtboardCanvasProps> = ({
         currY: pt.y,
         shiftKey: e.shiftKey,
         altKey: e.altKey,
+        sides: activeTool === 'star' ? 5 : activeTool === 'polygon' ? 6 : undefined,
       });
       return;
     }
@@ -1346,25 +1767,91 @@ export const ArtboardCanvas: React.FC<ArtboardCanvasProps> = ({
       return;
     }
 
+    if (
+      obj.type === 'text' &&
+      (editingTextIdRef.current === obj.id || activeTool === 'text' || activeTool === 'areaType')
+    ) {
+      e.preventDefault();
+      e.stopPropagation();
+      if (isObjectLocked(obj)) return;
+      const pt = toArtboardCoords(e.clientX, e.clientY, false);
+
+      if (editingTextIdRef.current === obj.id) {
+        const liveObj: Extract<VectorObject, { type: 'text' }> = {
+          ...obj,
+          text: editingTextValueRef.current,
+        };
+        const charIdx = hitTestTextCharIndex(liveObj, pt, measureTspanPrefix);
+        if (e.detail >= 3) {
+          syncTextareaSelection(0, liveObj.text.length);
+          return;
+        }
+        if (e.detail === 2) {
+          const t = liveObj.text;
+          const pos = Math.max(0, Math.min(t.length - 1, charIdx >= t.length ? t.length - 1 : charIdx));
+          const isWord = (ch: string) => /[\p{L}\p{N}_]/u.test(ch);
+          if (t.length === 0) {
+            syncTextareaSelection(0, 0);
+          } else if (!isWord(t[pos])) {
+            syncTextareaSelection(pos, pos + 1);
+          } else {
+            let ws = pos;
+            while (ws > 0 && isWord(t[ws - 1])) ws -= 1;
+            let we = pos + 1;
+            while (we < t.length && isWord(t[we])) we += 1;
+            syncTextareaSelection(ws, we);
+          }
+          return;
+        }
+        if (e.shiftKey) {
+          const anchor = textSelection.start;
+          syncTextareaSelection(anchor, charIdx);
+          return;
+        }
+        syncTextareaSelection(charIdx, charIdx);
+        setDrag({
+          type: 'textSelect',
+          objectId: obj.id,
+          anchorIdx: charIdx,
+        });
+        return;
+      }
+
+      if (editingTextIdRef.current && editingTextIdRef.current !== obj.id) {
+        commitInlineText(true);
+      }
+      onSelectIds([obj.id]);
+      const charIdx = hitTestTextCharIndex(obj, pt);
+      openInlineTextEditor(obj, false, { start: charIdx, end: charIdx }, false);
+      setDrag({
+        type: 'textSelect',
+        objectId: obj.id,
+        anchorIdx: charIdx,
+      });
+      return;
+    }
+
     if (activeTool === 'typeOnPath') {
       e.stopPropagation();
       if (isObjectLocked(obj)) return;
       if (obj.type === 'text') {
+        if (editingTextIdRef.current && editingTextIdRef.current !== obj.id) {
+          commitInlineText(true);
+        }
         onSelectIds([obj.id]);
-        setEditingTextId(obj.id);
-        setEditingTextValue(obj.text);
+        openInlineTextEditor(obj, false);
         return;
       }
-      const pathText = createTextOnPathFromObject(obj, 'Teks Mengikuti Kurva', {
-        fill: activeFill ?? '#111827',
+      const pathText = createTextOnPathFromObject(obj, 'Lorem ipsum', {
+        fill: resolveNewTextFill(activeFill),
         fontFamily: 'Plus Jakarta Sans',
         fontSize: 22,
       });
       if (pathText) {
-        onCommitObjects([...objects, pathText], [pathText.id]);
-        onSwitchTool('select');
-        setEditingTextId(pathText.id);
-        setEditingTextValue(pathText.text);
+        const nextList = [...objectsRef.current, pathText];
+        objectsRef.current = nextList;
+        onCommitObjects(nextList, [pathText.id]);
+        openInlineTextEditor(pathText, true, undefined, true);
         onNotify?.('Type on Path dibuat — atur Start Offset, Flip, dan Align di Panel Tipografi.');
       }
       return;
@@ -1442,10 +1929,11 @@ export const ArtboardCanvas: React.FC<ArtboardCanvasProps> = ({
     if (activeTool === 'scissors') {
       if (obj.type === 'image' || obj.type === 'symbol' || obj.type === 'text') return;
       const pathObj = obj.type === 'path' ? obj : convertObjectToPath(obj);
-      onCommitObjects(
-        objects.map((o) => (o.id === obj.id ? pathObj : o)),
-        [pathObj.id]
-      );
+      const segIdx = findNearestSegmentIndexOnPath(pathObj, pt);
+      const cutParts = splitPathAtSegment(pathObj, segIdx);
+      const nextList = objects.flatMap((o) => (o.id === obj.id ? cutParts : [o]));
+      onCommitObjects(nextList, cutParts.map((p) => p.id));
+      onNotify?.('Path dipotong di titik klik dengan Scissors Tool.');
       return;
     }
 
@@ -1521,6 +2009,7 @@ export const ArtboardCanvas: React.FC<ArtboardCanvasProps> = ({
 
     if (e.button === 2) return;
 
+    moveDeltaRef.current = { dx: 0, dy: 0 };
     setDrag({
       type: 'move',
       startX: pt.x,
@@ -1599,15 +2088,53 @@ export const ArtboardCanvas: React.FC<ArtboardCanvasProps> = ({
 
     if (activeTool === 'pen' || activeTool === 'curvature') {
       setPenCursor(pt);
+      setPenModifiers({ shift: e.shiftKey, alt: e.altKey });
     }
 
     if (drag.type === 'none') return;
+
+    if (drag.type === 'editExistingTextPending') {
+      return;
+    }
+
+    if (drag.type === 'textSelect') {
+      const target = objectsRef.current.find((o) => o.id === drag.objectId);
+      if (target && target.type === 'text') {
+        const liveObj: Extract<VectorObject, { type: 'text' }> = {
+          ...target,
+          text: editingTextValueRef.current,
+        };
+        const focusIdx = hitTestTextCharIndex(liveObj, pt, measureTspanPrefix);
+        syncTextareaSelection(drag.anchorIdx, focusIdx);
+      }
+      return;
+    }
 
     if (drag.type === 'pan') {
       onPanChange({
         x: drag.startPanX + (e.clientX - drag.startClientX),
         y: drag.startPanY + (e.clientY - drag.startClientY),
       });
+      return;
+    }
+
+    if (drag.type === 'zoomMarquee') {
+      const nextDrag = {
+        ...drag,
+        currClientX: e.clientX,
+        currClientY: e.clientY,
+        currX: pt.x,
+        currY: pt.y,
+        altKey: e.altKey,
+      };
+      setDrag(nextDrag);
+      if (Math.hypot(e.clientX - drag.startClientX, e.clientY - drag.startClientY) >= 8) {
+        setHudBadge({
+          clientX: e.clientX,
+          clientY: e.clientY,
+          label: `Zoom Area: ${Math.round(Math.abs(pt.x - drag.startX))} × ${Math.round(Math.abs(pt.y - drag.startY))}`,
+        });
+      }
       return;
     }
 
@@ -1638,16 +2165,32 @@ export const ArtboardCanvas: React.FC<ArtboardCanvasProps> = ({
     if (drag.type === 'penDrag') {
       const anchor = penPoints[drag.pointIdx];
       if (!anchor) return;
-      const dx = pt.x - anchor.x;
-      const dy = pt.y - anchor.y;
-      if (Math.hypot(dx, dy) > 3) {
-        setPenPoints((prev) =>
-          prev.map((p, idx) =>
-            idx === drag.pointIdx
-              ? { ...p, handleOut: { dx, dy }, handleIn: { dx: -dx, dy: -dy }, smooth: true }
-              : p
-          )
-        );
+      if (spacePressed && !drag.isClosingFirst) {
+        const dxShift = pt.x - drag.lastPt.x;
+        const dyShift = pt.y - drag.lastPt.y;
+        setPenDraft((prev) => ({
+          ...prev,
+          points: prev.points.map((p, idx) =>
+            idx === drag.pointIdx ? { ...p, x: round2(p.x + dxShift), y: round2(p.y + dyShift) } : p
+          ),
+        }));
+        setDrag({ ...drag, lastPt: pt });
+        return;
+      }
+      const nextAnchor = applyPenDragHandles(anchor, pt, {
+        altKey: e.altKey,
+        shiftKey: e.shiftKey,
+        isClosingFirst: drag.isClosingFirst,
+        dragThreshold: 2.5 / Math.max(0.2, zoom),
+      });
+      if (nextAnchor.handleOut || nextAnchor.handleIn) {
+        setPenDraft((prev) => ({
+          ...prev,
+          points: prev.points.map((p, idx) => (idx === drag.pointIdx ? nextAnchor : p)),
+        }));
+        if (!drag.didDrag) {
+          setDrag({ ...drag, didDrag: true });
+        }
       }
       return;
     }
@@ -1836,8 +2379,8 @@ export const ArtboardCanvas: React.FC<ArtboardCanvasProps> = ({
             type: 'linear' as const,
             angle,
             stops: [
-              { offset: 0, color: o.fill ?? '#2F80ED' },
-              { offset: 100, color: '#F97316' },
+              { offset: 0, color: o.fill ?? '#FFFFFF' },
+              { offset: 100, color: '#000000' },
             ],
           };
           return { ...o, gradient: { ...baseGrad, angle } };
@@ -1911,15 +2454,17 @@ export const ArtboardCanvas: React.FC<ArtboardCanvasProps> = ({
       return;
     }
 
-    if (drag.type === 'areaType') {
+    if (drag.type === 'areaType' || drag.type === 'textClickPending') {
       setDrag({ ...drag, currX: pt.x, currY: pt.y });
-      const w = Math.max(120, Math.abs(pt.x - drag.startX));
-      const h = Math.max(60, Math.abs(pt.y - drag.startY));
-      setHudBadge({
-        clientX: e.clientX,
-        clientY: e.clientY,
-        label: `Area Teks: ${Math.round(w)} × ${Math.round(h)}`,
-      });
+      const w = Math.abs(pt.x - drag.startX);
+      const h = Math.abs(pt.y - drag.startY);
+      if (drag.type === 'areaType' || Math.hypot(w, h) > 16) {
+        setHudBadge({
+          clientX: e.clientX,
+          clientY: e.clientY,
+          label: `Area Teks: ${Math.round(Math.max(120, w))} × ${Math.round(Math.max(60, h))}`,
+        });
+      }
       return;
     }
 
@@ -1945,7 +2490,11 @@ export const ArtboardCanvas: React.FC<ArtboardCanvasProps> = ({
       setDrag({ ...drag, currX: cx, currY: cy, shiftKey: e.shiftKey, altKey: e.altKey });
       const dispW = e.altKey && drag.tool !== 'line' ? Math.abs(cx - drag.startX) * 2 : Math.abs(cx - drag.startX);
       const dispH = e.altKey && drag.tool !== 'line' ? Math.abs(cy - drag.startY) * 2 : Math.abs(cy - drag.startY);
-      setHudBadge({ clientX: e.clientX, clientY: e.clientY, label: `W: ${Math.round(dispW)} · H: ${Math.round(dispH)}` });
+      const sideInfo =
+        drag.tool === 'polygon' || drag.tool === 'star'
+          ? ` · Sisi: ${drag.sides ?? (drag.tool === 'star' ? 5 : 6)}`
+          : '';
+      setHudBadge({ clientX: e.clientX, clientY: e.clientY, label: `W: ${Math.round(dispW)} · H: ${Math.round(dispH)}${sideInfo}` });
       return;
     }
 
@@ -1953,6 +2502,11 @@ export const ArtboardCanvas: React.FC<ArtboardCanvasProps> = ({
       const rawPt = toArtboardCoords(e.clientX, e.clientY, false);
       let dx = rawPt.x - drag.startX;
       let dy = rawPt.y - drag.startY;
+      if (e.shiftKey) {
+        const constrained = constrainDeltaAxis45(dx, dy);
+        dx = constrained.dx;
+        dy = constrained.dy;
+      }
       let snappedVertex: { x: number; y: number } | null = null;
 
       if (snapToGrid) {
@@ -2051,6 +2605,40 @@ export const ArtboardCanvas: React.FC<ArtboardCanvasProps> = ({
       }
       setPointSnapTarget(snappedVertex);
 
+      moveDeltaRef.current = { dx, dy };
+      if (e.altKey) {
+        let clones = drag.clones;
+        let clonedIds = drag.clonedIds;
+        if (!clones || !clonedIds || clones.length === 0) {
+          clones = [];
+          clonedIds = [];
+          for (const o of drag.initialObjects) {
+            if (selectedIds.includes(o.id) && !isObjectLocked(o)) {
+              const cid = uid('dup');
+              clonedIds.push(cid);
+              clones.push({ ...o, id: cid, name: `${o.name} Salinan`, groupId: null });
+            }
+          }
+          setDrag({ ...drag, altCopy: clones.length > 0, clones, clonedIds });
+        } else if (!drag.altCopy) {
+          setDrag({ ...drag, altCopy: true });
+        }
+        const nextWithClones = [
+          ...drag.initialObjects,
+          ...clones.map((c) => translateObject(c, dx, dy)),
+        ];
+        setHudBadge({
+          clientX: e.clientX,
+          clientY: e.clientY,
+          label: `ΔX: ${Math.round(dx)} · ΔY: ${Math.round(dy)} · Salin`,
+        });
+        onPreviewObjects(nextWithClones);
+        return;
+      }
+
+      if (drag.altCopy) {
+        setDrag({ ...drag, altCopy: false });
+      }
       const next = drag.initialObjects.map((o) =>
         selectedIds.includes(o.id) && !isObjectLocked(o) ? translateObject(o, dx, dy) : o
       );
@@ -2077,32 +2665,14 @@ export const ArtboardCanvas: React.FC<ArtboardCanvasProps> = ({
         };
       }
 
-      let nx = b.x;
-      let ny = b.y;
-      let nw = b.width;
-      let nh = b.height;
-
-      if (drag.handle.includes('e')) nw = Math.max(4, effPt.x - b.x);
-      if (drag.handle.includes('s')) nh = Math.max(4, effPt.y - b.y);
-      if (drag.handle.includes('w')) {
-        const right = b.x + b.width;
-        nx = Math.min(right - 4, effPt.x);
-        nw = right - nx;
-      }
-      if (drag.handle.includes('n')) {
-        const bottom = b.y + b.height;
-        ny = Math.min(bottom - 4, effPt.y);
-        nh = bottom - ny;
-      }
-
-      if (e.shiftKey && drag.handle.length === 2 && b.height > 0) {
-        const aspect = b.width / b.height;
-        const propH = Math.max(4, nw / aspect);
-        if (drag.handle.includes('n')) {
-          ny = b.y + b.height - propH;
-        }
-        nh = propH;
-      }
+      const resizedBox = computeSelectionResizeBox(b, drag.handle, effPt, {
+        shiftKey: e.shiftKey,
+        altKey: e.altKey,
+      });
+      const nx = resizedBox.x;
+      const ny = resizedBox.y;
+      const nw = resizedBox.width;
+      const nh = resizedBox.height;
 
       let finalBoxX = nx;
       let finalBoxY = ny;
@@ -2225,8 +2795,13 @@ export const ArtboardCanvas: React.FC<ArtboardCanvasProps> = ({
       const next = drag.initialObjects.map((o) => {
         if (o.id !== drag.objectId || o.type !== 'path') return o;
         if (drag.kind === 'point') {
-          const dx = pt.x - drag.startPt.x;
-          const dy = pt.y - drag.startPt.y;
+          let dx = pt.x - drag.startPt.x;
+          let dy = pt.y - drag.startPt.y;
+          if (e.shiftKey) {
+            const c = constrainDeltaAxis45(dx, dy);
+            dx = c.dx;
+            dy = c.dy;
+          }
           const multiForObj = selectedAnchors
             .filter((a) => a.objectId === drag.objectId)
             .map((a) => a.pointIdx);
@@ -2440,9 +3015,52 @@ export const ArtboardCanvas: React.FC<ArtboardCanvasProps> = ({
       return;
     }
 
+    if (drag.type === 'zoomMarquee') {
+      const distPx = Math.hypot(
+        drag.currClientX - drag.startClientX,
+        drag.currClientY - drag.startClientY
+      );
+      const rect = containerRef.current?.getBoundingClientRect();
+      if (distPx < 8) {
+        const factor = drag.altKey ? 0.67 : 1.5;
+        const nextZoom = Math.min(64, Math.max(0.05, +(zoom * factor).toFixed(3)));
+        if (rect && zoom > 0) {
+          const cx = drag.startClientX - rect.left;
+          const cy = drag.startClientY - rect.top;
+          onPanChange({
+            x: round2(cx - ((cx - pan.x) * nextZoom) / zoom),
+            y: round2(cy - ((cy - pan.y) * nextZoom) / zoom),
+          });
+        }
+        onZoomChange(nextZoom);
+      } else if (rect) {
+        const bw = Math.max(12, Math.abs(drag.currX - drag.startX));
+        const bh = Math.max(12, Math.abs(drag.currY - drag.startY));
+        const bx = Math.min(drag.startX, drag.currX);
+        const by = Math.min(drag.startY, drag.currY);
+        const fitZoom = Math.min(
+          64,
+          Math.max(
+            0.05,
+            +(Math.min((rect.width - 40) / bw, (rect.height - 40) / bh)).toFixed(3)
+          )
+        );
+        const cxWorld = bx + bw / 2;
+        const cyWorld = by + bh / 2;
+        onPanChange({
+          x: round2(rect.width / 2 - cxWorld * fitZoom),
+          y: round2(rect.height / 2 - cyWorld * fitZoom),
+        });
+        onZoomChange(fitZoom);
+      }
+      setDrag({ type: 'none' });
+      return;
+    }
+
     if (drag.type === 'pencil') {
       if (drag.points.length >= 2) {
         const smoothPts = simplifyAndSmoothPoints(drag.points, 3.5);
+        const pencilPaint = resolveStrokePaint(activeStroke, activeFill, Math.max(2, activeStrokeWidth));
         const newPath: VectorPath = {
           id: uid('pencil'),
           type: 'path',
@@ -2450,8 +3068,8 @@ export const ArtboardCanvas: React.FC<ArtboardCanvasProps> = ({
           points: smoothPts,
           closed: false,
           fill: null,
-          stroke: activeStroke ?? activeFill ?? '#111827',
-          strokeWidth: Math.max(2, activeStrokeWidth),
+          stroke: pencilPaint.stroke,
+          strokeWidth: pencilPaint.strokeWidth,
           strokeCap: 'round',
           strokeJoin: 'round',
           opacity: 1,
@@ -2470,6 +3088,7 @@ export const ArtboardCanvas: React.FC<ArtboardCanvasProps> = ({
       if (drag.points.length >= 2) {
         const smoothPts = simplifyAndSmoothPoints(drag.points, 3.5);
         const meta = createBrushStrokeMeta(activeBrushPreset);
+        const brushPaint = resolveStrokePaint(activeStroke, activeFill, activeBrushPreset.size);
         const newPath: VectorPath = {
           id: uid('brush'),
           type: 'path',
@@ -2477,7 +3096,7 @@ export const ArtboardCanvas: React.FC<ArtboardCanvasProps> = ({
           points: smoothPts,
           closed: false,
           fill: null,
-          stroke: activeStroke ?? activeFill ?? '#111827',
+          stroke: brushPaint.stroke,
           strokeWidth: Math.max(2, activeBrushPreset.size),
           strokeCap: 'round',
           strokeJoin: 'round',
@@ -2497,7 +3116,7 @@ export const ArtboardCanvas: React.FC<ArtboardCanvasProps> = ({
     if (drag.type === 'blobBrush') {
       if (drag.points.length >= 2) {
         const smoothPts = simplifyAndSmoothPoints(drag.points, 3.2);
-        const blobFill = activeFill ?? activeStroke ?? '#2F80ED';
+        const blobFill = activeFill ?? activeStroke ?? ILLUSTRATOR_DEFAULT_STROKE;
         const brushW = Math.max(6, activeBrushPreset.size || activeStrokeWidth || 12);
         const seedPath: VectorPath = {
           id: uid('blob_seed'),
@@ -2688,6 +3307,124 @@ export const ArtboardCanvas: React.FC<ArtboardCanvasProps> = ({
       return;
     }
 
+    if (drag.type === 'penDrag') {
+      const latestPts = penDraftRef.current.points;
+      if (drag.isClosingFirst) {
+        finishPenPath(true, latestPts);
+        setDrag({ type: 'none' });
+        return;
+      }
+      const clickedLastWithoutAdding = drag.basePoints.length === latestPts.length;
+      if (clickedLastWithoutAdding) {
+        const hadOut = Boolean(drag.basePoints[drag.pointIdx]?.handleOut);
+        if (!drag.didDrag && !hadOut) {
+          // Clicking a corner last anchor without dragging does not duplicate it
+          setPenDraft((prev) => ({ ...prev, points: drag.basePoints }));
+        } else {
+          setPenDraft((prev) => ({
+            points: cloneAnchorPoints(latestPts),
+            undoStack: [...prev.undoStack, cloneAnchorPoints(drag.basePoints)],
+            redoStack: [],
+          }));
+        }
+      } else {
+        setPenDraft((prev) => ({
+          points: cloneAnchorPoints(latestPts),
+          undoStack: [...prev.undoStack, cloneAnchorPoints(drag.basePoints)],
+          redoStack: [],
+        }));
+      }
+      setDrag({ type: 'none' });
+      return;
+    }
+
+    if (drag.type === 'textSelect') {
+      setDrag({ type: 'none' });
+      return;
+    }
+
+    if (drag.type === 'editExistingTextPending') {
+      const targetObj = objectsRef.current.find((o) => o.id === drag.textObj.id) ?? drag.textObj;
+      if (targetObj.type === 'text') {
+        const pt = toArtboardCoords(drag.startClientX, drag.startClientY, false);
+        const charIdx = hitTestTextCharIndex(targetObj, pt);
+        openInlineTextEditor(targetObj, false, { start: charIdx, end: charIdx }, false);
+      }
+      setDrag({ type: 'none' });
+      return;
+    }
+
+    if (drag.type === 'textClickPending') {
+      const dist = Math.hypot(drag.currX - drag.startX, drag.currY - drag.startY);
+      const baseObjects = objectsRef.current;
+      if (dist <= 16) {
+        const newTextId = uid('txt');
+        const newText: Extract<VectorObject, { type: 'text' }> = {
+          id: newTextId,
+          type: 'text',
+          typeMode: 'point',
+          name: 'Lorem ipsum',
+          x: drag.startX,
+          y: drag.startY,
+          text: 'Lorem ipsum',
+          fontSize: 28,
+          fontFamily: 'Plus Jakarta Sans',
+          fontWeight: '600',
+          fill: resolveNewTextFill(activeFill),
+          stroke: null,
+          strokeWidth: 0,
+          opacity: 1,
+          rotation: 0,
+          visible: true,
+          locked: false,
+          layerId: activeLayerId,
+        };
+        const nextList = [...baseObjects, newText];
+        objectsRef.current = nextList;
+        onCommitObjects(nextList, [newTextId]);
+        openInlineTextEditor(newText, true, undefined, true);
+      } else {
+        const x = Math.min(drag.startX, drag.currX);
+        const y = Math.min(drag.startY, drag.currY);
+        const boxWidth = Math.max(180, round2(Math.abs(drag.currX - drag.startX)));
+        const boxHeight = Math.max(80, round2(Math.abs(drag.currY - drag.startY)));
+        const defaultParagraph = 'Lorem ipsum dolor sit amet, consectetur adipiscing elit.';
+        const newAreaId = uid('area');
+        const areaObj: Extract<VectorObject, { type: 'text' }> = {
+          id: newAreaId,
+          type: 'text',
+          typeMode: 'area',
+          name: 'Area Teks',
+          x,
+          y,
+          boxWidth,
+          boxHeight,
+          text: defaultParagraph,
+          fontSize: 18,
+          fontFamily: 'Plus Jakarta Sans',
+          fontWeight: '400',
+          lineHeight: 1.35,
+          paragraphSpacing: 8,
+          firstLineIndent: 0,
+          textAlign: 'left',
+          fill: resolveNewTextFill(activeFill),
+          stroke: null,
+          strokeWidth: 0,
+          opacity: 1,
+          rotation: 0,
+          visible: true,
+          locked: false,
+          layerId: activeLayerId,
+        };
+        const nextList = [...baseObjects, areaObj];
+        objectsRef.current = nextList;
+        onCommitObjects(nextList, [newAreaId]);
+        openInlineTextEditor(areaObj, true, undefined, true);
+      }
+      setDrag({ type: 'none' });
+      return;
+    }
+
     if (drag.type === 'areaType') {
       const x = Math.min(drag.startX, drag.currX);
       const y = Math.min(drag.startY, drag.currY);
@@ -2695,9 +3432,9 @@ export const ArtboardCanvas: React.FC<ArtboardCanvasProps> = ({
       const rawH = Math.abs(drag.currY - drag.startY);
       const boxWidth = Math.max(180, round2(rawW > 12 ? rawW : 260));
       const boxHeight = Math.max(80, round2(rawH > 12 ? rawH : 120));
-      const defaultParagraph = 'Teks paragraf dalam bingkai Area Type membungkus baris secara otomatis.';
+      const defaultParagraph = 'Lorem ipsum dolor sit amet, consectetur adipiscing elit.';
       const newAreaId = uid('area');
-      const areaObj: VectorObject = {
+      const areaObj: Extract<VectorObject, { type: 'text' }> = {
         id: newAreaId,
         type: 'text',
         typeMode: 'area',
@@ -2714,7 +3451,7 @@ export const ArtboardCanvas: React.FC<ArtboardCanvasProps> = ({
         paragraphSpacing: 8,
         firstLineIndent: 0,
         textAlign: 'left',
-        fill: activeFill ?? '#111827',
+        fill: resolveNewTextFill(activeFill),
         stroke: null,
         strokeWidth: 0,
         opacity: 1,
@@ -2723,10 +3460,10 @@ export const ArtboardCanvas: React.FC<ArtboardCanvasProps> = ({
         locked: false,
         layerId: activeLayerId,
       };
-      onCommitObjects([...objects, areaObj], [newAreaId]);
-      onSwitchTool('select');
-      setEditingTextId(newAreaId);
-      setEditingTextValue(defaultParagraph);
+      const nextList = [...objectsRef.current, areaObj];
+      objectsRef.current = nextList;
+      onCommitObjects(nextList, [newAreaId]);
+      openInlineTextEditor(areaObj, true, undefined, true);
       setDrag({ type: 'none' });
       return;
     }
@@ -2783,6 +3520,7 @@ export const ArtboardCanvas: React.FC<ArtboardCanvasProps> = ({
         } else if (drag.tool === 'polygon' || drag.tool === 'star') {
           const isStar = drag.tool === 'star';
           const r = Math.max(8, Math.max(w, h) / 2);
+          const sides = drag.sides ?? (isStar ? 5 : 6);
           newObj = {
             id: uid(isStar ? 'star' : 'poly'),
             type: 'polygon',
@@ -2791,7 +3529,7 @@ export const ArtboardCanvas: React.FC<ArtboardCanvasProps> = ({
             cy: y + h / 2,
             radius: r,
             innerRadius: isStar ? round2(r * 0.45) : undefined,
-            sides: isStar ? 5 : 6,
+            sides,
             isStar,
             fill: activeFill,
             stroke: activeStroke,
@@ -2803,6 +3541,7 @@ export const ArtboardCanvas: React.FC<ArtboardCanvasProps> = ({
             layerId: activeLayerId,
           };
         } else if (drag.tool === 'line') {
+          const linePaint = resolveStrokePaint(activeStroke, activeFill, activeStrokeWidth);
           newObj = {
             id: uid('line'),
             type: 'path',
@@ -2813,8 +3552,8 @@ export const ArtboardCanvas: React.FC<ArtboardCanvasProps> = ({
             ],
             closed: false,
             fill: null,
-            stroke: activeStroke ?? activeFill ?? '#111827',
-            strokeWidth: Math.max(2, activeStrokeWidth),
+            stroke: linePaint.stroke,
+            strokeWidth: linePaint.strokeWidth,
             opacity: 1,
             rotation: 0,
             visible: true,
@@ -2822,6 +3561,7 @@ export const ArtboardCanvas: React.FC<ArtboardCanvasProps> = ({
             layerId: activeLayerId,
           };
         } else if (drag.tool === 'spiral') {
+          const spiralPaint = resolveStrokePaint(activeStroke, activeFill, activeStrokeWidth);
           const radius = Math.hypot(drag.currX - drag.startX, drag.currY - drag.startY);
           newObj = generateSpiralPath(
             drag.startX,
@@ -2829,14 +3569,26 @@ export const ArtboardCanvas: React.FC<ArtboardCanvasProps> = ({
             radius,
             3.25,
             activeLayerId,
-            activeStroke ?? activeFill ?? '#111827',
-            Math.max(2, activeStrokeWidth)
+            spiralPaint.stroke,
+            spiralPaint.strokeWidth
           );
         }
 
         if (newObj) {
           onCommitObjects([...objects, newObj], [newObj.id]);
         }
+      } else {
+        setShapePrompt({
+          tool: drag.tool,
+          x: round2(drag.startX),
+          y: round2(drag.startY),
+          width: 100,
+          height: 100,
+          radius: 60,
+          sides: drag.tool === 'star' ? 5 : 6,
+          length: 120,
+          angleDeg: 0,
+        });
       }
       setDrag({ type: 'none' });
       return;
@@ -2917,8 +3669,30 @@ export const ArtboardCanvas: React.FC<ArtboardCanvasProps> = ({
       return;
     }
 
+    if (drag.type === 'move') {
+      const movedDist = Math.hypot(moveDeltaRef.current.dx, moveDeltaRef.current.dy);
+      if (drag.altCopy && drag.clonedIds && drag.clonedIds.length > 0 && movedDist >= 0.5) {
+        if (onCommitMoveCopy) {
+          onCommitMoveCopy(
+            objects,
+            drag.clonedIds,
+            moveDeltaRef.current.dx,
+            moveDeltaRef.current.dy
+          );
+        } else {
+          onCommitObjects(objects, drag.clonedIds);
+        }
+      } else if (drag.altCopy) {
+        onPreviewObjects(drag.initialObjects);
+      } else if (JSON.stringify(drag.initialObjects) !== JSON.stringify(objects)) {
+        onCommitObjects(objects);
+      }
+      setPointSnapTarget(null);
+      setDrag({ type: 'none' });
+      return;
+    }
+
     if (
-      drag.type === 'move' ||
       drag.type === 'resize' ||
       drag.type === 'anchor' ||
       drag.type === 'cornerRadius' ||
@@ -2962,22 +3736,64 @@ export const ArtboardCanvas: React.FC<ArtboardCanvasProps> = ({
     }
   };
 
-  const commitInlineText = () => {
-    if (!editingTextId) return;
-    const trimmed = editingTextValue.trim() || 'Teks';
-    const next = objects.map((o) =>
-      o.id === editingTextId && o.type === 'text' ? { ...o, text: trimmed, name: trimmed.slice(0, 24) } : o
-    );
-    onCommitObjects(next);
+  const commitInlineText = (force = false, opts?: { switchToSelect?: boolean }) => {
+    const activeEditId = editingTextIdRef.current;
+    if (!activeEditId) return;
+    if (!force) {
+      const elapsed =
+        (typeof performance !== 'undefined' ? performance.now() : Date.now()) -
+        textEditOpenedAtRef.current;
+      if (elapsed < 160) {
+        inlineTextAreaRef.current?.focus({ preventScroll: true });
+        return;
+      }
+    }
+    editingTextIdRef.current = null;
+    const latestObjects = objectsRef.current;
+    const rawVal = editingTextValueRef.current;
+    const trimmed = rawVal.trim();
+    const origText = originalTextOnEditStartRef.current;
+    isNewTextDraftRef.current = false;
+
+    if (trimmed === '') {
+      const filtered = latestObjects.filter((o) => o.id !== activeEditId);
+      objectsRef.current = filtered;
+      onCommitObjects(filtered, []);
+    } else if (rawVal !== origText) {
+      const firstLine = trimmed.split('\n')[0] || 'Teks';
+      const next = latestObjects.map((o) =>
+        o.id === activeEditId && o.type === 'text'
+          ? { ...o, text: rawVal, name: firstLine.slice(0, 24) }
+          : o
+      );
+      objectsRef.current = next;
+      onCommitObjects(next, [activeEditId]);
+    } else {
+      onSelectIds([activeEditId]);
+    }
+
     setEditingTextId(null);
+    setTextOverlayGeom(null);
+    if (opts?.switchToSelect) {
+      onSwitchTool('select');
+    }
   };
 
-  const penCursorState: 'start' | 'draw' | 'close' =
+  const penCursorState: 'start' | 'draw' | 'close' | 'convert' =
     activeTool === 'pen' &&
     penPoints.length >= 2 &&
     penCursor &&
     Math.hypot(penCursor.x - penPoints[0].x, penCursor.y - penPoints[0].y) <= 10 / Math.max(0.1, zoom)
       ? 'close'
+      : activeTool === 'pen' &&
+        penPoints.length >= 1 &&
+        penCursor &&
+        Boolean(penPoints[penPoints.length - 1].handleOut) &&
+        Math.hypot(
+          penCursor.x - penPoints[penPoints.length - 1].x,
+          penCursor.y - penPoints[penPoints.length - 1].y
+        ) <= 8 / Math.max(0.1, zoom)
+      ? 'convert'
       : penPoints.length > 0
       ? 'draw'
       : 'start';
@@ -2991,7 +3807,9 @@ export const ArtboardCanvas: React.FC<ArtboardCanvasProps> = ({
     spacePressed || activeTool === 'hand' || activeTool === 'rotateView'
       ? 'cursor-grab active:cursor-grabbing'
       : activeTool === 'zoom'
-      ? 'cursor-zoom-in'
+      ? penModifiers.alt
+        ? 'cursor-zoom-out'
+        : 'cursor-zoom-in'
       : activeTool === 'eraser' || activeTool === 'liquify'
       ? 'cursor-none'
       : activeTool === 'text' || activeTool === 'areaType'
@@ -3098,11 +3916,14 @@ export const ArtboardCanvas: React.FC<ArtboardCanvasProps> = ({
   };
 
   const renderObject = (obj: VectorObject, styleIdOverride?: string): React.ReactNode => {
+    const isEditingThis = Boolean(editingTextId && obj.type === 'text' && editingTextId === obj.id);
+    const effectiveObj: VectorObject =
+      isEditingThis && obj.type === 'text' ? { ...obj, text: editingTextValue } : obj;
     const styleId = styleIdOverride ?? obj.id;
-    const b = getObjectBounds(obj);
+    const b = getObjectBounds(effectiveObj);
     const cx = b.x + b.width / 2;
     const cy = b.y + b.height / 2;
-    const transform = obj.rotation ? `rotate(${obj.rotation} ${cx} ${cy})` : undefined;
+    const transform = effectiveObj.rotation ? `rotate(${effectiveObj.rotation} ${cx} ${cy})` : undefined;
 
     const dashArray =
       obj.strokeDash === 'dashed'
@@ -3184,8 +4005,15 @@ export const ArtboardCanvas: React.FC<ArtboardCanvasProps> = ({
           return;
         }
         if (obj.type === 'text') {
-          setEditingTextId(obj.id);
-          setEditingTextValue(obj.text);
+          if (editingTextIdRef.current === obj.id) {
+            return;
+          }
+          if (editingTextIdRef.current && editingTextIdRef.current !== obj.id) {
+            commitInlineText(true);
+          }
+          const pt = toArtboardCoords(e.clientX, e.clientY, false);
+          const charIdx = hitTestTextCharIndex(obj, pt);
+          openInlineTextEditor(obj, false, { start: charIdx, end: charIdx }, false);
         } else if (obj.type === 'image') {
           onSelectIds([obj.id]);
           onOpenImageTraceForSelection?.();
@@ -3197,7 +4025,9 @@ export const ArtboardCanvas: React.FC<ArtboardCanvasProps> = ({
       },
       style: {
         cursor:
-          activeTool === 'select'
+          isEditingThis || (obj.type === 'text' && (activeTool === 'text' || activeTool === 'areaType'))
+            ? 'text'
+            : activeTool === 'select'
             ? TOOL_CURSORS.selectHover
             : activeTool === 'groupSelect'
             ? TOOL_CURSORS.groupSelect
@@ -3309,7 +4139,7 @@ export const ArtboardCanvas: React.FC<ArtboardCanvasProps> = ({
               />
             )}
             {brushShapes.map((bs) => {
-              const rawBrushHex = bs.fill ?? obj.stroke ?? '#111827';
+              const rawBrushHex = bs.fill ?? obj.stroke ?? ILLUSTRATOR_DEFAULT_STROKE;
               const displayBrushHex = resolveDisplayHex(rawBrushHex, obj.strokeSwatchId) ?? rawBrushHex;
               return (
                 <path
@@ -3636,33 +4466,36 @@ export const ArtboardCanvas: React.FC<ArtboardCanvasProps> = ({
         return renderVectorShapePrimitive(obj, { ...commonProps }, obj.id);
       }
     }
-    if (obj.type === 'text') {
-      const lsVal = (obj.letterSpacing ?? 0) + (obj.kerning ?? 0);
-      const decVal = getEffectiveTextDecoration(obj);
-      const sx = Math.max(0.25, (obj.scaleX ?? 100) / 100);
-      const sy = Math.max(0.25, (obj.scaleY ?? 100) / 100);
+    if (effectiveObj.type === 'text') {
+      const tObj = effectiveObj;
+      const lsVal = (tObj.letterSpacing ?? 0) + (tObj.kerning ?? 0);
+      const decVal = getEffectiveTextDecoration(tObj);
+      const sx = Math.max(0.25, (tObj.scaleX ?? 100) / 100);
+      const sy = Math.max(0.25, (tObj.scaleY ?? 100) / 100);
       const hasScale = Math.abs(sx - 1) > 0.005 || Math.abs(sy - 1) > 0.005;
-      const bShift = obj.baselineShift ?? 0;
+      const bShift = tObj.baselineShift ?? 0;
       const textExtraStyle: React.CSSProperties = {
         ...commonProps.style,
-        fontVariantCaps: obj.openTypeCase === 'small-caps' ? 'small-caps' : 'normal',
-        fontVariantNumeric: obj.openTypeTabularNums ? 'tabular-nums' : 'normal',
+        fontVariantCaps: tObj.openTypeCase === 'small-caps' ? 'small-caps' : 'normal',
+        fontVariantNumeric: tObj.openTypeTabularNums ? 'tabular-nums' : 'normal',
       };
       const scaleTransform = hasScale
-        ? `translate(${obj.x}, ${obj.y}) scale(${sx}, ${sy}) translate(${-obj.x}, ${-obj.y})`
+        ? `translate(${tObj.x}, ${tObj.y}) scale(${sx}, ${sy}) translate(${-tObj.x}, ${-tObj.y})`
         : undefined;
       const combinedTransform = [transform, scaleTransform].filter(Boolean).join(' ') || undefined;
 
-      if (obj.typeMode === 'onPath' && obj.pathPoints && obj.pathPoints.length >= 2) {
-        const useGlyphMode = Boolean(obj.pathFlip || (obj.pathAlign && obj.pathAlign !== 'baseline') || Math.abs(bShift) > 0.1 || hasScale);
-        const { glyphs } = useGlyphMode ? computePathTextGlyphPlacements(obj) : { glyphs: [] };
-        const displayStr = applyOpenTypeCase(obj.text, obj.openTypeCase).replace(/\n/g, ' ');
-        const anchor = obj.textAlign === 'center' ? 'middle' : obj.textAlign === 'right' ? 'end' : 'start';
-        const showGuidePath = obj.showPathStroke || isSelected || outlineMode;
+      if (tObj.typeMode === 'onPath' && tObj.pathPoints && tObj.pathPoints.length >= 2) {
+        const useGlyphMode = Boolean(
+          tObj.pathFlip || (tObj.pathAlign && tObj.pathAlign !== 'baseline') || Math.abs(bShift) > 0.1 || hasScale
+        );
+        const { glyphs } = useGlyphMode ? computePathTextGlyphPlacements(tObj) : { glyphs: [] };
+        const displayStr = applyOpenTypeCase(tObj.text, tObj.openTypeCase).replace(/\n/g, ' ');
+        const anchor = tObj.textAlign === 'center' ? 'middle' : tObj.textAlign === 'right' ? 'end' : 'start';
+        const showGuidePath = tObj.showPathStroke || isSelected || outlineMode || isEditingThis;
 
         return (
           <g
-            key={obj.id}
+            key={tObj.id}
             opacity={commonProps.opacity}
             transform={transform}
             filter={commonProps.filter}
@@ -3674,10 +4507,10 @@ export const ArtboardCanvas: React.FC<ArtboardCanvasProps> = ({
           >
             {showGuidePath && (
               <path
-                d={pointsToSvgPath(obj.pathPoints, Boolean(obj.pathClosed))}
+                d={pointsToSvgPath(tObj.pathPoints, Boolean(tObj.pathClosed))}
                 fill="none"
-                stroke={isSelected ? '#38BDF8' : 'rgba(148, 163, 184, 0.5)'}
-                strokeWidth={(isSelected ? 1.5 : 1) / zoom}
+                stroke={isSelected || isEditingThis ? '#2680EB' : 'rgba(148, 163, 184, 0.5)'}
+                strokeWidth={(isSelected || isEditingThis ? 1.5 : 1) / zoom}
                 strokeDasharray={`${4 / zoom} ${3 / zoom}`}
               />
             )}
@@ -3689,10 +4522,10 @@ export const ArtboardCanvas: React.FC<ArtboardCanvasProps> = ({
                   y={gp.y}
                   textAnchor="middle"
                   transform={`rotate(${gp.angleDeg} ${gp.x} ${gp.y}) scale(${sx}, ${sy})`}
-                  fontFamily={obj.fontFamily}
-                  fontSize={round2(obj.fontSize * gp.scaleFactor)}
-                  fontWeight={obj.fontWeight}
-                  fontStyle={obj.fontStyle ?? 'normal'}
+                  fontFamily={tObj.fontFamily}
+                  fontSize={round2(tObj.fontSize * gp.scaleFactor)}
+                  fontWeight={tObj.fontWeight}
+                  fontStyle={tObj.fontStyle ?? 'normal'}
                   textDecoration={decVal}
                   fill={fillProp}
                   stroke={strokeProp}
@@ -3703,10 +4536,10 @@ export const ArtboardCanvas: React.FC<ArtboardCanvasProps> = ({
               ))
             ) : (
               <text
-                fontFamily={obj.fontFamily}
-                fontSize={obj.fontSize}
-                fontWeight={obj.fontWeight}
-                fontStyle={obj.fontStyle ?? 'normal'}
+                fontFamily={tObj.fontFamily}
+                fontSize={tObj.fontSize}
+                fontWeight={tObj.fontWeight}
+                fontStyle={tObj.fontStyle ?? 'normal'}
                 letterSpacing={lsVal}
                 textAnchor={anchor}
                 textDecoration={decVal}
@@ -3714,7 +4547,7 @@ export const ArtboardCanvas: React.FC<ArtboardCanvasProps> = ({
                 stroke={strokeProp}
                 strokeWidth={strokeWidthProp}
               >
-                <textPath href={`#textpath_${obj.id}`} startOffset={`${obj.pathStartOffset ?? 0}%`}>
+                <textPath href={`#textpath_${tObj.id}`} startOffset={`${tObj.pathStartOffset ?? 0}%`}>
                   {displayStr}
                 </textPath>
               </text>
@@ -3723,18 +4556,18 @@ export const ArtboardCanvas: React.FC<ArtboardCanvasProps> = ({
         );
       }
 
-      if (obj.verticalText) {
-        const displayStr = applyOpenTypeCase(obj.text, obj.openTypeCase).replace(/\n/g, ' ');
-        const stepY = obj.fontSize * (obj.lineHeight ?? 1.2);
+      if (tObj.verticalText) {
+        const displayStr = applyOpenTypeCase(tObj.text, tObj.openTypeCase).replace(/\n/g, ' ');
+        const stepY = tObj.fontSize * (tObj.lineHeight ?? 1.2);
         return (
           <text
-            key={obj.id}
-            x={obj.x}
-            y={obj.y - bShift}
-            fontFamily={obj.fontFamily}
-            fontSize={obj.fontSize}
-            fontWeight={obj.fontWeight}
-            fontStyle={obj.fontStyle ?? 'normal'}
+            key={tObj.id}
+            x={tObj.x}
+            y={tObj.y - bShift}
+            fontFamily={tObj.fontFamily}
+            fontSize={tObj.fontSize}
+            fontWeight={tObj.fontWeight}
+            fontStyle={tObj.fontStyle ?? 'normal'}
             letterSpacing={lsVal}
             textDecoration={decVal}
             {...commonProps}
@@ -3742,7 +4575,7 @@ export const ArtboardCanvas: React.FC<ArtboardCanvasProps> = ({
             style={textExtraStyle}
           >
             {Array.from(displayStr).map((ch, idx) => (
-              <tspan key={idx} x={obj.x} y={round2(obj.y - bShift + idx * stepY)}>
+              <tspan key={idx} x={tObj.x} y={round2(tObj.y - bShift + idx * stepY)}>
                 {ch}
               </tspan>
             ))}
@@ -3750,16 +4583,17 @@ export const ArtboardCanvas: React.FC<ArtboardCanvasProps> = ({
         );
       }
 
-      if (obj.typeMode === 'area') {
-        const boxW = Math.max(40, obj.boxWidth ?? 260);
-        const boxH = Math.max(30, obj.boxHeight ?? 120);
-        const threadSlice = threadedLayout.get(obj.id);
+      if (tObj.typeMode === 'area') {
+        const boxW = Math.max(40, tObj.boxWidth ?? 260);
+        const boxH = Math.max(30, tObj.boxHeight ?? 120);
+        const threadSlice = isEditingThis ? null : threadedLayout.get(tObj.id);
         const { lines } = wrapAreaTextLines(
-          threadSlice ? { ...obj, text: threadSlice.displayText } : obj
+          threadSlice ? { ...tObj, text: threadSlice.displayText } : tObj
         );
-        const showFrame = isSelected || outlineMode || Boolean(obj.prevThreadId || obj.nextThreadId);
-        const anchor = obj.textAlign === 'center' ? 'middle' : obj.textAlign === 'right' ? 'end' : 'start';
-        const nextThreadFrame = obj.nextThreadId ? objectById.get(obj.nextThreadId) : undefined;
+        const showFrame =
+          isEditingThis || isSelected || outlineMode || Boolean(tObj.prevThreadId || tObj.nextThreadId);
+        const anchor = tObj.textAlign === 'center' ? 'middle' : tObj.textAlign === 'right' ? 'end' : 'start';
+        const nextThreadFrame = tObj.nextThreadId ? objectById.get(tObj.nextThreadId) : undefined;
         const nextFrameCenter =
           nextThreadFrame && nextThreadFrame.type === 'text'
             ? {
@@ -3769,7 +4603,7 @@ export const ArtboardCanvas: React.FC<ArtboardCanvasProps> = ({
             : null;
         return (
           <g
-            key={obj.id}
+            key={tObj.id}
             opacity={commonProps.opacity}
             transform={transform}
             filter={commonProps.filter}
@@ -3780,20 +4614,42 @@ export const ArtboardCanvas: React.FC<ArtboardCanvasProps> = ({
             style={textExtraStyle}
           >
             <rect
-              x={obj.x}
-              y={obj.y}
+              x={tObj.x}
+              y={tObj.y}
               width={boxW}
               height={boxH}
               fill="transparent"
-              stroke={showFrame ? (isSelected ? '#38BDF8' : '#64748B') : 'none'}
-              strokeWidth={1 / zoom}
-              strokeDasharray={`${4 / zoom} ${3 / zoom}`}
+              stroke={
+                isEditingThis
+                  ? '#2680EB'
+                  : showFrame
+                  ? isSelected
+                    ? '#38BDF8'
+                    : '#64748B'
+                  : 'none'
+              }
+              strokeWidth={(isEditingThis ? 1.4 : 1) / zoom}
+              strokeDasharray={isEditingThis ? undefined : `${4 / zoom} ${3 / zoom}`}
             />
+            {isEditingThis &&
+              textOverlayGeom &&
+              textOverlayGeom.selectionRects.map((sr, sIdx) => (
+                <rect
+                  key={`asel_${sIdx}`}
+                  x={sr.x}
+                  y={sr.y}
+                  width={sr.width}
+                  height={sr.height}
+                  fill="#2680EB"
+                  fillOpacity={0.3}
+                  className="pointer-events-none"
+                />
+              ))}
             {nextFrameCenter && (
               <g className="pointer-events-none">
                 <line
-                  x1={obj.x + boxW - 6}
-                  y1={obj.y + boxH - 12}
+                  x1={tObj.x + boxW - 6}
+                  y1={tObj.y + boxH - 12}
                   x2={nextFrameCenter.x}
                   y2={nextFrameCenter.y}
                   stroke="#38BDF8"
@@ -3801,8 +4657,8 @@ export const ArtboardCanvas: React.FC<ArtboardCanvasProps> = ({
                   strokeDasharray={`${4 / zoom} ${2 / zoom}`}
                 />
                 <circle
-                  cx={obj.x + boxW - 6}
-                  cy={obj.y + boxH - 12}
+                  cx={tObj.x + boxW - 6}
+                  cy={tObj.y + boxH - 12}
                   r={3.2 / zoom}
                   fill="#38BDF8"
                 />
@@ -3811,16 +4667,16 @@ export const ArtboardCanvas: React.FC<ArtboardCanvasProps> = ({
             {threadSlice?.hasOverflow && (
               <g className="pointer-events-none">
                 <rect
-                  x={obj.x + boxW - 12 / zoom}
-                  y={obj.y + boxH - 12 / zoom}
+                  x={tObj.x + boxW - 12 / zoom}
+                  y={tObj.y + boxH - 12 / zoom}
                   width={10 / zoom}
                   height={10 / zoom}
                   fill="#EF4444"
                   rx={1.5 / zoom}
                 />
                 <text
-                  x={obj.x + boxW - 7 / zoom}
-                  y={obj.y + boxH - 4 / zoom}
+                  x={tObj.x + boxW - 7 / zoom}
+                  y={tObj.y + boxH - 4 / zoom}
                   textAnchor="middle"
                   fontSize={9 / zoom}
                   fontWeight="700"
@@ -3831,27 +4687,31 @@ export const ArtboardCanvas: React.FC<ArtboardCanvasProps> = ({
               </g>
             )}
             <text
-              fontFamily={obj.fontFamily}
-              fontSize={obj.fontSize}
-              fontWeight={obj.fontWeight}
-              fontStyle={obj.fontStyle ?? 'normal'}
+              fontFamily={tObj.fontFamily}
+              fontSize={tObj.fontSize}
+              fontWeight={tObj.fontWeight}
+              fontStyle={tObj.fontStyle ?? 'normal'}
               letterSpacing={lsVal}
               textDecoration={decVal}
               fill={fillProp}
               stroke={strokeProp}
               strokeWidth={strokeWidthProp}
               transform={scaleTransform}
+              style={{ whiteSpace: 'pre' }}
             >
               {lines.map((ln, idx) => {
-                const baselineY = round2(obj.y + obj.fontSize * 0.92 + ln.yOffset - bShift);
-                if (obj.textAlign === 'justify' && !ln.isParaEnd && ln.text.includes(' ')) {
+                const baselineY = round2(tObj.y + tObj.fontSize * 0.92 + ln.yOffset - bShift);
+                if (!isEditingThis && tObj.textAlign === 'justify' && !ln.isParaEnd && ln.text.includes(' ')) {
                   const words = ln.text.split(' ');
-                  const wordsW = words.reduce((acc, w) => acc + measureStringAdvance(w, obj), 0);
-                  const gap = Math.max(obj.fontSize * 0.25, (boxW - ln.indentX - wordsW) / Math.max(1, words.length - 1));
-                  let cxWord = obj.x + ln.indentX;
+                  const wordsW = words.reduce((acc, w) => acc + measureStringAdvance(w, tObj), 0);
+                  const gap = Math.max(
+                    tObj.fontSize * 0.25,
+                    (boxW - ln.indentX - wordsW) / Math.max(1, words.length - 1)
+                  );
+                  let cxWord = tObj.x + ln.indentX;
                   return words.map((word, wIdx) => {
                     const wx = round2(cxWord);
-                    cxWord += measureStringAdvance(word, obj) + gap;
+                    cxWord += measureStringAdvance(word, tObj) + gap;
                     return (
                       <tspan key={`${idx}_${wIdx}`} x={wx} y={baselineY} textAnchor="start">
                         {word}
@@ -3860,14 +4720,24 @@ export const ArtboardCanvas: React.FC<ArtboardCanvasProps> = ({
                   });
                 }
                 const lx =
-                  obj.textAlign === 'center'
-                    ? obj.x + boxW / 2
-                    : obj.textAlign === 'right'
-                    ? obj.x + boxW
-                    : obj.x + ln.indentX;
+                  tObj.textAlign === 'center'
+                    ? tObj.x + boxW / 2
+                    : tObj.textAlign === 'right'
+                    ? tObj.x + boxW
+                    : tObj.x + ln.indentX;
                 return (
-                  <tspan key={idx} x={round2(lx)} y={baselineY} textAnchor={anchor}>
-                    {ln.text || ' '}
+                  <tspan
+                    key={idx}
+                    ref={(el) => {
+                      if (!isEditingThis) return;
+                      if (el) editingTspanRefs.current.set(idx, el);
+                      else editingTspanRefs.current.delete(idx);
+                    }}
+                    x={round2(lx)}
+                    y={baselineY}
+                    textAnchor={anchor}
+                  >
+                    {isEditingThis ? ln.text : ln.text || ' '}
                   </tspan>
                 );
               })}
@@ -3876,31 +4746,101 @@ export const ArtboardCanvas: React.FC<ArtboardCanvasProps> = ({
         );
       }
 
-      const displayStr = applyOpenTypeCase(obj.text, obj.openTypeCase);
+      const displayStr = applyOpenTypeCase(tObj.text, tObj.openTypeCase);
       const lines = displayStr.split('\n');
-      const lh = obj.fontSize * (obj.lineHeight ?? 1.25);
+      const lh = Math.max(8, tObj.fontSize * (tObj.lineHeight ?? 1.25));
       const anchor =
-        obj.textAlign === 'center' ? 'middle' : obj.textAlign === 'right' ? 'end' : 'start';
+        tObj.textAlign === 'center' ? 'middle' : tObj.textAlign === 'right' ? 'end' : 'start';
+
+      if (isEditingThis) {
+        const hitPadX = 12;
+        const hitPadY = 8;
+        return (
+          <g
+            key={tObj.id}
+            opacity={commonProps.opacity}
+            transform={transform}
+            filter={commonProps.filter}
+            clipPath={commonProps.clipPath}
+            onMouseDown={commonProps.onMouseDown}
+            onContextMenu={commonProps.onContextMenu}
+            onDoubleClick={commonProps.onDoubleClick}
+            style={textExtraStyle}
+          >
+            <rect
+              x={b.x - hitPadX}
+              y={b.y - hitPadY}
+              width={Math.max(48, b.width + hitPadX * 2)}
+              height={Math.max(tObj.fontSize * 1.4, b.height + hitPadY * 2)}
+              fill="transparent"
+            />
+            {textOverlayGeom &&
+              textOverlayGeom.selectionRects.map((sr, sIdx) => (
+                <rect
+                  key={`psel_${sIdx}`}
+                  x={sr.x}
+                  y={sr.y}
+                  width={sr.width}
+                  height={sr.height}
+                  fill="#2680EB"
+                  fillOpacity={0.3}
+                  className="pointer-events-none"
+                />
+              ))}
+            <text
+              x={tObj.x}
+              y={tObj.y - bShift}
+              fontFamily={tObj.fontFamily}
+              fontSize={tObj.fontSize}
+              fontWeight={tObj.fontWeight}
+              fontStyle={tObj.fontStyle ?? 'normal'}
+              letterSpacing={lsVal}
+              textAnchor={anchor}
+              textDecoration={decVal}
+              fill={fillProp}
+              stroke={strokeProp}
+              strokeWidth={strokeWidthProp}
+              transform={scaleTransform}
+              style={{ whiteSpace: 'pre' }}
+            >
+              {lines.map((ln, idx) => (
+                <tspan
+                  key={idx}
+                  ref={(el) => {
+                    if (el) editingTspanRefs.current.set(idx, el);
+                    else editingTspanRefs.current.delete(idx);
+                  }}
+                  x={tObj.x}
+                  y={round2(tObj.y - bShift + idx * lh)}
+                >
+                  {ln}
+                </tspan>
+              ))}
+            </text>
+          </g>
+        );
+      }
+
       return (
         <text
-          key={obj.id}
-          x={obj.x}
-          y={obj.y - bShift}
-          fontFamily={obj.fontFamily}
-          fontSize={obj.fontSize}
-          fontWeight={obj.fontWeight}
-          fontStyle={obj.fontStyle ?? 'normal'}
+          key={tObj.id}
+          x={tObj.x}
+          y={tObj.y - bShift}
+          fontFamily={tObj.fontFamily}
+          fontSize={tObj.fontSize}
+          fontWeight={tObj.fontWeight}
+          fontStyle={tObj.fontStyle ?? 'normal'}
           letterSpacing={lsVal}
           textAnchor={anchor}
           textDecoration={decVal}
           {...commonProps}
           transform={combinedTransform}
-          style={textExtraStyle}
+          style={{ ...textExtraStyle, whiteSpace: 'pre' }}
         >
           {lines.length <= 1
             ? displayStr
             : lines.map((ln, idx) => (
-                <tspan key={idx} x={obj.x} dy={idx === 0 ? 0 : lh}>
+                <tspan key={idx} x={tObj.x} y={round2(tObj.y - bShift + idx * lh)}>
                   {ln || ' '}
                 </tspan>
               ))}
@@ -4161,6 +5101,8 @@ export const ArtboardCanvas: React.FC<ArtboardCanvasProps> = ({
       data-selected-count={selectedIds.length}
       data-artboard-count={artboards.length}
       data-guide-count={guides.length}
+      data-pen-points={penPoints.length}
+      data-editing-text={editingTextId ?? ''}
       data-outline-mode={outlineMode ? 'true' : 'false'}
       data-pixel-preview={pixelPreview ? 'true' : 'false'}
       data-soft-proofing={printSettings.softProofing ? 'true' : 'false'}
@@ -4705,7 +5647,11 @@ export const ArtboardCanvas: React.FC<ArtboardCanvasProps> = ({
             <polyline
               points={drag.points.map((p) => `${p.x},${p.y}`).join(' ')}
               fill="none"
-              stroke={drag.type === 'blobBrush' ? activeFill ?? activeStroke ?? '#2F80ED' : activeStroke ?? activeFill ?? '#2F80ED'}
+              stroke={
+                drag.type === 'blobBrush'
+                  ? activeFill ?? activeStroke ?? ILLUSTRATOR_DEFAULT_STROKE
+                  : activeStroke ?? activeFill ?? ILLUSTRATOR_DEFAULT_STROKE
+              }
               strokeWidth={
                 drag.type === 'blobBrush'
                   ? Math.max(6, activeBrushPreset.size || activeStrokeWidth || 12)
@@ -4759,7 +5705,7 @@ export const ArtboardCanvas: React.FC<ArtboardCanvasProps> = ({
                       px + pw / 2,
                       py + ph / 2,
                       Math.max(8, Math.max(pw, ph) / 2),
-                      drag.tool === 'star' ? 5 : 6,
+                      drag.sides ?? (drag.tool === 'star' ? 5 : 6),
                       drag.tool === 'star'
                     )
                       .map((p) => `${p.x},${p.y}`)
@@ -4798,52 +5744,105 @@ export const ArtboardCanvas: React.FC<ArtboardCanvasProps> = ({
             );
           })()}
 
-          {/* Live Pen & Curvature Tool Preview */}
-          {(activeTool === 'pen' || activeTool === 'curvature') && penPoints.length > 0 && (
-            <g className="pointer-events-none">
-              <path
-                d={pointsToSvgPath(penPoints, false)}
-                fill="none"
-                stroke="#2F80ED"
-                strokeWidth={1.5 / zoom}
-              />
-              {penCursor && (
-                <line
-                  x1={penPoints[penPoints.length - 1].x}
-                  y1={penPoints[penPoints.length - 1].y}
-                  x2={penCursor.x}
-                  y2={penCursor.y}
+          {/* Live Pen & Curvature Tool Preview (Adobe Illustrator Rubber-Band + Symmetric/Cusp Handles) */}
+          {(activeTool === 'pen' || activeTool === 'curvature') && penPoints.length > 0 && (() => {
+            const rubberBandD =
+              drag.type !== 'penDrag'
+                ? computePenRubberBandD(penPoints, penCursor, {
+                    shiftKey: penModifiers.shift,
+                    closeTarget: penCursorState === 'close',
+                  })
+                : null;
+            return (
+              <g className="pointer-events-none">
+                <path
+                  d={pointsToSvgPath(penPoints, false)}
+                  fill="none"
                   stroke="#2F80ED"
-                  strokeWidth={1 / zoom}
-                  strokeDasharray={`${4 / zoom} ${3 / zoom}`}
+                  strokeWidth={1.6 / zoom}
                 />
-              )}
-              {penPoints.map((pt, idx) => (
-                <g key={idx}>
-                  {pt.handleOut && (
-                    <line
-                      x1={pt.x}
-                      y1={pt.y}
-                      x2={pt.x + pt.handleOut.dx}
-                      y2={pt.y + pt.handleOut.dy}
-                      stroke="#2F80ED"
-                      strokeWidth={1 / zoom}
-                    />
-                  )}
-                  <rect
-                    x={pt.x - 4 / zoom}
-                    y={pt.y - 4 / zoom}
-                    width={8 / zoom}
-                    height={8 / zoom}
-                    rx={activeTool === 'curvature' ? 4 / zoom : 0}
-                    fill={idx === 0 ? '#FF9A00' : '#FFFFFF'}
-                    stroke="#2F80ED"
-                    strokeWidth={1.5 / zoom}
+                {rubberBandD && (
+                  <path
+                    d={rubberBandD}
+                    fill="none"
+                    stroke={penCursorState === 'close' ? '#FF9A00' : '#38BDF8'}
+                    strokeWidth={1.25 / zoom}
+                    strokeDasharray={`${4 / zoom} ${3 / zoom}`}
                   />
-                </g>
-              ))}
-            </g>
-          )}
+                )}
+                {penCursorState === 'close' && (
+                  <circle
+                    cx={penPoints[0].x}
+                    cy={penPoints[0].y}
+                    r={7.5 / zoom}
+                    fill="rgba(255, 154, 0, 0.16)"
+                    stroke="#FF9A00"
+                    strokeWidth={1.4 / zoom}
+                  />
+                )}
+                {penPoints.map((pt, idx) => (
+                  <g key={idx}>
+                    {pt.handleIn && (
+                      <>
+                        <line
+                          x1={pt.x}
+                          y1={pt.y}
+                          x2={pt.x + pt.handleIn.dx}
+                          y2={pt.y + pt.handleIn.dy}
+                          stroke="#2F80ED"
+                          strokeWidth={1 / zoom}
+                        />
+                        <circle
+                          cx={pt.x + pt.handleIn.dx}
+                          cy={pt.y + pt.handleIn.dy}
+                          r={3.2 / zoom}
+                          fill="#FFFFFF"
+                          stroke="#2F80ED"
+                          strokeWidth={1.2 / zoom}
+                        />
+                      </>
+                    )}
+                    {pt.handleOut && (
+                      <>
+                        <line
+                          x1={pt.x}
+                          y1={pt.y}
+                          x2={pt.x + pt.handleOut.dx}
+                          y2={pt.y + pt.handleOut.dy}
+                          stroke="#2F80ED"
+                          strokeWidth={1 / zoom}
+                        />
+                        <circle
+                          cx={pt.x + pt.handleOut.dx}
+                          cy={pt.y + pt.handleOut.dy}
+                          r={3.2 / zoom}
+                          fill="#2F80ED"
+                          stroke="#FFFFFF"
+                          strokeWidth={1 / zoom}
+                        />
+                      </>
+                    )}
+                    <rect
+                      x={pt.x - 4 / zoom}
+                      y={pt.y - 4 / zoom}
+                      width={8 / zoom}
+                      height={8 / zoom}
+                      rx={activeTool === 'curvature' ? 4 / zoom : 0}
+                      fill={
+                        idx === 0
+                          ? '#FF9A00'
+                          : idx === penPoints.length - 1
+                          ? '#2F80ED'
+                          : '#FFFFFF'
+                      }
+                      stroke={idx === penPoints.length - 1 ? '#FFFFFF' : '#2F80ED'}
+                      strokeWidth={1.5 / zoom}
+                    />
+                  </g>
+                ))}
+              </g>
+            );
+          })()}
 
           {/* Marquee Selection Box */}
           {drag.type === 'marquee' && (
@@ -4860,6 +5859,22 @@ export const ArtboardCanvas: React.FC<ArtboardCanvasProps> = ({
             />
           )}
 
+          {/* Marquee Zoom Box (Z drag) */}
+          {drag.type === 'zoomMarquee' &&
+            Math.hypot(drag.currClientX - drag.startClientX, drag.currClientY - drag.startClientY) >= 8 && (
+              <rect
+                x={Math.min(drag.startX, drag.currX)}
+                y={Math.min(drag.startY, drag.currY)}
+                width={Math.abs(drag.currX - drag.startX)}
+                height={Math.abs(drag.currY - drag.startY)}
+                fill="rgba(56, 189, 248, 0.1)"
+                stroke="#38BDF8"
+                strokeWidth={1.25 / zoom}
+                strokeDasharray={`${4 / zoom} ${3 / zoom}`}
+                className="pointer-events-none"
+              />
+            )}
+
           {/* Lasso Freehand Selection Path */}
           {drag.type === 'lasso' && drag.points.length > 1 && (
             <polyline
@@ -4873,7 +5888,9 @@ export const ArtboardCanvas: React.FC<ArtboardCanvasProps> = ({
           )}
 
           {/* Area Type Frame Drag Preview */}
-          {drag.type === 'areaType' && (
+          {(drag.type === 'areaType' ||
+            (drag.type === 'textClickPending' &&
+              Math.hypot(drag.currX - drag.startX, drag.currY - drag.startY) > 16)) && (
             <rect
               x={Math.min(drag.startX, drag.currX)}
               y={Math.min(drag.startY, drag.currY)}
@@ -5058,7 +6075,10 @@ export const ArtboardCanvas: React.FC<ArtboardCanvasProps> = ({
           )}
 
           {/* Selection Bounding Box, Outer Corner Rotate Zones & Resize Handles (Adobe Illustrator Style) */}
-          {(activeTool === 'select' || activeTool === 'groupSelect') && selectionBox && (() => {
+          {(activeTool === 'select' || activeTool === 'groupSelect') &&
+            selectionBox &&
+            !(editingTextId && selectedIds.length === 1 && selectedIds[0] === editingTextId) &&
+            (() => {
             const boxCx = selectionBox.x + selectionBox.width / 2;
             const boxCy = selectionBox.y + selectionBox.height / 2;
             const rotTransform = selectionBoxRotation
@@ -5501,8 +6521,8 @@ export const ArtboardCanvas: React.FC<ArtboardCanvasProps> = ({
             const x2 = cx + Math.cos(rad) * len;
             const y2 = cy + Math.sin(rad) * len;
             const stops = singleSelected.gradient?.stops ?? [];
-            const c1 = stops[0]?.color ?? singleSelected.fill ?? '#2F80ED';
-            const c2 = stops[stops.length - 1]?.color ?? '#F97316';
+            const c1 = stops[0]?.color ?? singleSelected.fill ?? '#FFFFFF';
+            const c2 = stops[stops.length - 1]?.color ?? '#000000';
             return (
               <g className="pointer-events-none">
                 <line
@@ -6223,76 +7243,236 @@ export const ArtboardCanvas: React.FC<ArtboardCanvasProps> = ({
                 </g>
               );
             })}
-        </svg>
-
-        {editingTextId && (() => {
-          const tObj = objects.find((o) => o.id === editingTextId);
-          if (!tObj || tObj.type !== 'text') return null;
-          const isArea = tObj.typeMode === 'area';
-          const isPath = tObj.typeMode === 'onPath';
-          const b = getObjectBounds(tObj);
-          const editX = isPath ? b.x + b.width * 0.15 : tObj.x;
-          const editY = isPath ? b.y + b.height / 2 - 18 : isArea ? tObj.y : tObj.y - tObj.fontSize;
-          if (isArea || tObj.text.includes('\n')) {
+          {/* Adobe Illustrator Live Text Edit Adornments (Baseline Hairline, Anchor Origin & Blinking Caret) */}
+          {activeEditingTextObj && textOverlayGeom && (() => {
+            const eb = getObjectBounds(activeEditingTextObj);
+            const eCx = eb.x + eb.width / 2;
+            const eCy = eb.y + eb.height / 2;
+            const rotTransform = activeEditingTextObj.rotation
+              ? `rotate(${activeEditingTextObj.rotation} ${eCx} ${eCy})`
+              : undefined;
+            const bShift = activeEditingTextObj.baselineShift ?? 0;
             return (
-              <textarea
-                aria-label="Edit Teks Kanvas"
-                value={editingTextValue}
-                onChange={(e) => setEditingTextValue(e.target.value)}
-                onBlur={commitInlineText}
-                onKeyDown={(e) => {
-                  if (e.key === 'Enter' && !e.shiftKey) {
-                    e.preventDefault();
-                    commitInlineText();
-                  }
-                  if (e.key === 'Escape') setEditingTextId(null);
-                }}
-                autoFocus
-                rows={isArea ? 4 : 2}
-                style={{
-                  left: editX,
-                  top: editY,
-                  width: isArea ? Math.max(180, tObj.boxWidth ?? 240) : 260,
-                  fontSize: Math.min(28, Math.max(13, tObj.fontSize)),
-                  fontFamily: tObj.fontFamily,
-                  fontWeight: tObj.fontWeight,
-                }}
-                className="absolute bg-[#141518]/95 text-white border border-[#2F80ED] rounded px-2 py-1 focus:outline-none shadow-xl resize"
-              />
+              <g
+                data-testid="text-edit-overlay"
+                className="pointer-events-none"
+                transform={rotTransform}
+              >
+                {textOverlayGeom.baselineGuides.map((bg, idx) => (
+                  <line
+                    key={`tbg_${idx}`}
+                    x1={bg.x1}
+                    y1={bg.y}
+                    x2={bg.x2}
+                    y2={bg.y}
+                    stroke="#2680EB"
+                    strokeWidth={1 / zoom}
+                    strokeOpacity={0.8}
+                  />
+                ))}
+                {activeEditingTextObj.typeMode !== 'area' && (
+                  <rect
+                    x={activeEditingTextObj.x - 3 / zoom}
+                    y={activeEditingTextObj.y - bShift - 3 / zoom}
+                    width={6 / zoom}
+                    height={6 / zoom}
+                    fill="#FFFFFF"
+                    stroke="#2680EB"
+                    strokeWidth={1.3 / zoom}
+                  />
+                )}
+                {caretBlinkVisible && textSelection.start === textSelection.end && (
+                  <g data-testid="text-edit-caret">
+                    <line
+                      x1={textOverlayGeom.caret.x}
+                      y1={textOverlayGeom.caret.topY}
+                      x2={textOverlayGeom.caret.x}
+                      y2={textOverlayGeom.caret.bottomY}
+                      stroke="#FFFFFF"
+                      strokeWidth={3 / zoom}
+                      strokeOpacity={0.75}
+                    />
+                    <line
+                      x1={textOverlayGeom.caret.x}
+                      y1={textOverlayGeom.caret.topY}
+                      x2={textOverlayGeom.caret.x}
+                      y2={textOverlayGeom.caret.bottomY}
+                      stroke="#2680EB"
+                      strokeWidth={1.6 / zoom}
+                    />
+                  </g>
+                )}
+              </g>
             );
-          }
-          return (
-            <input
-              aria-label="Edit Teks Kanvas"
-              value={editingTextValue}
-              onChange={(e) => setEditingTextValue(e.target.value)}
-              onBlur={commitInlineText}
-              onKeyDown={(e) => {
-                if (e.key === 'Enter') commitInlineText();
-                if (e.key === 'Escape') setEditingTextId(null);
-              }}
-              autoFocus
-              style={{
-                left: editX,
-                top: editY,
-                fontSize: Math.min(36, Math.max(14, tObj.fontSize)),
-                fontFamily: tObj.fontFamily,
-                fontWeight: tObj.fontWeight,
-              }}
-              className="absolute bg-[#141518]/95 text-white border border-[#2F80ED] rounded px-2 py-0.5 focus:outline-none min-w-[160px] shadow-xl"
-            />
-          );
-        })()}
+          })()}
+        </svg>
       </div>
       </div>
+
+      {/* Invisible-Chrome Native Keyboard / IME Bridge for WYSIWYG On-Canvas Text Editing */}
+      {editingTextId && (() => {
+        const tObj = objects.find((o) => o.id === editingTextId);
+        if (!tObj || tObj.type !== 'text') return null;
+        const liveForBox: Extract<VectorObject, { type: 'text' }> = {
+          ...tObj,
+          text: editingTextValue,
+        };
+        const b = getObjectBounds(liveForBox);
+        const caretPt = textOverlayGeom?.caret;
+        const anchorX = caretPt ? caretPt.x : b.x;
+        const anchorY = caretPt ? caretPt.topY : b.y;
+        const ux = pan.x + anchorX * zoom;
+        const uy = pan.y + anchorY * zoom;
+        let screenX = ux;
+        let screenY = uy;
+        if (viewRotationDeg) {
+          const cx = containerSize.width / 2;
+          const cy = containerSize.height / 2;
+          const rad = (viewRotationDeg * Math.PI) / 180;
+          const cos = Math.cos(rad);
+          const sin = Math.sin(rad);
+          const dx = ux - cx;
+          const dy = uy - cy;
+          screenX = cx + dx * cos - dy * sin;
+          screenY = cy + dx * sin + dy * cos;
+        }
+        const leftPx =
+          containerSize.width > 120
+            ? Math.max(8, Math.min(containerSize.width - 80, screenX))
+            : Math.max(8, screenX);
+        const topPx =
+          containerSize.height > 60
+            ? Math.max(8, Math.min(containerSize.height - 40, screenY))
+            : Math.max(8, screenY);
+
+        const syncDomSelection = (el: HTMLTextAreaElement) => {
+          const s = el.selectionStart ?? 0;
+          const endPos = el.selectionEnd ?? s;
+          setTextSelection({ start: s, end: endPos });
+          setCaretBlinkVisible(true);
+        };
+
+        return (
+          <textarea
+            ref={inlineTextAreaRef}
+            aria-label="Edit Teks Kanvas"
+            tabIndex={0}
+            spellCheck={false}
+            autoComplete="off"
+            value={editingTextValue}
+            onChange={(e) => {
+              const nextVal = e.target.value;
+              editingTextValueRef.current = nextVal;
+              setEditingTextValue(nextVal);
+              syncDomSelection(e.target);
+            }}
+            onSelect={(e) => syncDomSelection(e.currentTarget)}
+            onKeyUp={(e) => syncDomSelection(e.currentTarget)}
+            onBlur={() => commitInlineText(false)}
+            onKeyDown={(e) => {
+              e.stopPropagation();
+              if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) {
+                e.preventDefault();
+                commitInlineText(true);
+              } else if (e.key === 'Escape') {
+                e.preventDefault();
+                commitInlineText(true, { switchToSelect: true });
+              }
+            }}
+            autoFocus
+            style={{
+              left: leftPx,
+              top: topPx,
+              width: 64,
+              height: Math.max(24, Math.min(48, tObj.fontSize * zoom)),
+              opacity: 0.001,
+              pointerEvents: 'none',
+              resize: 'none',
+              overflow: 'hidden',
+              border: 'none',
+              padding: 0,
+              margin: 0,
+              background: 'transparent',
+              color: 'transparent',
+              caretColor: 'transparent',
+              fontSize: Math.max(12, Math.min(36, tObj.fontSize * zoom)),
+              fontFamily: tObj.fontFamily,
+            }}
+            className="absolute z-40 focus:outline-none"
+          />
+        );
+      })()}
 
       {/* Right-Click Context Menu */}
       {contextMenu && (
         <div
           style={{ left: contextMenu.x, top: contextMenu.y }}
           onMouseDown={(e) => e.stopPropagation()}
-          className="absolute z-40 w-56 bg-[#23252B] border border-[#32353D] rounded-lg shadow-2xl py-1.5 text-xs text-[#E5E7EB]"
+          className="absolute z-40 w-60 bg-[#23252B] border border-[#32353D] rounded-lg shadow-2xl py-1.5 text-xs text-[#E5E7EB]"
         >
+          {expandInfo.hasText && onCreateTextOutlines && (
+            <button
+              type="button"
+              onClick={() => {
+                setContextMenu(null);
+                onCreateTextOutlines();
+              }}
+              className="w-full px-3 py-1.5 text-left hover:bg-[#2F80ED] hover:text-white font-medium text-[#FDBA74]"
+            >
+              Create Outlines (Ctrl+Shift+O)
+            </button>
+          )}
+          {expandInfo.canExpand && onExpandObjects && (
+            <button
+              type="button"
+              onClick={() => {
+                setContextMenu(null);
+                onExpandObjects();
+              }}
+              className="w-full px-3 py-1.5 text-left hover:bg-[#2F80ED] hover:text-white font-medium text-[#7DD3FC]"
+            >
+              {expandInfo.primaryLabel}
+            </button>
+          )}
+          {expandInfo.hasStrokeToOutline && onOutlineStroke && (
+            <button
+              type="button"
+              onClick={() => {
+                setContextMenu(null);
+                onOutlineStroke();
+              }}
+              className="w-full px-3 py-1.5 text-left hover:bg-[#2F80ED] hover:text-white"
+            >
+              Outline Stroke
+            </button>
+          )}
+          {singleSelected && singleSelected.type !== 'path' && singleSelected.type !== 'text' && onConvertToPath && (
+            <button
+              type="button"
+              onClick={() => {
+                setContextMenu(null);
+                onConvertToPath();
+              }}
+              className="w-full px-3 py-1.5 text-left hover:bg-[#2F80ED] hover:text-white"
+            >
+              Convert to Path
+            </button>
+          )}
+          {selectedObjects.some((o) => o.type === 'path' && !o.closed) && onJoinPaths && (
+            <button
+              type="button"
+              onClick={() => {
+                setContextMenu(null);
+                onJoinPaths();
+              }}
+              className="w-full px-3 py-1.5 text-left hover:bg-[#2F80ED] hover:text-white"
+            >
+              Join Paths (Ctrl+J)
+            </button>
+          )}
+          {(expandInfo.canExpand || expandInfo.hasText || (singleSelected && singleSelected.type !== 'path' && singleSelected.type !== 'text')) && (
+            <div className="my-1 border-t border-[#32353D]" />
+          )}
           <button
             type="button"
             onClick={() => {
@@ -6517,8 +7697,10 @@ export const ArtboardCanvas: React.FC<ArtboardCanvasProps> = ({
       )}
 
       {(activeTool === 'pen' || activeTool === 'curvature') && penPoints.length > 0 && (
-        <div className="absolute bottom-4 left-1/2 -translate-x-1/2 bg-[#1C1D21]/95 border border-[#32353D] rounded-lg px-3 py-1.5 text-xs text-[#E5E7EB] shadow-lg pointer-events-none">
-          Klik titik awal oranye untuk menutup {activeTool === 'curvature' ? 'kurva mulus' : 'path'} · Tekan Enter untuk selesai · Esc untuk batal
+        <div className="absolute bottom-4 left-1/2 -translate-x-1/2 bg-[#1C1D21]/95 border border-[#32353D] rounded-lg px-3 py-1.5 text-xs text-[#E5E7EB] shadow-lg pointer-events-none whitespace-nowrap">
+          {activeTool === 'curvature'
+            ? 'Klik titik awal oranye untuk menutup kurva · Ctrl+Z/Backspace = undo titik · Enter = selesai · Esc = batal'
+            : 'Klik = sudut · Seret = kurva · Alt+Seret = pecah handle · Klik titik terakhir = hapus handle · Ctrl+Z = undo titik · Enter = selesai'}
         </div>
       )}
 
@@ -6565,6 +7747,288 @@ export const ArtboardCanvas: React.FC<ArtboardCanvasProps> = ({
           >
             Bersihkan
           </button>
+        </div>
+      )}
+
+      {shapePrompt && (
+        <div
+          onMouseDown={(e) => e.stopPropagation()}
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/45"
+        >
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              let newObj: VectorObject | null = null;
+              if (shapePrompt.tool === 'rect' || shapePrompt.tool === 'roundedRect') {
+                const rw = Math.max(4, shapePrompt.width);
+                const rh = Math.max(4, shapePrompt.height);
+                newObj = {
+                  id: uid('rect'),
+                  type: 'rect',
+                  name: `${shapePrompt.tool === 'roundedRect' ? 'Rounded Rect' : 'Rectangle'} ${objects.length + 1}`,
+                  x: shapePrompt.x,
+                  y: shapePrompt.y,
+                  width: rw,
+                  height: rh,
+                  rx: shapePrompt.tool === 'roundedRect' ? Math.min(18, Math.round(Math.min(rw, rh) / 4)) : 0,
+                  fill: activeFill,
+                  stroke: activeStroke,
+                  strokeWidth: activeStrokeWidth,
+                  opacity: 1,
+                  rotation: 0,
+                  visible: true,
+                  locked: false,
+                  layerId: activeLayerId,
+                };
+              } else if (shapePrompt.tool === 'ellipse') {
+                const rw = Math.max(4, shapePrompt.width);
+                const rh = Math.max(4, shapePrompt.height);
+                newObj = {
+                  id: uid('ell'),
+                  type: 'ellipse',
+                  name: `Ellipse ${objects.length + 1}`,
+                  cx: shapePrompt.x + rw / 2,
+                  cy: shapePrompt.y + rh / 2,
+                  rx: rw / 2,
+                  ry: rh / 2,
+                  fill: activeFill,
+                  stroke: activeStroke,
+                  strokeWidth: activeStrokeWidth,
+                  opacity: 1,
+                  rotation: 0,
+                  visible: true,
+                  locked: false,
+                  layerId: activeLayerId,
+                };
+              } else if (shapePrompt.tool === 'polygon' || shapePrompt.tool === 'star') {
+                const isStar = shapePrompt.tool === 'star';
+                const r = Math.max(8, shapePrompt.radius);
+                const sides = clampShapeSides(shapePrompt.sides);
+                newObj = {
+                  id: uid(isStar ? 'star' : 'poly'),
+                  type: 'polygon',
+                  name: `${isStar ? 'Star' : 'Polygon'} ${objects.length + 1}`,
+                  cx: shapePrompt.x,
+                  cy: shapePrompt.y,
+                  radius: r,
+                  innerRadius: isStar ? round2(r * 0.45) : undefined,
+                  sides,
+                  isStar,
+                  fill: activeFill,
+                  stroke: activeStroke,
+                  strokeWidth: activeStrokeWidth,
+                  opacity: 1,
+                  rotation: 0,
+                  visible: true,
+                  locked: false,
+                  layerId: activeLayerId,
+                };
+              } else if (shapePrompt.tool === 'line') {
+                const linePaint = resolveStrokePaint(activeStroke, activeFill, activeStrokeWidth);
+                const rad = (shapePrompt.angleDeg * Math.PI) / 180;
+                const len = Math.max(4, shapePrompt.length);
+                newObj = {
+                  id: uid('line'),
+                  type: 'path',
+                  name: `Line ${objects.length + 1}`,
+                  points: [
+                    { x: shapePrompt.x, y: shapePrompt.y },
+                    {
+                      x: round2(shapePrompt.x + Math.cos(rad) * len),
+                      y: round2(shapePrompt.y - Math.sin(rad) * len),
+                    },
+                  ],
+                  closed: false,
+                  fill: null,
+                  stroke: linePaint.stroke,
+                  strokeWidth: linePaint.strokeWidth,
+                  opacity: 1,
+                  rotation: 0,
+                  visible: true,
+                  locked: false,
+                  layerId: activeLayerId,
+                };
+              } else if (shapePrompt.tool === 'spiral') {
+                const spiralPaint = resolveStrokePaint(activeStroke, activeFill, activeStrokeWidth);
+                newObj = generateSpiralPath(
+                  shapePrompt.x,
+                  shapePrompt.y,
+                  Math.max(12, shapePrompt.radius),
+                  3.25,
+                  activeLayerId,
+                  spiralPaint.stroke,
+                  spiralPaint.strokeWidth
+                );
+              }
+              if (newObj) {
+                onCommitObjects([...objects, newObj], [newObj.id]);
+              }
+              setShapePrompt(null);
+            }}
+            onKeyDown={(e) => {
+              if (e.key === 'Escape') {
+                e.stopPropagation();
+                setShapePrompt(null);
+              }
+            }}
+            className="w-72 rounded-xl bg-[#202227] border border-[#3B3F4A] p-4 shadow-2xl space-y-3 text-xs text-[#E5E7EB]"
+          >
+            <div className="font-semibold text-white">
+              {shapePrompt.tool === 'rect'
+                ? 'Rectangle Options'
+                : shapePrompt.tool === 'roundedRect'
+                ? 'Rounded Rectangle'
+                : shapePrompt.tool === 'ellipse'
+                ? 'Ellipse Options'
+                : shapePrompt.tool === 'polygon'
+                ? 'Polygon Options'
+                : shapePrompt.tool === 'star'
+                ? 'Star Options'
+                : shapePrompt.tool === 'line'
+                ? 'Line Segment'
+                : 'Spiral Options'}
+            </div>
+            {(shapePrompt.tool === 'rect' ||
+              shapePrompt.tool === 'roundedRect' ||
+              shapePrompt.tool === 'ellipse') && (
+              <div className="grid grid-cols-2 gap-2">
+                <label className="space-y-1">
+                  <span className="text-[11px] text-[#9CA3AF]">Width (px)</span>
+                  <input
+                    autoFocus
+                    type="number"
+                    min={4}
+                    max={4000}
+                    value={shapePrompt.width}
+                    onChange={(e) =>
+                      setShapePrompt((p) =>
+                        p ? { ...p, width: Number(e.target.value) || 4 } : p
+                      )
+                    }
+                    className="w-full rounded bg-[#141518] border border-[#32353D] px-2 py-1 text-white font-mono-num"
+                  />
+                </label>
+                <label className="space-y-1">
+                  <span className="text-[11px] text-[#9CA3AF]">Height (px)</span>
+                  <input
+                    type="number"
+                    min={4}
+                    max={4000}
+                    value={shapePrompt.height}
+                    onChange={(e) =>
+                      setShapePrompt((p) =>
+                        p ? { ...p, height: Number(e.target.value) || 4 } : p
+                      )
+                    }
+                    className="w-full rounded bg-[#141518] border border-[#32353D] px-2 py-1 text-white font-mono-num"
+                  />
+                </label>
+              </div>
+            )}
+            {(shapePrompt.tool === 'polygon' || shapePrompt.tool === 'star') && (
+              <div className="grid grid-cols-2 gap-2">
+                <label className="space-y-1">
+                  <span className="text-[11px] text-[#9CA3AF]">Radius (px)</span>
+                  <input
+                    autoFocus
+                    type="number"
+                    min={8}
+                    max={2000}
+                    value={shapePrompt.radius}
+                    onChange={(e) =>
+                      setShapePrompt((p) =>
+                        p ? { ...p, radius: Number(e.target.value) || 8 } : p
+                      )
+                    }
+                    className="w-full rounded bg-[#141518] border border-[#32353D] px-2 py-1 text-white font-mono-num"
+                  />
+                </label>
+                <label className="space-y-1">
+                  <span className="text-[11px] text-[#9CA3AF]">Sides / Points</span>
+                  <input
+                    type="number"
+                    min={3}
+                    max={24}
+                    value={shapePrompt.sides}
+                    onChange={(e) =>
+                      setShapePrompt((p) =>
+                        p ? { ...p, sides: clampShapeSides(Number(e.target.value) || 3) } : p
+                      )
+                    }
+                    className="w-full rounded bg-[#141518] border border-[#32353D] px-2 py-1 text-white font-mono-num"
+                  />
+                </label>
+              </div>
+            )}
+            {shapePrompt.tool === 'line' && (
+              <div className="grid grid-cols-2 gap-2">
+                <label className="space-y-1">
+                  <span className="text-[11px] text-[#9CA3AF]">Length (px)</span>
+                  <input
+                    autoFocus
+                    type="number"
+                    min={4}
+                    max={4000}
+                    value={shapePrompt.length}
+                    onChange={(e) =>
+                      setShapePrompt((p) =>
+                        p ? { ...p, length: Number(e.target.value) || 4 } : p
+                      )
+                    }
+                    className="w-full rounded bg-[#141518] border border-[#32353D] px-2 py-1 text-white font-mono-num"
+                  />
+                </label>
+                <label className="space-y-1">
+                  <span className="text-[11px] text-[#9CA3AF]">Angle (°)</span>
+                  <input
+                    type="number"
+                    min={-360}
+                    max={360}
+                    value={shapePrompt.angleDeg}
+                    onChange={(e) =>
+                      setShapePrompt((p) =>
+                        p ? { ...p, angleDeg: Number(e.target.value) || 0 } : p
+                      )
+                    }
+                    className="w-full rounded bg-[#141518] border border-[#32353D] px-2 py-1 text-white font-mono-num"
+                  />
+                </label>
+              </div>
+            )}
+            {shapePrompt.tool === 'spiral' && (
+              <label className="block space-y-1">
+                <span className="text-[11px] text-[#9CA3AF]">Radius (px)</span>
+                <input
+                  autoFocus
+                  type="number"
+                  min={12}
+                  max={2000}
+                  value={shapePrompt.radius}
+                  onChange={(e) =>
+                    setShapePrompt((p) =>
+                      p ? { ...p, radius: Number(e.target.value) || 12 } : p
+                    )
+                  }
+                  className="w-full rounded bg-[#141518] border border-[#32353D] px-2 py-1 text-white font-mono-num"
+                />
+              </label>
+            )}
+            <div className="flex justify-end gap-2 pt-1">
+              <button
+                type="button"
+                onClick={() => setShapePrompt(null)}
+                className="px-3 py-1 rounded bg-[#2B2E36] hover:bg-[#383C46] text-[#D1D5DB]"
+              >
+                Batal
+              </button>
+              <button
+                type="submit"
+                className="px-3 py-1 rounded bg-[#2F80ED] hover:bg-[#2563EB] text-white font-medium"
+              >
+                OK
+              </button>
+            </div>
+          </form>
         </div>
       )}
     </div>

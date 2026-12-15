@@ -127,7 +127,7 @@ const TOOL_GROUPS: Array<{
     title: 'Gambar',
     items: [
       { id: 'pen', label: 'Pen Tool Bezier (P)', icon: <AiPenNibIcon /> },
-      { id: 'curvature', label: 'Curvature Tool (Shift+~)', icon: <AiCurvaturePenIcon /> },
+      { id: 'curvature', label: 'Curvature Tool (Shift+C / Shift+~)', icon: <AiCurvaturePenIcon /> },
       { id: 'pencil', label: 'Pencil Smooth Tool (N)', icon: <Pencil className="w-4 h-4" /> },
       { id: 'brush', label: 'Brush Tool (B)', icon: <Paintbrush className="w-4 h-4" /> },
       { id: 'blobBrush', label: 'Blob Brush Fill Stroke (Shift+B)', icon: <Brush className="w-4 h-4" /> },
@@ -247,7 +247,7 @@ export const ToolRail: React.FC<ToolRailProps> = ({
           <button
             type="button"
             aria-label="Pilih Warna Stroke"
-            title="Warna Stroke"
+            title="Warna Stroke (X)"
             onClick={() => onSetColorTarget('stroke')}
             className={`absolute bottom-0 right-0 w-5 h-5 rounded-sm border-2 transition-transform ${
               activeColorTarget === 'stroke'
@@ -266,7 +266,7 @@ export const ToolRail: React.FC<ToolRailProps> = ({
           <button
             type="button"
             aria-label="Pilih Warna Fill"
-            title="Warna Fill"
+            title="Warna Fill (X)"
             onClick={() => onSetColorTarget('fill')}
             className={`absolute top-0 left-0 w-5 h-5 rounded-sm border-2 transition-transform ${
               activeColorTarget === 'fill'
@@ -287,7 +287,7 @@ export const ToolRail: React.FC<ToolRailProps> = ({
           <button
             type="button"
             aria-label="Tukar Fill dan Stroke"
-            title="Tukar Fill & Stroke (X)"
+            title="Tukar Fill & Stroke (Shift+X)"
             onClick={onSwapFillStroke}
             className="p-1 rounded text-[#9CA3AF] hover:text-white hover:bg-[#2A2D34]"
           >

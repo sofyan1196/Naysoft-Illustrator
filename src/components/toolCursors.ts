@@ -63,6 +63,14 @@ export const TOOL_CURSORS = {
     2,
     'crosshair'
   ),
+  penConvert: encodeSvgCursor(
+    PEN_NIB_BODY +
+      `<path d='M15 20.5 L18.5 15.5 L21.5 20.5' fill='none' stroke='#FFFFFF' stroke-width='2.6' stroke-linecap='round' stroke-linejoin='round'/>` +
+      `<path d='M15 20.5 L18.5 15.5 L21.5 20.5' fill='none' stroke='#111111' stroke-width='1.3' stroke-linecap='round' stroke-linejoin='round'/>`,
+    3,
+    2,
+    'crosshair'
+  ),
   curvature: encodeSvgCursor(
     PEN_NIB_BODY +
       `<path d='M14.5 20.5 Q17.5 15.5 21 19' fill='none' stroke='#FFFFFF' stroke-width='2.6' stroke-linecap='round'/>` +
@@ -207,6 +215,24 @@ export const TOOL_CURSORS = {
     2,
     'crosshair'
   ),
+  text: encodeSvgCursor(
+    `<rect x='4.5' y='4.5' width='15' height='15' fill='none' stroke='#FFFFFF' stroke-width='2.2' stroke-dasharray='2.5 2'/>` +
+      `<rect x='4.5' y='4.5' width='15' height='15' fill='none' stroke='#111111' stroke-width='1.1' stroke-dasharray='2.5 2'/>` +
+      `<path d='M9.5 7.5 H14.5 M12 7.5 V16.5 M9.5 16.5 H14.5' fill='none' stroke='#FFFFFF' stroke-width='2.6' stroke-linecap='round'/>` +
+      `<path d='M9.5 7.5 H14.5 M12 7.5 V16.5 M9.5 16.5 H14.5' fill='none' stroke='#111111' stroke-width='1.35' stroke-linecap='round'/>`,
+    12,
+    12,
+    'text'
+  ),
+  areaType: encodeSvgCursor(
+    `<circle cx='12' cy='12' r='8.2' fill='none' stroke='#FFFFFF' stroke-width='2.2' stroke-dasharray='2.5 2'/>` +
+      `<circle cx='12' cy='12' r='8.2' fill='none' stroke='#111111' stroke-width='1.1' stroke-dasharray='2.5 2'/>` +
+      `<path d='M9.5 7.5 H14.5 M12 7.5 V16.5 M9.5 16.5 H14.5' fill='none' stroke='#FFFFFF' stroke-width='2.6' stroke-linecap='round'/>` +
+      `<path d='M9.5 7.5 H14.5 M12 7.5 V16.5 M9.5 16.5 H14.5' fill='none' stroke='#111111' stroke-width='1.35' stroke-linecap='round'/>`,
+    12,
+    12,
+    'text'
+  ),
   typeOnPath: encodeSvgCursor(
     `<path d='M9 5 H15 M12 5 V19 M9 19 H15' fill='none' stroke='#FFFFFF' stroke-width='2.6' stroke-linecap='round'/>` +
       `<path d='M9 5 H15 M12 5 V19 M9 19 H15' fill='none' stroke='#111111' stroke-width='1.3' stroke-linecap='round'/>` +
@@ -229,7 +255,7 @@ export function resolveCanvasToolCursor(
   activeTool: ToolId,
   options: {
     spacePressed: boolean;
-    penState?: 'start' | 'draw' | 'close';
+    penState?: 'start' | 'draw' | 'close' | 'convert';
   }
 ): string | undefined {
   if (options.spacePressed || activeTool === 'hand' || activeTool === 'rotateView') {
@@ -237,7 +263,8 @@ export function resolveCanvasToolCursor(
   }
   if (activeTool === 'zoom') return undefined; // Let cursor-zoom-in class handle zoom
   if (activeTool === 'eraser' || activeTool === 'liquify') return 'none';
-  if (activeTool === 'text' || activeTool === 'areaType') return 'text';
+  if (activeTool === 'text') return TOOL_CURSORS.text;
+  if (activeTool === 'areaType') return TOOL_CURSORS.areaType;
   if (activeTool === 'typeOnPath') return TOOL_CURSORS.typeOnPath;
 
   switch (activeTool) {
@@ -250,6 +277,8 @@ export function resolveCanvasToolCursor(
     case 'pen':
       return options.penState === 'close'
         ? TOOL_CURSORS.penClose
+        : options.penState === 'convert'
+        ? TOOL_CURSORS.penConvert
         : options.penState === 'draw'
         ? TOOL_CURSORS.penDraw
         : TOOL_CURSORS.penStart;

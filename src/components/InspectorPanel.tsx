@@ -4007,7 +4007,7 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                         className="px-2 py-1.5 rounded bg-[#25272C] hover:bg-[#32353D] text-[10px] font-medium text-[#E5E7EB] inline-flex items-center justify-center gap-1"
                         title="Konversi teks menjadi path kurva (Ctrl+Shift+O)"
                       >
-                        <Type className="w-3 h-3 text-[#FF9A00]" /> Ubah ke Outlines
+                        <Type className="w-3 h-3 text-[#FF9A00]" /> Create Outlines
                       </button>
                       <button
                         type="button"
@@ -5171,7 +5171,7 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                             y={b.y}
                             width={Math.max(2, b.width)}
                             height={Math.max(2, b.height)}
-                            fill={o.fill ?? '#2F80ED'}
+                            fill={o.fill ?? '#FFFFFF'}
                             fillOpacity={0.65}
                             stroke={o.stroke ?? 'none'}
                             strokeWidth={Math.max(0.5, vbW / 320)}
@@ -5257,7 +5257,7 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
             {(() => {
               const baseHex = normalizeHex(
                 (activeColorTarget === 'fill' ? refObj?.fill ?? activeFill : refObj?.stroke ?? activeStroke) ??
-                  '#2F80ED'
+                  '#000000'
               );
               const harmonyColors = generateColorHarmony(baseHex, harmonyMode);
               return (
