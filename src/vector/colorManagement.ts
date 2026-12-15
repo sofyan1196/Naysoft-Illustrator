@@ -1268,3 +1268,191 @@ export function computeSeparationColor(
   const kOut = separations.k ? k : 0;
   return cmykIccToHex(cOut, mOut, yOut, kOut, profileId, intent, customProfiles);
 }
+
+// =========================================================================
+// Recolor Artwork Engine (Palette Extraction, HSB Shift & Bulk Remapping)
+// =========================================================================
+
+export interface ExtractedPaletteColor {
+  hex: string;
+  count: number;
+  usages: Array<'fill' | 'stroke' | 'gradient'>;
+}
+
+export function adjustHexHsb(
+  hex: string,
+  hueShiftDeg = 0,
+  satScale = 1,
+  brightScale = 1
+): string {
+  const [h, s, b] = hexToHsb(hex);
+  const nextH = (((h + hueShiftDeg) % 360) + 360) % 360;
+  const nextS = clamp(s * satScale, 0, 100);
+  const nextB = clamp(b * brightScale, 0, 100);
+  return hsbToHex(nextH, nextS, nextB);
+}
+
+export function extractPaletteColors(
+  objects: VectorObject[],
+  targetIds?: string[]
+): ExtractedPaletteColor[] {
+  const targetSet = targetIds && targetIds.length > 0 ? new Set(targetIds) : null;
+  const map = new Map<string, { count: number; usages: Set<'fill' | 'stroke' | 'gradient'> }>();
+
+  const record = (raw: string | null | undefined, usage: 'fill' | 'stroke' | 'gradient') => {
+    if (!raw || raw === 'none' || raw === 'transparent') return;
+    const hex = normalizeHex(raw);
+    const entry = map.get(hex) ?? { count: 0, usages: new Set() };
+    entry.count += 1;
+    entry.usages.add(usage);
+    map.set(hex, entry);
+  };
+
+  for (const obj of objects) {
+    if (targetSet && !targetSet.has(obj.id)) continue;
+    record(obj.fill, 'fill');
+    record(obj.stroke, 'stroke');
+    obj.gradient?.stops.forEach((s) => record(s.color, 'gradient'));
+    obj.strokeGradient?.stops.forEach((s) => record(s.color, 'gradient'));
+    obj.freeformGradient?.points.forEach((p) => record(p.color, 'gradient'));
+    obj.appearance?.fills.forEach((f) => {
+      record(f.fill, 'fill');
+      f.gradient?.stops.forEach((s) => record(s.color, 'gradient'));
+      f.freeformGradient?.points.forEach((p) => record(p.color, 'gradient'));
+    });
+    obj.appearance?.strokes.forEach((s) => {
+      record(s.stroke, 'stroke');
+      s.strokeGradient?.stops.forEach((st) => record(st.color, 'gradient'));
+    });
+  }
+
+  return Array.from(map.entries())
+    .map(([hex, data]) => ({
+      hex,
+      count: data.count,
+      usages: Array.from(data.usages),
+    }))
+    .sort((a, b) => b.count - a.count);
+}
+
+export interface RecolorArtworkOptions {
+  colorMap?: Record<string, string>;
+  hueShiftDeg?: number;
+  satScale?: number;
+  brightScale?: number;
+}
+
+export function recolorObjectsPalette(
+  objects: VectorObject[],
+  targetIds: string[] | null,
+  options: RecolorArtworkOptions
+): VectorObject[] {
+  const targetSet = targetIds && targetIds.length > 0 ? new Set(targetIds) : null;
+  const normalizedMap = new Map<string, string>();
+  if (options.colorMap) {
+    for (const [k, v] of Object.entries(options.colorMap)) {
+      normalizedMap.set(normalizeHex(k), normalizeHex(v));
+    }
+  }
+  const hueShift = options.hueShiftDeg ?? 0;
+  const satScale = options.satScale ?? 1;
+  const brightScale = options.brightScale ?? 1;
+  const hasHsbAdjust =
+    Math.abs(hueShift) > 0.01 ||
+    Math.abs(satScale - 1) > 0.005 ||
+    Math.abs(brightScale - 1) > 0.005;
+
+  const remapHex = (raw: string | null | undefined): string | null | undefined => {
+    if (!raw || raw === 'none' || raw === 'transparent') return raw;
+    const norm = normalizeHex(raw);
+    let next = normalizedMap.get(norm) ?? norm;
+    if (hasHsbAdjust) {
+      next = adjustHexHsb(next, hueShift, satScale, brightScale);
+    }
+    return next;
+  };
+
+  return objects.map((obj) => {
+    if (targetSet && !targetSet.has(obj.id)) return obj;
+
+    const nextFill = obj.fill ? remapHex(obj.fill) ?? obj.fill : null;
+    const nextStroke = obj.stroke ? remapHex(obj.stroke) ?? obj.stroke : null;
+    const nextGrad = obj.gradient
+      ? {
+          ...obj.gradient,
+          stops: obj.gradient.stops.map((st) => ({
+            ...st,
+            color: remapHex(st.color) ?? st.color,
+          })),
+        }
+      : obj.gradient;
+    const nextStrokeGrad = obj.strokeGradient
+      ? {
+          ...obj.strokeGradient,
+          stops: obj.strokeGradient.stops.map((st) => ({
+            ...st,
+            color: remapHex(st.color) ?? st.color,
+          })),
+        }
+      : obj.strokeGradient;
+    const nextFreeform = obj.freeformGradient
+      ? {
+          ...obj.freeformGradient,
+          points: obj.freeformGradient.points.map((pt) => ({
+            ...pt,
+            color: remapHex(pt.color) ?? pt.color,
+          })),
+        }
+      : obj.freeformGradient;
+    const nextAppearance = obj.appearance
+      ? {
+          fills: obj.appearance.fills.map((fl) => ({
+            ...fl,
+            fill: fl.fill ? remapHex(fl.fill) ?? fl.fill : null,
+            gradient: fl.gradient
+              ? {
+                  ...fl.gradient,
+                  stops: fl.gradient.stops.map((st) => ({
+                    ...st,
+                    color: remapHex(st.color) ?? st.color,
+                  })),
+                }
+              : fl.gradient,
+            freeformGradient: fl.freeformGradient
+              ? {
+                  ...fl.freeformGradient,
+                  points: fl.freeformGradient.points.map((pt) => ({
+                    ...pt,
+                    color: remapHex(pt.color) ?? pt.color,
+                  })),
+                }
+              : fl.freeformGradient,
+          })),
+          strokes: obj.appearance.strokes.map((st) => ({
+            ...st,
+            stroke: st.stroke ? remapHex(st.stroke) ?? st.stroke : null,
+            strokeGradient: st.strokeGradient
+              ? {
+                  ...st.strokeGradient,
+                  stops: st.strokeGradient.stops.map((gs) => ({
+                    ...gs,
+                    color: remapHex(gs.color) ?? gs.color,
+                  })),
+                }
+              : st.strokeGradient,
+          })),
+        }
+      : obj.appearance;
+
+    return {
+      ...obj,
+      fill: nextFill,
+      stroke: nextStroke,
+      gradient: nextGrad,
+      strokeGradient: nextStrokeGrad,
+      freeformGradient: nextFreeform,
+      appearance: nextAppearance,
+    };
+  });
+}
+

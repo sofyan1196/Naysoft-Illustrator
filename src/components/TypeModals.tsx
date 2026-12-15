@@ -1,6 +1,6 @@
 import React, { useMemo, useState } from 'react';
-import { Check, Plus, Replace, Search, Trash2, Type, X } from 'lucide-react';
-import { countTextMatches } from '../vector/typography';
+import { Check, Plus, Replace, Search, Trash2, Type, Upload, X } from 'lucide-react';
+import { countTextMatches, parseFontBufferInfo } from '../vector/typography';
 import { FontEntry, VectorObject } from '../vector/types';
 
 interface FindReplaceModalProps {
@@ -227,6 +227,7 @@ export const FontManagerModal: React.FC<FontManagerModalProps> = ({
   const [googleUrlInput, setGoogleUrlInput] = useState('');
   const [searchFilter, setSearchFilter] = useState('');
   const [previewSample, setPreviewSample] = useState('Nusantara Vektor 2026');
+  const [fontUploadNotice, setFontUploadNotice] = useState<string | null>(null);
 
   const filteredFonts = useMemo(() => {
     const q = searchFilter.trim().toLowerCase();
@@ -237,6 +238,26 @@ export const FontManagerModal: React.FC<FontManagerModalProps> = ({
   }, [allFonts, searchFilter]);
 
   if (!isOpen) return null;
+
+  const handleUploadFontFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    try {
+      const buf = await file.arrayBuffer();
+      const info = parseFontBufferInfo(buf, file.name);
+      onAddFont({
+        family: info.family,
+        category: info.category,
+        opentypeBase64: info.base64,
+      });
+      setFontUploadNotice(
+        `Font "${info.family}" (${info.glyphsCount} glyph) dimuat — siap dipakai untuk teks & Convert to Outlines.`
+      );
+    } catch {
+      setFontUploadNotice('Gagal membaca file font. Pastikan format .ttf, .otf, atau .woff valid.');
+    }
+    e.target.value = '';
+  };
 
   const handleSubmitAdd = (e: React.FormEvent) => {
     e.preventDefault();
@@ -377,6 +398,30 @@ export const FontManagerModal: React.FC<FontManagerModalProps> = ({
                 Tidak ada font yang cocok dengan pencarian.
               </div>
             )}
+          </div>
+
+          {/* Upload Local OpenType / TrueType Font File (.ttf / .otf / .woff) */}
+          <div className="p-3.5 rounded-lg bg-[#141518] border border-[#32353D] flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+            <div>
+              <span className="block text-[11px] font-semibold text-white">
+                Muat File Font Asli (.ttf / .otf / .woff)
+              </span>
+              <span className="block text-[10px] text-[#9CA3AF]">
+                Konversi teks ke kurva (Create Outlines) akan membaca glyph vektor asli dari font yang diunggah.
+              </span>
+              {fontUploadNotice && (
+                <span className="block text-[10px] text-[#38BDF8] mt-1">{fontUploadNotice}</span>
+              )}
+            </div>
+            <label className="px-3 py-1.5 rounded-lg bg-[#2F80ED] hover:bg-[#2563EB] text-xs font-semibold text-white inline-flex items-center gap-1.5 cursor-pointer shrink-0 whitespace-nowrap">
+              <Upload className="w-3.5 h-3.5" /> Unggah .TTF / .OTF
+              <input
+                type="file"
+                accept=".ttf,.otf,.woff"
+                className="hidden"
+                onChange={handleUploadFontFile}
+              />
+            </label>
           </div>
 
           {/* Add Google / Local Font Form */}

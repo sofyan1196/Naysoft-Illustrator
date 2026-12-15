@@ -1,0 +1,98 @@
+name: Build Windows 7-11 EXE & GitHub Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: 'Tag versi rilis (contoh: v1.0.1, kosongkan untuk versi package.json)'
+        required: false
+        type: string
+      publish_release:
+        description: 'Publikasikan langsung ke GitHub Release'
+        required: false
+        default: true
+        type: boolean
+
+permissions:
+  contents: write
+
+jobs:
+  build-windows:
+    name: Build Windows 7-11 EXE (x64 & x86)
+    runs-on: windows-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: Install dependencies
+        run: npm install --no-audit --no-fund
+
+      - name: Run TypeScript check & tests
+        run: |
+          npm run lint
+          npx tsx --test src/vector/vector.test.ts
+
+      - name: Sync version & GitHub Release feed from tag
+        shell: pwsh
+        run: |
+          $rawTag = ""
+          if ("${{ github.ref_type }}" -eq "tag") {
+            $rawTag = "${{ github.ref_name }}"
+          } elseif ("${{ inputs.release_tag }}" -ne "") {
+            $rawTag = "${{ inputs.release_tag }}"
+          }
+          if ($rawTag -match '^v?(\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)$') {
+            $cleanVersion = $Matches[1]
+            Write-Host "Setting package version to $cleanVersion"
+            npm version $cleanVersion --no-git-tag-version --allow-same-version
+          }
+
+          node -e '
+            const fs = require("fs");
+            const [owner, repo] = (process.env.GITHUB_REPOSITORY || "").split("/");
+            if (owner && repo) {
+              const pkg = JSON.parse(fs.readFileSync("package.json", "utf8"));
+              if (pkg.build && Array.isArray(pkg.build.publish) && pkg.build.publish[0]) {
+                pkg.build.publish[0].owner = owner;
+                pkg.build.publish[0].repo = repo;
+              }
+              pkg.repository = { type: "git", url: `https://github.com/${owner}/${repo}.git` };
+              fs.writeFileSync("package.json", JSON.stringify(pkg, null, 2) + "\n", "utf8");
+              console.log("Configured GitHub Release feed:", owner + "/" + repo);
+            }
+          '
+
+      - name: Build production web bundle
+        run: npx vite build
+
+      - name: Build Windows 7-11 EXE & publish GitHub Release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          $shouldPublish = ("${{ github.ref_type }}" -eq "tag") -or ("${{ inputs.publish_release }}" -eq "true")
+          if ($shouldPublish) {
+            npx electron-builder --win --publish always
+          } else {
+            npx electron-builder --win --publish never
+          }
+
+      - name: Upload Windows EXE & Auto-Update Artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: VektorAI-Studio-Windows-7-11
+          path: |
+            release/*.exe
+            release/*.yml
+            release/*.blockmap
+          if-no-files-found: error
+          retention-days: 14

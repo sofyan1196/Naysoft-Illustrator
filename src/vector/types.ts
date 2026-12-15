@@ -35,6 +35,7 @@ export type ToolId =
   | 'symbolSprayer'
   | 'measure'
   | 'hand'
+  | 'rotateView'
   | 'zoom';
 
 export interface AnchorHandle {
@@ -168,6 +169,62 @@ export interface GradientMeshData {
   nodes: GradientMeshNode[];
 }
 
+export type StrokeAlign = 'center' | 'inside' | 'outside';
+
+export type ArrowheadType =
+  | 'none'
+  | 'triangle'
+  | 'open'
+  | 'diamond'
+  | 'circle'
+  | 'square';
+
+export interface FreeformGradientPoint {
+  id: string;
+  x: number; // normalized 0..1 within bounding box
+  y: number; // normalized 0..1 within bounding box
+  color: string;
+  radius?: number; // normalized influence 0.2..1.5
+}
+
+export interface FreeformGradientData {
+  enabled: boolean;
+  points: FreeformGradientPoint[];
+}
+
+export interface AppearanceFillLayer {
+  id: string;
+  visible: boolean;
+  fill: string | null;
+  gradient?: GradientFill | null;
+  freeformGradient?: FreeformGradientData | null;
+  patternId?: string | null;
+  opacity?: number;
+  blendMode?: BlendMode;
+}
+
+export interface AppearanceStrokeLayer {
+  id: string;
+  visible: boolean;
+  stroke: string | null;
+  strokeGradient?: GradientFill | null;
+  strokeWidth: number;
+  strokeDash?: 'solid' | 'dashed' | 'dotted';
+  strokeCap?: 'butt' | 'round' | 'square';
+  strokeJoin?: 'miter' | 'round' | 'bevel';
+  strokeAlign?: StrokeAlign;
+  arrowStart?: ArrowheadType;
+  arrowEnd?: ArrowheadType;
+  arrowScale?: number;
+  opacity?: number;
+  blendMode?: BlendMode;
+}
+
+export interface AppearanceConfig {
+  fills: AppearanceFillLayer[];
+  strokes: AppearanceStrokeLayer[];
+}
+
 export interface DropShadowEffect {
   enabled: boolean;
   dx: number;
@@ -177,9 +234,71 @@ export interface DropShadowEffect {
   opacity: number;
 }
 
+export interface GlowEffect {
+  enabled: boolean;
+  color: string;
+  blur: number;
+  opacity: number;
+}
+
+export interface RoughenEffect {
+  enabled: boolean;
+  size: number; // px displacement 1..40
+  detail: number; // segments per edge 1..12
+  pointType: 'corner' | 'smooth';
+}
+
+export interface ZigZagEffect {
+  enabled: boolean;
+  size: number; // amplitude px 1..40
+  ridges: number; // ridges per segment 1..16
+  pointType: 'corner' | 'smooth';
+}
+
+export interface LiveOffsetPathEffect {
+  enabled: boolean;
+  offset: number; // -60..60 px
+}
+
+export interface RepeaterConfig {
+  enabled: boolean;
+  mode: 'radial' | 'grid' | 'mirror';
+  count: number; // radial count
+  radius?: number; // radial orbit radius
+  angleSpan?: number; // radial degrees (default 360)
+  rows?: number; // grid rows
+  cols?: number; // grid cols
+  spacingX?: number; // grid col step px
+  spacingY?: number; // grid row step px
+  mirrorAxis?: 'horizontal' | 'vertical' | 'both';
+  mirrorOffset?: number; // px gap
+}
+
+export interface Effect3DConfig {
+  enabled: boolean;
+  extrudeDepth: number; // 4..180 px
+  rotateX: number; // -65..65 deg
+  rotateY: number; // -65..65 deg
+  rotateZ: number; // -180..180 deg
+  bevelSize: number; // 0..16 px
+  shadingIntensity: number; // 0..1
+}
+
 export interface EffectsConfig {
   dropShadow?: DropShadowEffect;
   blur?: number;
+  outerGlow?: GlowEffect;
+  innerGlow?: GlowEffect;
+  roughen?: RoughenEffect;
+  zigzag?: ZigZagEffect;
+  liveOffsetPath?: LiveOffsetPathEffect;
+  repeater?: RepeaterConfig;
+  extrude3d?: Effect3DConfig;
+}
+
+export interface CompoundShapeConfig {
+  op: PathfinderOp;
+  sources: VectorObject[];
 }
 
 export type ColorModel = 'rgb' | 'cmyk' | 'hsb' | 'grayscale' | 'spot';
@@ -306,12 +425,20 @@ export interface BaseVectorObject {
   name: string;
   fill: string | null;
   gradient?: GradientFill | null;
+  freeformGradient?: FreeformGradientData | null;
   patternId?: string | null;
   stroke: string | null;
+  strokeGradient?: GradientFill | null;
   strokeWidth: number;
   strokeDash?: 'solid' | 'dashed' | 'dotted';
   strokeCap?: 'butt' | 'round' | 'square';
   strokeJoin?: 'miter' | 'round' | 'bevel';
+  strokeAlign?: StrokeAlign;
+  arrowStart?: ArrowheadType;
+  arrowEnd?: ArrowheadType;
+  arrowScale?: number;
+  appearance?: AppearanceConfig | null;
+  compoundShape?: CompoundShapeConfig | null;
   widthProfile?: StrokeWidthPoint[];
   brushMeta?: BrushStrokeMeta | null;
   livePaintMeta?: LivePaintMeta | null;
@@ -379,6 +506,7 @@ export interface FontEntry {
   category: 'Sans' | 'Serif' | 'Display' | 'Mono' | 'Kustom';
   googleUrl?: string;
   custom?: boolean;
+  opentypeBase64?: string;
 }
 
 export interface VectorText extends BaseVectorObject {
@@ -398,6 +526,8 @@ export interface VectorText extends BaseVectorObject {
   verticalText?: boolean;
   boxWidth?: number;
   boxHeight?: number;
+  prevThreadId?: string | null;
+  nextThreadId?: string | null;
   paragraphSpacing?: number;
   firstLineIndent?: number;
   kerning?: number;
@@ -448,12 +578,24 @@ export type VectorObject =
   | VectorImage
   | VectorSymbolInstance;
 
+export interface VectorGroup {
+  id: string;
+  name: string;
+  parentGroupId?: string | null;
+  layerId: string;
+  visible?: boolean;
+  locked?: boolean;
+  expanded?: boolean;
+}
+
 export interface VectorLayer {
   id: string;
   name: string;
   color: string;
   visible: boolean;
   locked: boolean;
+  parentId?: string | null;
+  expanded?: boolean;
 }
 
 export interface Artboard {
@@ -485,6 +627,33 @@ export interface DocumentAssetManifest {
   patternsCount: number;
 }
 
+export interface PerspectiveGridConfig {
+  enabled: boolean;
+  preset: '1-point' | '2-point' | '3-point';
+  horizonY: number;
+  vp1X: number;
+  vp2X: number;
+  vp3Y: number;
+  gridDensity: number;
+  activePlane: 'left' | 'right' | 'floor' | 'none';
+  opacity?: number;
+}
+
+export interface MacroActionStep {
+  id: string;
+  type: string;
+  label: string;
+  payload?: Record<string, unknown>;
+  timestamp: number;
+}
+
+export interface VectorMacro {
+  id: string;
+  name: string;
+  steps: MacroActionStep[];
+  createdAt: number;
+}
+
 export interface VectorDocument {
   id: string;
   schemaVersion?: number;
@@ -496,6 +665,7 @@ export interface VectorDocument {
   showGuides?: boolean;
   guidesLocked?: boolean;
   layers: VectorLayer[];
+  groups?: VectorGroup[];
   objects: VectorObject[];
   swatches?: ColorSwatch[];
   printSettings?: PrintSettings;
@@ -504,6 +674,8 @@ export interface VectorDocument {
   symbols?: SymbolDefinition[];
   graphicStyles?: GraphicStyleItem[];
   patterns?: PatternSwatch[];
+  perspectiveGrid?: PerspectiveGridConfig;
+  macros?: VectorMacro[];
   assetManifest?: DocumentAssetManifest;
   sourceFormat?: string;
   importWarnings?: string[];
@@ -522,7 +694,17 @@ export type AlignMode = 'left' | 'center' | 'right' | 'top' | 'middle' | 'bottom
 
 export type ArrangeMode = 'front' | 'forward' | 'backward' | 'back';
 
-export type PathfinderOp = 'unite' | 'minus' | 'intersect' | 'exclude' | 'divide' | 'minusBack';
+export type PathfinderOp =
+  | 'unite'
+  | 'minus'
+  | 'intersect'
+  | 'exclude'
+  | 'divide'
+  | 'minusBack'
+  | 'trim'
+  | 'merge'
+  | 'crop'
+  | 'outline';
 
 export interface SmartGuide {
   orientation: 'vertical' | 'horizontal';

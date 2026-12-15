@@ -54,8 +54,12 @@ export function migrateVectorDocument(
 
   const layers =
     Array.isArray(raw.layers) && raw.layers.length > 0
-      ? raw.layers
-      : [{ id: 'layer_1', name: 'Layer 1', color: LAYER_COLORS[0], visible: true, locked: false }];
+      ? raw.layers.map((l) => ({
+          ...l,
+          parentId: l.parentId ?? null,
+          expanded: l.expanded ?? true,
+        }))
+      : [{ id: 'layer_1', name: 'Layer 1', color: LAYER_COLORS[0], visible: true, locked: false, parentId: null, expanded: true }];
 
   const defaultLayerId = layers[0].id;
   const objects = raw.objects.map((o) => ({
@@ -89,11 +93,14 @@ export function migrateVectorDocument(
     showGuides: raw.showGuides ?? true,
     guidesLocked: raw.guidesLocked ?? false,
     layers,
+    groups: raw.groups ?? [],
     objects,
     swatches: raw.swatches && raw.swatches.length > 0 ? raw.swatches : DEFAULT_SWATCHES,
     printSettings: normalizedPrint,
     colorProfile: raw.colorProfile || normalizedPrint.iccProfileId,
     customIccProfiles: raw.customIccProfiles ?? [],
+    perspectiveGrid: raw.perspectiveGrid,
+    macros: raw.macros ?? [],
   };
 
   return {

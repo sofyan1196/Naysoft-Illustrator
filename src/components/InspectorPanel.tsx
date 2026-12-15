@@ -68,6 +68,8 @@ import {
   DEFAULT_PATTERN_LIBRARY,
   DEFAULT_SYMBOL_LIBRARY,
 } from '../vector/assets';
+import { AppearancePanel } from './AppearancePanel';
+import { getGroupAncestors, getLayerDepth } from '../vector/hierarchy';
 import { computeEffectiveDpi } from '../vector/imageTrace';
 import {
   DEFAULT_SWATCHES,
@@ -123,6 +125,7 @@ import {
   StrokeWidthPoint,
   SymbolDefinition,
   ToolId,
+  VectorGroup,
   VectorLayer,
   VectorObject,
   VectorText,
@@ -282,6 +285,16 @@ interface InspectorPanelProps {
   widthPx?: number;
   controlledTab?: 'properties' | 'layers' | 'swatches' | 'assets';
   onTabChange?: (tab: 'properties' | 'layers' | 'swatches' | 'assets') => void;
+  groups?: VectorGroup[];
+  onAddSublayer?: (parentId: string) => void;
+  onToggleLayerExpanded?: (id: string) => void;
+  onCreateCompoundShape?: (op: 'unite' | 'minus' | 'intersect' | 'exclude') => void;
+  onUpdateCompoundShapeOp?: (objectId: string, op: 'unite' | 'minus' | 'intersect' | 'exclude') => void;
+  onExpandCompoundShape?: (objectId: string) => void;
+  onLinkTextThread?: (sourceId: string, targetId: string) => void;
+  onUnlinkTextThread?: (frameId: string) => void;
+  onUpdateObjectsWithLabel?: (next: VectorObject[], label?: string) => void;
+  onOpenRecolorModal?: () => void;
 }
 
 const SWATCH_GROUPS = [
@@ -504,6 +517,16 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
   widthPx = 288,
   controlledTab,
   onTabChange,
+  groups = [],
+  onAddSublayer,
+  onToggleLayerExpanded,
+  onCreateCompoundShape,
+  onUpdateCompoundShapeOp,
+  onExpandCompoundShape,
+  onLinkTextThread,
+  onUnlinkTextThread,
+  onUpdateObjectsWithLabel,
+  onOpenRecolorModal,
 }) => {
   const [tab, setTab] = useState<'properties' | 'layers' | 'swatches' | 'assets'>(controlledTab ?? 'properties');
 
@@ -1638,6 +1661,7 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                     )}
                   </div>
                   {!collapsedSections.pathfinder && (
+                  <div className="space-y-2">
                   <div className="grid grid-cols-3 gap-1.5">
                     <button
                       type="button"
@@ -1723,6 +1747,62 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                       </svg>
                       <span>Divide</span>
                     </button>
+                  </div>
+                  <div className="grid grid-cols-4 gap-1">
+                    {(['trim', 'merge', 'crop', 'outline'] as const).map((op) => (
+                      <button
+                        key={op}
+                        type="button"
+                        disabled={nonTextSelectedCount < 2}
+                        aria-label={`Pathfinder ${op}`}
+                        onClick={() => onPathfinder(op)}
+                        className="py-1 px-1.5 rounded bg-[#25272C] hover:bg-[#32353D] disabled:opacity-40 text-[10px] text-[#E5E7EB] capitalize whitespace-nowrap"
+                      >
+                        {op}
+                      </button>
+                    ))}
+                  </div>
+                  {nonTextSelectedCount >= 2 && onCreateCompoundShape && (
+                    <button
+                      type="button"
+                      onClick={() => onCreateCompoundShape('unite')}
+                      className="w-full py-1.5 px-2 rounded bg-[#2F80ED]/20 hover:bg-[#2F80ED]/35 border border-[#2F80ED]/50 text-[10px] font-medium text-[#93C5FD]"
+                    >
+                      Buat Compound Shape (Non-Destruktif)
+                    </button>
+                  )}
+                  {primary?.type === 'path' && primary.compoundShape && (
+                    <div className="p-2 rounded bg-[#141518] border border-[#2F80ED]/40 space-y-1.5">
+                      <div className="flex items-center justify-between text-[10px]">
+                        <span className="text-[#93C5FD] font-semibold">Compound Shape Aktif</span>
+                        {onExpandCompoundShape && (
+                          <button
+                            type="button"
+                            onClick={() => onExpandCompoundShape(primary.id)}
+                            className="px-1.5 py-0.5 rounded bg-[#25272C] hover:bg-[#32353D] text-white"
+                          >
+                            Expand
+                          </button>
+                        )}
+                      </div>
+                      <div className="grid grid-cols-4 gap-1">
+                        {(['unite', 'minus', 'intersect', 'exclude'] as const).map((op) => (
+                          <button
+                            key={op}
+                            type="button"
+                            onClick={() => onUpdateCompoundShapeOp?.(primary.id, op)}
+                            className={`py-1 rounded text-[9px] capitalize ${
+                              primary.compoundShape?.op === op
+                                ? 'bg-[#2F80ED] text-white'
+                                : 'bg-[#1C1D21] text-[#9CA3AF]'
+                            }`}
+                          >
+                            {op}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  )}
                   </div>
                   )}
                 </div>
@@ -2841,6 +2921,31 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                       />
                     </div>
                   </div>
+                  {refObj && (
+                    <div className="pt-2 space-y-2">
+                      <AppearancePanel
+                        primary={refObj}
+                        onUpdatePrimary={(updater, label) => {
+                          const next = objects.map((o) => (selectedIds.includes(o.id) ? updater(o) : o));
+                          if (onUpdateObjectsWithLabel) {
+                            onUpdateObjectsWithLabel(next, label);
+                          } else {
+                            onUpdateObjects(next);
+                          }
+                        }}
+                        onExpandAppearance={onExpandAppearance}
+                      />
+                      {onOpenRecolorModal && (
+                        <button
+                          type="button"
+                          onClick={onOpenRecolorModal}
+                          className="w-full py-1.5 px-2.5 rounded bg-[#25272C] hover:bg-[#32353D] border border-[#32353D] text-[11px] font-medium text-[#E5E7EB]"
+                        >
+                          Recolor Artwork (Ubah Palet)...
+                        </button>
+                      )}
+                    </div>
+                  )}
                   </>
                   )}
                 </div>
@@ -3707,49 +3812,101 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                     </div>
 
                     {primary.typeMode === 'area' && (
-                      <div className="grid grid-cols-2 gap-2">
-                        <div>
-                          <label htmlFor="prop-parasp" className="block text-[10px] text-[#9CA3AF] mb-0.5">
-                            Spasi Paragraf
-                          </label>
-                          <input
-                            id="prop-parasp"
-                            type="number"
-                            min={0}
-                            max={80}
-                            step={2}
-                            value={primary.paragraphSpacing ?? 0}
-                            onChange={(e) =>
-                              updateSelectedProp((o) =>
-                                o.type === 'text'
-                                  ? { ...o, paragraphSpacing: Math.max(0, Number(e.target.value)) }
-                                  : o
-                              )
-                            }
-                            className="w-full bg-[#141518] border border-[#32353D] rounded px-2 py-1 text-xs font-mono-num text-white"
-                          />
+                      <div className="space-y-2">
+                        <div className="grid grid-cols-2 gap-2">
+                          <div>
+                            <label htmlFor="prop-parasp" className="block text-[10px] text-[#9CA3AF] mb-0.5">
+                              Spasi Paragraf
+                            </label>
+                            <input
+                              id="prop-parasp"
+                              type="number"
+                              min={0}
+                              max={80}
+                              step={2}
+                              value={primary.paragraphSpacing ?? 0}
+                              onChange={(e) =>
+                                updateSelectedProp((o) =>
+                                  o.type === 'text'
+                                    ? { ...o, paragraphSpacing: Math.max(0, Number(e.target.value)) }
+                                    : o
+                                )
+                              }
+                              className="w-full bg-[#141518] border border-[#32353D] rounded px-2 py-1 text-xs font-mono-num text-white"
+                            />
+                          </div>
+                          <div>
+                            <label htmlFor="prop-indent" className="block text-[10px] text-[#9CA3AF] mb-0.5">
+                              Indent Awal
+                            </label>
+                            <input
+                              id="prop-indent"
+                              type="number"
+                              min={0}
+                              max={120}
+                              step={2}
+                              value={primary.firstLineIndent ?? 0}
+                              onChange={(e) =>
+                                updateSelectedProp((o) =>
+                                  o.type === 'text'
+                                    ? { ...o, firstLineIndent: Math.max(0, Number(e.target.value)) }
+                                    : o
+                                )
+                              }
+                              className="w-full bg-[#141518] border border-[#32353D] rounded px-2 py-1 text-xs font-mono-num text-white"
+                            />
+                          </div>
                         </div>
-                        <div>
-                          <label htmlFor="prop-indent" className="block text-[10px] text-[#9CA3AF] mb-0.5">
-                            Indent Awal
-                          </label>
-                          <input
-                            id="prop-indent"
-                            type="number"
-                            min={0}
-                            max={120}
-                            step={2}
-                            value={primary.firstLineIndent ?? 0}
-                            onChange={(e) =>
-                              updateSelectedProp((o) =>
-                                o.type === 'text'
-                                  ? { ...o, firstLineIndent: Math.max(0, Number(e.target.value)) }
-                                  : o
-                              )
-                            }
-                            className="w-full bg-[#141518] border border-[#32353D] rounded px-2 py-1 text-xs font-mono-num text-white"
-                          />
-                        </div>
+
+                        {/* Text Threading Controls */}
+                        {(onLinkTextThread || onUnlinkTextThread) && (
+                          <div className="p-2 rounded bg-[#141518] border border-[#32353D] space-y-1.5">
+                            <div className="flex items-center justify-between text-[10px]">
+                              <span className="font-semibold text-[#93C5FD]">Text Threading (Aliran Frame)</span>
+                              {(primary.prevThreadId || primary.nextThreadId) && onUnlinkTextThread && (
+                                <button
+                                  type="button"
+                                  onClick={() => onUnlinkTextThread(primary.id)}
+                                  className="px-1.5 py-0.5 rounded bg-[#25272C] hover:bg-red-600/80 text-[10px] text-[#E5E7EB]"
+                                >
+                                  Putus Thread
+                                </button>
+                              )}
+                            </div>
+                            {onLinkTextThread && (
+                              <select
+                                aria-label="Tautkan ke Frame Area Type Berikutnya"
+                                value={primary.nextThreadId ?? ''}
+                                onChange={(e) => {
+                                  if (e.target.value) {
+                                    onLinkTextThread(primary.id, e.target.value);
+                                  } else if (primary.nextThreadId && onUnlinkTextThread) {
+                                    onUnlinkTextThread(primary.nextThreadId);
+                                  }
+                                }}
+                                className="w-full bg-[#1C1D21] border border-[#32353D] rounded px-2 py-1 text-[10px] text-[#E5E7EB]"
+                              >
+                                <option value="">— Sambung aliran teks ke Frame —</option>
+                                {objects
+                                  .filter(
+                                    (o) =>
+                                      o.type === 'text' &&
+                                      o.typeMode === 'area' &&
+                                      o.id !== primary.id &&
+                                      o.id !== primary.prevThreadId
+                                  )
+                                  .map((frame) => {
+                                    const fb = getObjectBounds(frame);
+                                    return (
+                                      <option key={frame.id} value={frame.id}>
+                                        {frame.name} ({Math.round(fb.x)},{Math.round(fb.y)})
+                                      </option>
+                                    );
+                                  })}
+                              </select>
+                            )}
+                          </div>
+                        )}
                       </div>
                     )}
 
@@ -4695,11 +4852,16 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
 
             <div className="space-y-2">
               {[...layers].reverse().map((layer) => {
+                const depth = getLayerDepth(layers, layer.id);
+                const parentLayer = layer.parentId ? layers.find((l) => l.id === layer.parentId) : undefined;
+                if (parentLayer && parentLayer.expanded === false) return null;
+                const hasChildren = layers.some((l) => l.parentId === layer.id);
                 const layerObjs = objects.filter((o) => o.layerId === layer.id);
                 const isActive = layer.id === activeLayerId;
                 return (
                   <div
                     key={layer.id}
+                    style={depth > 0 ? { marginLeft: `${Math.min(3, depth) * 14}px` } : undefined}
                     className={`rounded-lg border overflow-hidden ${
                       isActive
                         ? 'border-[#2F80ED] bg-[#23252B]'
@@ -4707,6 +4869,20 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                     }`}
                   >
                     <div className="px-2.5 py-2 flex items-center justify-between gap-1">
+                      {hasChildren && onToggleLayerExpanded && (
+                        <button
+                          type="button"
+                          aria-label={layer.expanded === false ? 'Buka Sublayer' : 'Tutup Sublayer'}
+                          onClick={() => onToggleLayerExpanded(layer.id)}
+                          className="p-0.5 rounded text-[#9CA3AF] hover:text-white shrink-0"
+                        >
+                          {layer.expanded === false ? (
+                            <ChevronRight className="w-3 h-3" />
+                          ) : (
+                            <ChevronDown className="w-3 h-3" />
+                          )}
+                        </button>
+                      )}
                       {renamingLayerId === layer.id ? (
                         <input
                           aria-label="Nama Layer"
@@ -4749,6 +4925,17 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                       )}
 
                       <div className="flex items-center gap-0.5 shrink-0">
+                        {onAddSublayer && depth < 3 && (
+                          <button
+                            type="button"
+                            title="Tambah Sublayer di dalam layer ini"
+                            aria-label={`Tambah Sublayer ke ${layer.name}`}
+                            onClick={() => onAddSublayer(layer.id)}
+                            className="p-1 rounded hover:bg-[#2A2D34] text-[#9CA3AF] hover:text-[#38BDF8]"
+                          >
+                            <Plus className="w-3 h-3" />
+                          </button>
+                        )}
                         <button
                           type="button"
                           aria-label={`Tampilkan/Sembunyikan ${layer.name}`}
@@ -4786,9 +4973,17 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                       <div className="border-t border-[#2A2D34] bg-[#141518]/60 divide-y divide-[#23252B]">
                         {[...layerObjs].reverse().map((obj) => {
                           const isSel = selectedIds.includes(obj.id);
+                          const groupChain = getGroupAncestors(groups, obj.groupId);
+                          const groupLabel =
+                            groupChain.length > 0
+                              ? `${groupChain.map((g) => g.name).join(' › ')} · `
+                              : obj.groupId
+                              ? 'Grup · '
+                              : '';
                           return (
                             <div
                               key={obj.id}
+                              style={groupChain.length > 1 ? { paddingLeft: `${Math.min(3, groupChain.length - 1) * 10 + 10}px` } : undefined}
                               className={`px-2.5 py-1 flex items-center justify-between gap-1 transition-colors ${
                                 isSel
                                   ? 'bg-[#2F80ED]/20 text-white font-medium'
@@ -4804,9 +4999,7 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                                   ? 'Mask · '
                                   : obj.clipGroupId
                                   ? 'Clip · '
-                                  : obj.groupId
-                                  ? 'Grup · '
-                                  : ''}
+                                  : groupLabel}
                                 {obj.name}
                               </button>
                               <div className="flex items-center gap-0.5 shrink-0">

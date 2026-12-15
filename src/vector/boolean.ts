@@ -18,6 +18,16 @@ import {
 import { buildVariableWidthOutline } from './variableStroke';
 import { generateBrushShapes } from './brushEngine';
 import { expandGradientMeshToPaths } from './gradientMesh';
+import {
+  applyLiveGeometryEffects,
+  computeObjectArrowheads,
+  generate3DExtrudePaths,
+  generateFreeformGradientPatches,
+  generateRepeaterInstances,
+  getEffectiveAppearance,
+  hasGeometryDistortionEffects,
+} from './advancedEffects';
+import { expandCompoundShape } from './pathfinder';
 
 export type Ring = [number, number][];
 export type Polygon = Ring[];
@@ -575,40 +585,46 @@ export function expandAppearance(
       .map((o) => o.livePaintMeta!.groupId)
   );
 
+  // Expand non-destructive Compound Shapes first if present in selection
+  const csRes = expandCompoundShape(objects, selectedIds);
+  const workingObjects = csRes.objects;
+  const workingSelected = new Set(csRes.newSelectedIds);
+
   const nextObjects: VectorObject[] = [];
   const newSelectedIds: string[] = [];
-  let changed = false;
+  let changed = csRes.objects !== objects;
 
-  for (const obj of objects) {
-    const isBlendTarget = obj.blendMeta && expandedBlendIds.has(obj.blendMeta.blendId);
-    const isLivePaintTarget =
-      obj.livePaintMeta && expandedLivePaintIds.has(obj.livePaintMeta.groupId);
-    const isTarget =
-      selectedIds.includes(obj.id) || Boolean(isBlendTarget) || Boolean(isLivePaintTarget);
-
-    if (!isTarget) {
-      nextObjects.push(obj);
-      continue;
+  const expandSingleObject = (rawObj: VectorObject) => {
+    // 1. Live Repeater expansion -> recurse on generated instances
+    if (rawObj.effects?.repeater?.enabled) {
+      const repInstances = generateRepeaterInstances(rawObj, rawObj.effects.repeater);
+      if (repInstances.length > 0) {
+        const repGrp = uid('repexp');
+        for (const inst of repInstances) {
+          expandSingleObject({ ...inst, groupId: repGrp });
+        }
+        return;
+      }
     }
 
-    changed = true;
-
-    // Live Paint Group faces become ordinary editable paths cleanly
-    if (isLivePaintTarget) {
-      const detached: VectorObject = {
-        ...obj,
-        livePaintMeta: null,
-      };
-      nextObjects.push(detached);
-      newSelectedIds.push(detached.id);
-      continue;
+    // 2. 3D Extrude & Bevel expansion
+    if (rawObj.effects?.extrude3d?.enabled && rawObj.type !== 'text') {
+      const faces = generate3DExtrudePaths(rawObj, rawObj.effects.extrude3d);
+      if (faces.length > 0) {
+        for (const f of faces) {
+          nextObjects.push(f);
+          newSelectedIds.push(f.id);
+        }
+        return;
+      }
     }
 
     const cleanBase: VectorObject = {
-      ...obj,
+      ...rawObj,
       blendMeta: null,
       livePaintMeta: null,
       envelope: null,
+      compoundShape: null,
     };
 
     // Materialize Drop Shadow if present
@@ -620,9 +636,11 @@ export function expandAppearance(
         name: `${cleanBase.name} Shadow`,
         fill: ds.color,
         gradient: null,
+        freeformGradient: null,
         gradientMesh: null,
         stroke: null,
         strokeWidth: 0,
+        appearance: null,
         widthProfile: undefined,
         brushMeta: null,
         opacity: clamp(ds.opacity * cleanBase.opacity, 0.05, 1),
@@ -643,36 +661,44 @@ export function expandAppearance(
       const withoutFx: VectorObject = { ...cleanBase, effects: undefined };
       nextObjects.push(withoutFx);
       newSelectedIds.push(withoutFx.id);
-      continue;
+      return;
     }
 
+    // Apply live geometry effects (liveOffsetPath / roughen / zigzag) before expanding fills & strokes
+    const geomBase: VectorObject = hasGeometryDistortionEffects(cleanBase)
+      ? {
+          ...applyLiveGeometryEffects(cleanBase),
+          effects: undefined,
+        }
+      : cleanBase;
+
     // Gradient Mesh expansion
-    if (cleanBase.gradientMesh) {
-      const meshParts = expandGradientMeshToPaths({ ...cleanBase, effects: undefined });
+    if (geomBase.gradientMesh) {
+      const meshParts = expandGradientMeshToPaths({ ...geomBase, effects: undefined });
       for (const mp of meshParts) {
         nextObjects.push(mp);
         if (!mp.isClipMask) newSelectedIds.push(mp.id);
       }
-      if (cleanBase.stroke && cleanBase.strokeWidth > 0) {
-        const outlined = outlineStroke({ ...cleanBase, effects: undefined, gradientMesh: null });
+      if (geomBase.stroke && geomBase.strokeWidth > 0) {
+        const outlined = outlineStroke({ ...geomBase, effects: undefined, gradientMesh: null });
         if (outlined) {
           nextObjects.push(outlined);
           newSelectedIds.push(outlined.id);
         }
       }
-      continue;
+      return;
     }
 
     // Brush stroke expansion
-    if (cleanBase.brushMeta) {
-      const hasFill = Boolean(cleanBase.fill || cleanBase.gradient);
-      const brushShapes = generateBrushShapes(cleanBase);
+    if (geomBase.brushMeta) {
+      const hasFill = Boolean(geomBase.fill || geomBase.gradient);
+      const brushShapes = generateBrushShapes(geomBase);
       const expGroupId =
-        hasFill || brushShapes.length > 1 ? uid('bexp') : cleanBase.groupId ?? null;
+        hasFill || brushShapes.length > 1 ? uid('bexp') : geomBase.groupId ?? null;
 
       if (hasFill) {
         const fillPath = convertObjectToPath({
-          ...cleanBase,
+          ...geomBase,
           effects: undefined,
           brushMeta: null,
           widthProfile: undefined,
@@ -688,34 +714,208 @@ export function expandAppearance(
         nextObjects.push(withGrp);
         newSelectedIds.push(withGrp.id);
       }
-      continue;
+      return;
     }
 
-    const hasFill = Boolean(cleanBase.fill || cleanBase.gradient);
-    const hasStroke = Boolean(cleanBase.stroke && cleanBase.strokeWidth > 0);
-    const groupId = hasFill && hasStroke ? uid('expgrp') : cleanBase.groupId ?? null;
+    // Multi-fill & multi-stroke Appearance Engine expansion
+    const app = getEffectiveAppearance(geomBase);
+    const visibleFills = app.fills.filter(
+      (f) => f.visible && (f.fill || f.gradient || f.freeformGradient?.enabled || f.patternId)
+    );
+    const visibleStrokes = app.strokes.filter(
+      (s) => s.visible && (s.stroke || s.strokeGradient) && s.strokeWidth > 0
+    );
+    const totalLayers = visibleFills.length + visibleStrokes.length;
+    const groupId = totalLayers > 1 ? uid('expgrp') : geomBase.groupId ?? null;
 
-    if (hasFill || !hasStroke) {
+    if (visibleFills.length === 0 && visibleStrokes.length === 0) {
+      const plain = convertObjectToPath({
+        ...geomBase,
+        effects: undefined,
+        appearance: null,
+        groupId,
+      });
+      nextObjects.push(plain);
+      newSelectedIds.push(plain.id);
+      return;
+    }
+
+    visibleFills.forEach((fl, fIdx) => {
+      if (fl.freeformGradient?.enabled && fl.freeformGradient.points.length > 0) {
+        const clipId = uid('ffclip');
+        const maskObj = convertObjectToPath({
+          ...geomBase,
+          id: uid('ffmask'),
+          name: `${geomBase.name} Freeform Clip`,
+          fill: null,
+          gradient: null,
+          stroke: null,
+          strokeWidth: 0,
+          clipGroupId: clipId,
+          isClipMask: true,
+          groupId,
+          effects: undefined,
+          appearance: null,
+        });
+        nextObjects.push(maskObj);
+        const patches = generateFreeformGradientPatches(geomBase, fl.freeformGradient, 8);
+        patches.forEach((p, pIdx) => {
+          const patchPath: VectorPath = {
+            id: uid('ffp'),
+            type: 'path',
+            name: `${geomBase.name} Freeform ${pIdx + 1}`,
+            points: p.points,
+            closed: true,
+            fill: p.fill,
+            stroke: null,
+            strokeWidth: 0,
+            opacity: (fl.opacity ?? 1) * geomBase.opacity,
+            rotation: 0,
+            visible: true,
+            locked: false,
+            layerId: geomBase.layerId,
+            groupId,
+            clipGroupId: clipId,
+          };
+          nextObjects.push(patchPath);
+          newSelectedIds.push(patchPath.id);
+        });
+        return;
+      }
+
       const fillPath = convertObjectToPath({
-        ...cleanBase,
+        ...geomBase,
+        id: fIdx === 0 ? geomBase.id : uid('fill'),
+        name: visibleFills.length > 1 ? `${geomBase.name} Fill ${fIdx + 1}` : geomBase.name,
+        fill: fl.fill,
+        gradient: fl.gradient ?? null,
+        patternId: fl.patternId ?? null,
+        freeformGradient: null,
+        stroke: null,
+        strokeGradient: null,
+        strokeWidth: 0,
+        appearance: null,
         effects: undefined,
         widthProfile: undefined,
-        stroke: hasStroke ? null : cleanBase.stroke,
-        strokeWidth: hasStroke ? 0 : cleanBase.strokeWidth,
+        opacity: clamp((fl.opacity ?? 1) * geomBase.opacity, 0, 1),
+        blendMode: fl.blendMode ?? geomBase.blendMode,
         groupId,
       });
       nextObjects.push(fillPath);
       newSelectedIds.push(fillPath.id);
-    }
+    });
 
-    if (hasStroke) {
-      const outlined = outlineStroke({ ...cleanBase, effects: undefined, groupId });
+    visibleStrokes.forEach((st, sIdx) => {
+      const strokeAlign = st.strokeAlign ?? 'center';
+      const strokeBase: VectorObject = {
+        ...geomBase,
+        fill: null,
+        gradient: null,
+        stroke: st.stroke ?? st.strokeGradient?.stops[0]?.color ?? '#111827',
+        strokeGradient: st.strokeGradient ?? null,
+        strokeWidth: strokeAlign === 'center' ? st.strokeWidth : st.strokeWidth * 2,
+        strokeDash: st.strokeDash ?? 'solid',
+        strokeCap: st.strokeCap ?? 'round',
+        strokeJoin: st.strokeJoin ?? 'round',
+        appearance: null,
+        effects: undefined,
+        opacity: clamp((st.opacity ?? 1) * geomBase.opacity, 0, 1),
+        blendMode: st.blendMode ?? geomBase.blendMode,
+        groupId,
+      };
+      let outlined = outlineStroke(strokeBase);
+      if (outlined && strokeAlign !== 'center') {
+        const bodyPoly = flattenObjectToPolygon(geomBase);
+        const strokePoly = flattenObjectToPolygon(outlined);
+        if (bodyPoly.length > 0 && strokePoly.length > 0) {
+          const clipped =
+            strokeAlign === 'inside'
+              ? polygonClipping.intersection(strokePoly, bodyPoly)
+              : polygonClipping.difference(strokePoly, bodyPoly);
+          if (clipped.length > 0) {
+            const alignedPath = polygonToVectorPath(
+              clipped[0],
+              outlined,
+              `${geomBase.name} Stroke ${sIdx + 1}`,
+              'outline'
+            );
+            if (alignedPath) outlined = alignedPath;
+          }
+        }
+      }
       if (outlined) {
-        const cleanedOutline: VectorPath = { ...outlined, widthProfile: undefined };
+        const cleanedOutline: VectorPath = {
+          ...outlined,
+          id: visibleFills.length === 0 && sIdx === 0 ? geomBase.id : outlined.id,
+          name: visibleStrokes.length > 1 ? `${geomBase.name} Stroke ${sIdx + 1}` : outlined.name,
+          widthProfile: undefined,
+          gradient: st.strokeGradient ?? null,
+        };
         nextObjects.push(cleanedOutline);
         newSelectedIds.push(cleanedOutline.id);
       }
+
+      // Materialize Arrowheads if configured on this stroke
+      if ((st.arrowStart && st.arrowStart !== 'none') || (st.arrowEnd && st.arrowEnd !== 'none')) {
+        const pathGeom = convertObjectToPath(geomBase);
+        const arrows = computeObjectArrowheads(
+          pathGeom,
+          st.strokeWidth,
+          st.arrowStart ?? 'none',
+          st.arrowEnd ?? 'none',
+          st.arrowScale ?? 1
+        );
+        arrows.forEach((arr, aIdx) => {
+          const arrObj: VectorPath = {
+            id: uid('arrow'),
+            type: 'path',
+            name: `${geomBase.name} Arrow ${aIdx + 1}`,
+            points: arr.points,
+            closed: arr.closed,
+            fill: arr.filled ? (st.stroke ?? '#111827') : null,
+            stroke: arr.filled ? null : (st.stroke ?? '#111827'),
+            strokeWidth: arr.filled ? 0 : st.strokeWidth,
+            strokeCap: 'round',
+            strokeJoin: 'round',
+            opacity: clamp((st.opacity ?? 1) * geomBase.opacity, 0, 1),
+            rotation: 0,
+            visible: true,
+            locked: false,
+            layerId: geomBase.layerId,
+            groupId,
+          };
+          nextObjects.push(arrObj);
+          newSelectedIds.push(arrObj.id);
+        });
+      }
+    });
+  };
+
+  for (const obj of workingObjects) {
+    const isBlendTarget = obj.blendMeta && expandedBlendIds.has(obj.blendMeta.blendId);
+    const isLivePaintTarget =
+      obj.livePaintMeta && expandedLivePaintIds.has(obj.livePaintMeta.groupId);
+    const isTarget =
+      workingSelected.has(obj.id) || Boolean(isBlendTarget) || Boolean(isLivePaintTarget);
+
+    if (!isTarget) {
+      nextObjects.push(obj);
+      continue;
     }
+
+    changed = true;
+
+    if (isLivePaintTarget) {
+      const detached: VectorObject = {
+        ...obj,
+        livePaintMeta: null,
+      };
+      nextObjects.push(detached);
+      newSelectedIds.push(detached.id);
+      continue;
+    }
+
+    expandSingleObject(obj);
   }
 
   return changed ? { objects: nextObjects, newSelectedIds } : { objects, newSelectedIds: selectedIds };

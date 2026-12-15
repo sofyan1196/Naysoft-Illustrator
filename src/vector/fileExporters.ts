@@ -15,8 +15,10 @@ import { generateGradientMeshPatches } from './gradientMesh';
 import {
   applyOpenTypeCase,
   computePathTextGlyphPlacements,
+  computeThreadedTextLayout,
   convertTextToOutlines,
   getEffectiveTextDecoration,
+  ThreadedTextSlice,
   wrapAreaTextLines,
 } from './typography';
 import { getPrintSettings } from './prepress';
@@ -28,6 +30,17 @@ import {
   getDocSymbols,
   resolveSymbolItemsTransformed,
 } from './assets';
+import {
+  applyLiveGeometryEffects,
+  buildStrokeAlignPaths,
+  computeObjectArrowheads,
+  generate3DExtrudePaths,
+  generateFreeformGradientPatches,
+  generateRepeaterInstances,
+  getEffectiveAppearance,
+  hasGeometryDistortionEffects,
+} from './advancedEffects';
+import { isLayerEffectivelyVisible } from './hierarchy';
 import { PatternSwatch, SymbolDefinition } from './types';
 
 export interface PrintExportOptions {
@@ -61,8 +74,70 @@ function gradAngleToCoords(angleDeg: number) {
 
 function hasObjectEffects(obj: VectorObject): boolean {
   return Boolean(
-    obj.effects?.dropShadow?.enabled || (obj.effects?.blur && obj.effects.blur > 0)
+    obj.effects?.dropShadow?.enabled ||
+      obj.effects?.outerGlow?.enabled ||
+      obj.effects?.innerGlow?.enabled ||
+      (obj.effects?.blur && obj.effects.blur > 0)
   );
+}
+
+function hasAdvancedAppearance(obj: VectorObject): boolean {
+  if (obj.type === 'text' || obj.type === 'image' || obj.type === 'symbol') return false;
+  if (obj.freeformGradient?.enabled || obj.strokeGradient) return true;
+  if (obj.strokeAlign && obj.strokeAlign !== 'center') return true;
+  if ((obj.arrowStart && obj.arrowStart !== 'none') || (obj.arrowEnd && obj.arrowEnd !== 'none')) {
+    return true;
+  }
+  if (obj.appearance) {
+    if (obj.appearance.fills.length > 1 || obj.appearance.strokes.length > 1) return true;
+    if (obj.appearance.fills.some((f) => f.freeformGradient?.enabled || f.blendMode !== 'normal' || (f.opacity ?? 1) < 0.999)) {
+      return true;
+    }
+    if (
+      obj.appearance.strokes.some(
+        (s) =>
+          Boolean(s.strokeGradient) ||
+          (s.strokeAlign && s.strokeAlign !== 'center') ||
+          (s.arrowStart && s.arrowStart !== 'none') ||
+          (s.arrowEnd && s.arrowEnd !== 'none') ||
+          s.blendMode !== 'normal' ||
+          (s.opacity ?? 1) < 0.999
+      )
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function needsSelfClip(obj: VectorObject): boolean {
+  if (obj.freeformGradient?.enabled || obj.strokeAlign === 'inside') return true;
+  if (obj.appearance) {
+    if (obj.appearance.fills.some((f) => f.visible && f.freeformGradient?.enabled)) return true;
+    if (obj.appearance.strokes.some((s) => s.visible && s.strokeAlign === 'inside')) return true;
+  }
+  return false;
+}
+
+function emitSvgGradientDef(
+  id: string,
+  g: GradientFill,
+  lines: string[]
+): void {
+  if (g.type === 'radial') {
+    lines.push(`    <radialGradient id="${id}" cx="50%" cy="50%" r="50%">`);
+    for (const s of g.stops) {
+      lines.push(`      <stop offset="${s.offset}%" stop-color="${s.color}" />`);
+    }
+    lines.push(`    </radialGradient>`);
+  } else {
+    const c = gradAngleToCoords(g.angle);
+    lines.push(`    <linearGradient id="${id}" x1="${c.x1}%" y1="${c.y1}%" x2="${c.x2}%" y2="${c.y2}%">`);
+    for (const s of g.stops) {
+      lines.push(`      <stop offset="${s.offset}%" stop-color="${s.color}" />`);
+    }
+    lines.push(`    </linearGradient>`);
+  }
 }
 
 function objectGeometryOnlySvg(obj: VectorObject): string {
@@ -94,9 +169,65 @@ function objectGeometryOnlySvg(obj: VectorObject): string {
 function objectToSvgElement(
   obj: VectorObject,
   symbols: SymbolDefinition[] = [],
-  patterns: PatternSwatch[] = []
+  patterns: PatternSwatch[] = [],
+  threadLayout?: Map<string, ThreadedTextSlice>
 ): string {
   if (!obj.visible || obj.isClipMask) return '';
+
+  if (obj.effects?.repeater?.enabled) {
+    const instances = generateRepeaterInstances(obj, obj.effects.repeater);
+    const inner = instances
+      .map((inst) => objectToSvgElement(inst, symbols, patterns, threadLayout))
+      .filter(Boolean)
+      .join('\n');
+    return inner ? `    <g id="${escapeXml(obj.name)}_Repeater">\n${inner}\n    </g>` : '';
+  }
+
+  if (obj.effects?.extrude3d?.enabled) {
+    const faces = generate3DExtrudePaths(obj, obj.effects.extrude3d);
+    const inner = faces
+      .map((face) => objectToSvgElement(face, symbols, patterns, threadLayout))
+      .filter(Boolean)
+      .join('\n');
+    return inner ? `    <g id="${escapeXml(obj.name)}_3D">\n${inner}\n    </g>` : '';
+  }
+
+  if (hasGeometryDistortionEffects(obj)) {
+    const livePath = applyLiveGeometryEffects(obj);
+    const cleanEffects = obj.effects
+      ? { ...obj.effects, liveOffsetPath: undefined, roughen: undefined, zigzag: undefined }
+      : undefined;
+    return objectToSvgElement(
+      {
+        ...livePath,
+        id: obj.id,
+        name: obj.name,
+        fill: obj.fill,
+        gradient: obj.gradient,
+        freeformGradient: obj.freeformGradient,
+        patternId: obj.patternId,
+        stroke: obj.stroke,
+        strokeGradient: obj.strokeGradient,
+        strokeWidth: obj.strokeWidth,
+        strokeDash: obj.strokeDash,
+        strokeCap: obj.strokeCap,
+        strokeJoin: obj.strokeJoin,
+        strokeAlign: obj.strokeAlign,
+        arrowStart: obj.arrowStart,
+        arrowEnd: obj.arrowEnd,
+        arrowScale: obj.arrowScale,
+        appearance: obj.appearance,
+        blendMode: obj.blendMode,
+        effects: cleanEffects,
+        opacity: obj.opacity,
+        rotation: obj.rotation,
+      },
+      symbols,
+      patterns,
+      threadLayout
+    );
+  }
+
   const bounds = getObjectBounds(obj);
   const cx = round2(bounds.x + bounds.width / 2);
   const cy = round2(bounds.y + bounds.height / 2);
@@ -121,8 +252,9 @@ function objectToSvgElement(
       : '';
   const capAttr = obj.strokeCap ? ` stroke-linecap="${obj.strokeCap}"` : '';
   const joinAttr = obj.strokeJoin ? ` stroke-linejoin="${obj.strokeJoin}"` : '';
-  const strokeAttr = obj.stroke
-    ? ` stroke="${obj.stroke}" stroke-width="${round2(obj.strokeWidth)}"${dashAttr}${capAttr}${joinAttr}`
+  const strokeVal = obj.strokeGradient ? `url(#sgrad_${obj.id})` : obj.stroke;
+  const strokeAttr = strokeVal
+    ? ` stroke="${strokeVal}" stroke-width="${round2(obj.strokeWidth)}"${dashAttr}${capAttr}${joinAttr}`
     : '';
   const opAttr = obj.opacity < 1 ? ` opacity="${round2(obj.opacity)}"` : '';
   const blendAttr =
@@ -153,7 +285,7 @@ function objectToSvgElement(
     const symDef = symbols.find((s) => s.id === obj.symbolId);
     if (!symDef) return '';
     const resolved = resolveSymbolItemsTransformed(obj, symDef);
-    const inner = resolved.map((it) => objectToSvgElement(it, symbols, patterns)).filter(Boolean).join('\n');
+    const inner = resolved.map((it) => objectToSvgElement(it, symbols, patterns, threadLayout)).filter(Boolean).join('\n');
     return `    <g id="${escapeXml(obj.name)}" data-symbol-id="${escapeXml(obj.symbolId)}"${opAttr}${blendAttr}${filterAttr}${clipAttr}${transformAttr}>\n${inner}\n    </g>`;
   }
 
@@ -206,6 +338,92 @@ function objectToSvgElement(
         ? `\n      <path fill="none"${strokeAttr} d="${pathToSvgD(convertObjectToPath(obj))}" />`
         : '';
     return `    <g id="${escapeXml(obj.name)}"${opAttr}${blendAttr}${filterAttr}${clipAttr}${transformAttr}>\n      <g clip-path="url(#meshclip_${obj.id})">\n${patchEls}\n      </g>${strokeOverlay}\n    </g>`;
+  }
+
+  // Advanced multi-fill, multi-stroke, freeform gradient, strokeAlign (inside/outside), or arrowheads
+  if (hasAdvancedAppearance(obj)) {
+    const appearance = getEffectiveAppearance(obj);
+    const d = pathToSvgD(convertObjectToPath(obj));
+    const parts: string[] = [];
+
+    const visibleStrokes = appearance.strokes.filter((s) => s.visible && (s.stroke || s.strokeGradient) && s.strokeWidth > 0);
+    const visibleFills = appearance.fills.filter((f) => f.visible && (f.fill || f.gradient || f.freeformGradient?.enabled || f.patternId));
+
+    const renderStrokeLayer = (st: (typeof visibleStrokes)[number], idx: number) => {
+      const sAlign = st.strokeAlign ?? 'center';
+      const { strokeWidthEffective, useClip } = buildStrokeAlignPaths(obj, st.strokeWidth, sAlign);
+      const sColor = st.strokeGradient
+        ? `url(#appstroke_${obj.id}_${st.id})`
+        : st.stroke ?? '#111827';
+      const sDash =
+        st.strokeDash === 'dashed'
+          ? ` stroke-dasharray="${round2(Math.max(4, st.strokeWidth * 3))} ${round2(Math.max(3, st.strokeWidth * 2))}"`
+          : st.strokeDash === 'dotted'
+          ? ` stroke-dasharray="1 ${round2(Math.max(3, st.strokeWidth * 2))}"`
+          : '';
+      const stOp = st.opacity ?? 1;
+      const sOp = stOp < 1 ? ` stroke-opacity="${round2(stOp)}"` : '';
+      const sBlend = st.blendMode !== 'normal' ? ` style="mix-blend-mode:${st.blendMode}"` : '';
+      const sClip = useClip ? ` clip-path="url(#selfclip_${obj.id})"` : '';
+      parts.push(
+        `      <path id="${escapeXml(obj.name)}_s${idx}" fill="none" stroke="${sColor}" stroke-width="${round2(strokeWidthEffective)}" stroke-linecap="${st.strokeCap ?? 'round'}" stroke-linejoin="${st.strokeJoin ?? 'round'}"${sDash}${sOp}${sBlend}${sClip} d="${d}" />`
+      );
+    };
+
+    // 1. Outside strokes sit behind fills
+    visibleStrokes.forEach((st, idx) => {
+      if (st.strokeAlign === 'outside') renderStrokeLayer(st, idx);
+    });
+
+    // 2. Fill layers stack
+    visibleFills.forEach((fl, idx) => {
+      const flOp = fl.opacity ?? 1;
+      const fOp = flOp < 1 ? ` opacity="${round2(flOp)}"` : '';
+      const fBlend = fl.blendMode !== 'normal' ? ` style="mix-blend-mode:${fl.blendMode}"` : '';
+      if (fl.freeformGradient?.enabled) {
+        const patches = generateFreeformGradientPatches(obj, fl.freeformGradient, 8);
+        const polys = patches
+          .map((patch) => {
+            const ptsStr = patch.points.map((p) => `${round2(p.x)},${round2(p.y)}`).join(' ');
+            return `        <polygon points="${ptsStr}" fill="${patch.fill}" stroke="${patch.fill}" stroke-width="0.4" />`;
+          })
+          .join('\n');
+        parts.push(`      <g clip-path="url(#selfclip_${obj.id})"${fOp}${fBlend}>\n${polys}\n      </g>`);
+      } else {
+        const fVal =
+          fl.patternId && patterns.some((p) => p.id === fl.patternId)
+            ? `url(#pat_${fl.patternId})`
+            : fl.gradient
+            ? `url(#appfill_${obj.id}_${fl.id})`
+            : fl.fill ?? 'none';
+        parts.push(
+          `      <path id="${escapeXml(obj.name)}_f${idx}" fill="${fVal}"${fillRuleAttr}${fOp}${fBlend} d="${d}" />`
+        );
+      }
+    });
+
+    // 3. Center & Inside strokes + Arrowheads sit above fills
+    visibleStrokes.forEach((st, idx) => {
+      if (st.strokeAlign !== 'outside') renderStrokeLayer(st, idx);
+      const arrows = computeObjectArrowheads(
+        obj,
+        st.strokeWidth,
+        st.arrowStart ?? 'none',
+        st.arrowEnd ?? 'none',
+        st.arrowScale ?? 1
+      );
+      const arrowColor = st.stroke ?? '#111827';
+      arrows.forEach((arr, ai) => {
+        const arrD = pointsToSvgPath(arr.points, arr.closed);
+        if (arr.filled) {
+          parts.push(`      <path id="${escapeXml(obj.name)}_arr_${idx}_${ai}" fill="${arrowColor}" d="${arrD}" />`);
+        } else {
+          parts.push(`      <path id="${escapeXml(obj.name)}_arr_${idx}_${ai}" fill="none" stroke="${arrowColor}" stroke-width="${round2(st.strokeWidth)}" stroke-linecap="round" stroke-linejoin="round" d="${arrD}" />`);
+        }
+      });
+    });
+
+    return `    <g id="${escapeXml(obj.name)}"${opAttr}${blendAttr}${filterAttr}${clipAttr}${transformAttr}>\n${parts.join('\n')}\n    </g>`;
   }
 
   const common = `id="${escapeXml(obj.name)}"${fillAttr}${fillRuleAttr}${strokeAttr}${opAttr}${blendAttr}${filterAttr}${clipAttr}${transformAttr}`;
@@ -269,7 +487,8 @@ function objectToSvgElement(
 
     if (obj.typeMode === 'area') {
       const boxW = Math.max(40, obj.boxWidth ?? 260);
-      const { lines } = wrapAreaTextLines(obj);
+      const effectiveText = threadLayout?.get(obj.id)?.displayText ?? obj.text;
+      const { lines } = wrapAreaTextLines({ ...obj, text: effectiveText });
       const anchor = obj.textAlign === 'center' ? 'middle' : obj.textAlign === 'right' ? 'end' : 'start';
       const alignAttr = anchor !== 'start' ? ` text-anchor="${anchor}"` : '';
       const tspans = lines
@@ -388,10 +607,14 @@ export function exportToSvg(
 
   const allSymbols = getDocSymbols(doc);
   const allPatterns = getDocPatterns(doc);
+  const threadLayout = computeThreadedTextLayout(doc.objects);
 
   const gradObjs = doc.objects.filter((o) => o.visible && o.gradient);
+  const strokeGradObjs = doc.objects.filter((o) => o.visible && o.strokeGradient);
+  const appGradObjs = doc.objects.filter((o) => o.visible && o.appearance);
   const fxObjs = doc.objects.filter((o) => o.visible && hasObjectEffects(o));
   const clipMasks = doc.objects.filter((o) => o.visible && o.isClipMask && o.clipGroupId);
+  const selfClipObjs = doc.objects.filter((o) => o.visible && !o.isClipMask && needsSelfClip(o));
   const meshObjs = doc.objects.filter((o) => o.visible && !o.isClipMask && o.gradientMesh);
   const croppedImgs = doc.objects.filter(
     (o) =>
@@ -404,7 +627,12 @@ export function exportToSvg(
         o.cropRect.height < 0.998)
   );
   const usedPatterns = allPatterns.filter((pat) =>
-    doc.objects.some((o) => o.visible && o.patternId === pat.id)
+    doc.objects.some(
+      (o) =>
+        o.visible &&
+        (o.patternId === pat.id ||
+          o.appearance?.fills.some((f) => f.visible && f.patternId === pat.id))
+    )
   );
   const pathTextObjs = doc.objects.filter(
     (o) => o.visible && o.type === 'text' && o.typeMode === 'onPath' && o.pathPoints && o.pathPoints.length >= 2
@@ -417,8 +645,11 @@ export function exportToSvg(
 
   if (
     gradObjs.length > 0 ||
+    strokeGradObjs.length > 0 ||
+    appGradObjs.length > 0 ||
     fxObjs.length > 0 ||
     clipMasks.length > 0 ||
+    selfClipObjs.length > 0 ||
     meshObjs.length > 0 ||
     croppedImgs.length > 0 ||
     usedPatterns.length > 0 ||
@@ -435,30 +666,28 @@ export function exportToSvg(
         );
       }
       for (const item of pat.items) {
-        const el = objectToSvgElement(item, allSymbols, []);
+        const el = objectToSvgElement(item, allSymbols, [], threadLayout);
         if (el) lines.push(el);
       }
       lines.push(`    </pattern>`);
     }
     for (const o of gradObjs) {
-      const g = o.gradient!;
-      if (g.type === 'radial') {
-        lines.push(`    <radialGradient id="grad_${o.id}" cx="50%" cy="50%" r="50%">`);
-        for (const s of g.stops) {
-          lines.push(`      <stop offset="${s.offset}%" stop-color="${s.color}" />`);
-        }
-        lines.push(`    </radialGradient>`);
-      } else {
-        const c = gradAngleToCoords(g.angle);
-        lines.push(`    <linearGradient id="grad_${o.id}" x1="${c.x1}%" y1="${c.y1}%" x2="${c.x2}%" y2="${c.y2}%">`);
-        for (const s of g.stops) {
-          lines.push(`      <stop offset="${s.offset}%" stop-color="${s.color}" />`);
-        }
-        lines.push(`    </linearGradient>`);
+      if (o.gradient) emitSvgGradientDef(`grad_${o.id}`, o.gradient, lines);
+    }
+    for (const o of strokeGradObjs) {
+      if (o.strokeGradient) emitSvgGradientDef(`sgrad_${o.id}`, o.strokeGradient, lines);
+    }
+    for (const o of appGradObjs) {
+      if (!o.appearance) continue;
+      for (const fl of o.appearance.fills) {
+        if (fl.gradient) emitSvgGradientDef(`appfill_${o.id}_${fl.id}`, fl.gradient, lines);
+      }
+      for (const st of o.appearance.strokes) {
+        if (st.strokeGradient) emitSvgGradientDef(`appstroke_${o.id}_${st.id}`, st.strokeGradient, lines);
       }
     }
     for (const o of fxObjs) {
-      lines.push(`    <filter id="fx_${o.id}" x="-30%" y="-30%" width="160%" height="160%">`);
+      lines.push(`    <filter id="fx_${o.id}" x="-40%" y="-40%" width="180%" height="180%">`);
       if (o.effects?.blur && o.effects.blur > 0) {
         lines.push(`      <feGaussianBlur stdDeviation="${round2(o.effects.blur)}" />`);
       }
@@ -468,12 +697,36 @@ export function exportToSvg(
           `      <feDropShadow dx="${round2(ds.dx)}" dy="${round2(ds.dy)}" stdDeviation="${round2(ds.blur)}" flood-color="${ds.color}" flood-opacity="${round2(ds.opacity)}" />`
         );
       }
+      if (o.effects?.outerGlow?.enabled) {
+        const og = o.effects.outerGlow;
+        lines.push(`      <feGaussianBlur in="SourceAlpha" stdDeviation="${round2(og.blur)}" result="og_blur" />`);
+        lines.push(`      <feFlood flood-color="${og.color}" flood-opacity="${round2(og.opacity)}" result="og_color" />`);
+        lines.push(`      <feComposite in="og_color" in2="og_blur" operator="in" result="og_glow" />`);
+        lines.push(`      <feMerge><feMergeNode in="og_glow" /><feMergeNode in="SourceGraphic" /></feMerge>`);
+      }
+      if (o.effects?.innerGlow?.enabled) {
+        const ig = o.effects.innerGlow;
+        lines.push(`      <feFlood flood-color="${ig.color}" flood-opacity="${round2(ig.opacity)}" result="ig_color" />`);
+        lines.push(`      <feComposite in="ig_color" in2="SourceAlpha" operator="out" result="ig_inv" />`);
+        lines.push(`      <feGaussianBlur in="ig_inv" stdDeviation="${round2(ig.blur)}" result="ig_blur" />`);
+        lines.push(`      <feComposite in="ig_blur" in2="SourceAlpha" operator="in" result="ig_clipped" />`);
+        lines.push(`      <feMerge><feMergeNode in="SourceGraphic" /><feMergeNode in="ig_clipped" /></feMerge>`);
+      }
       lines.push(`    </filter>`);
     }
     for (const mask of clipMasks) {
       const geom = objectGeometryOnlySvg(mask);
       if (geom) {
         lines.push(`    <clipPath id="clip_${mask.clipGroupId}">${geom}</clipPath>`);
+      }
+    }
+    for (const scObj of selfClipObjs) {
+      const baseGeom = hasGeometryDistortionEffects(scObj)
+        ? applyLiveGeometryEffects(scObj)
+        : scObj;
+      const geom = objectGeometryOnlySvg({ ...baseGeom, rotation: 0 });
+      if (geom) {
+        lines.push(`    <clipPath id="selfclip_${scObj.id}">${geom}</clipPath>`);
       }
     }
     for (const mo of meshObjs) {
@@ -506,12 +759,12 @@ export function exportToSvg(
   }
 
   for (const layer of doc.layers) {
-    if (!layer.visible) continue;
+    if (!isLayerEffectivelyVisible(doc.layers, layer.id)) continue;
     const layerObjs = doc.objects.filter((o) => o.layerId === layer.id);
     if (layerObjs.length === 0) continue;
     lines.push(`  <g id="${escapeXml(layer.name)}">`);
     for (const obj of layerObjs) {
-      const el = objectToSvgElement(obj, allSymbols, allPatterns);
+      const el = objectToSvgElement(obj, allSymbols, allPatterns, threadLayout);
       if (el) lines.push(el);
     }
     lines.push(`  </g>`);
@@ -1002,15 +1255,61 @@ function buildPageStream(
 
   const allSymbols = getDocSymbols(doc);
   const allPatterns = getDocPatterns(doc);
+  const threadLayout = computeThreadedTextLayout(doc.objects);
 
   const emitPdfShape = (obj: VectorObject) => {
+    if (obj.effects?.repeater?.enabled) {
+      for (const inst of generateRepeaterInstances(obj, obj.effects.repeater)) {
+        streamLines.push('q');
+        emitPdfShape(inst);
+        streamLines.push('Q');
+      }
+      return;
+    }
+    if (obj.effects?.extrude3d?.enabled) {
+      for (const face of generate3DExtrudePaths(obj, obj.effects.extrude3d)) {
+        streamLines.push('q');
+        emitPdfShape(face);
+        streamLines.push('Q');
+      }
+      return;
+    }
+    if (hasGeometryDistortionEffects(obj)) {
+      const livePath = applyLiveGeometryEffects(obj);
+      const cleanEffects = obj.effects
+        ? { ...obj.effects, liveOffsetPath: undefined, roughen: undefined, zigzag: undefined }
+        : undefined;
+      emitPdfShape({
+        ...livePath,
+        id: obj.id,
+        fill: obj.fill,
+        gradient: obj.gradient,
+        freeformGradient: obj.freeformGradient,
+        patternId: obj.patternId,
+        stroke: obj.stroke,
+        strokeGradient: obj.strokeGradient,
+        strokeWidth: obj.strokeWidth,
+        strokeDash: obj.strokeDash,
+        strokeCap: obj.strokeCap,
+        strokeJoin: obj.strokeJoin,
+        strokeAlign: obj.strokeAlign,
+        arrowStart: obj.arrowStart,
+        arrowEnd: obj.arrowEnd,
+        arrowScale: obj.arrowScale,
+        appearance: obj.appearance,
+        effects: cleanEffects,
+      });
+      return;
+    }
+
     const effectiveFill = obj.gradient?.stops[0]?.color ?? obj.fill;
     if (effectiveFill) {
       const [r, g, b] = hexToRgb01(effectiveFill);
       streamLines.push(`${round2(r)} ${round2(g)} ${round2(b)} rg`);
     }
-    if (obj.stroke) {
-      const [r, g, b] = hexToRgb01(obj.stroke);
+    const effectiveStroke = obj.strokeGradient?.stops[0]?.color ?? obj.stroke;
+    if (effectiveStroke) {
+      const [r, g, b] = hexToRgb01(effectiveStroke);
       streamLines.push(`${round2(r)} ${round2(g)} ${round2(b)} RG`);
       streamLines.push(`${round2(Math.max(0.25, obj.strokeWidth))} w`);
       if (obj.strokeDash === 'dashed') {
@@ -1093,7 +1392,7 @@ function buildPageStream(
 
     if (obj.type === 'text') {
       if (options?.outlineTextInPdf) {
-        const outlinePaths = convertTextToOutlines(obj);
+        const outlinePaths = convertTextToOutlines(obj, doc.objects);
         for (const op of outlinePaths) {
           emitPdfShape({
             ...op,
@@ -1135,7 +1434,8 @@ function buildPageStream(
         });
       } else if (obj.typeMode === 'area') {
         const boxW = Math.max(40, obj.boxWidth ?? 260);
-        const { lines } = wrapAreaTextLines(obj);
+        const effectiveText = threadLayout.get(obj.id)?.displayText ?? obj.text;
+        const { lines } = wrapAreaTextLines({ ...obj, text: effectiveText });
         for (const ln of lines) {
           const lx =
             obj.textAlign === 'center'
@@ -1227,7 +1527,90 @@ function buildPageStream(
         const useEvenOdd =
           pathObj.fillRule === 'evenodd' ||
           (pathObj.fillRule !== 'nonzero' && Boolean(pathObj.holes && pathObj.holes.length > 0));
-        const hasStroke = Boolean(obj.stroke) && obj.strokeWidth > 0;
+        const appearance = getEffectiveAppearance(obj);
+
+        if (hasAdvancedAppearance(obj)) {
+          const visibleStrokes = appearance.strokes.filter(
+            (s) => s.visible && (s.stroke || s.strokeGradient) && s.strokeWidth > 0
+          );
+          const visibleFills = appearance.fills.filter(
+            (f) => f.visible && (f.fill || f.gradient || f.freeformGradient?.enabled)
+          );
+
+          const drawPdfStrokeLayer = (st: (typeof visibleStrokes)[number]) => {
+            const sCol = st.strokeGradient?.stops[0]?.color ?? st.stroke ?? '#111827';
+            const [sr, sg, sb] = hexToRgb01(sCol);
+            const { strokeWidthEffective, useClip } = buildStrokeAlignPaths(
+              obj,
+              st.strokeWidth,
+              st.strokeAlign ?? 'center'
+            );
+            streamLines.push('q');
+            if (useClip) {
+              drawSubpath(pathObj.points, pathObj.closed);
+              streamLines.push(useEvenOdd ? 'W* n' : 'W n');
+            }
+            streamLines.push(`${round2(sr)} ${round2(sg)} ${round2(sb)} RG`);
+            streamLines.push(`${round2(Math.max(0.25, strokeWidthEffective))} w`);
+            drawSubpath(pathObj.points, pathObj.closed);
+            if (pathObj.holes) {
+              for (const hole of pathObj.holes) drawSubpath(hole, true);
+            }
+            streamLines.push('S');
+            streamLines.push('Q');
+          };
+
+          for (const st of visibleStrokes) {
+            if (st.strokeAlign === 'outside') drawPdfStrokeLayer(st);
+          }
+
+          for (const fl of visibleFills) {
+            if (fl.freeformGradient?.enabled && pathObj.points.length >= 3) {
+              streamLines.push('q');
+              drawSubpath(pathObj.points, pathObj.closed);
+              streamLines.push(useEvenOdd ? 'W* n' : 'W n');
+              for (const patch of generateFreeformGradientPatches(obj, fl.freeformGradient, 6)) {
+                const [pr, pg, pb] = hexToRgb01(patch.fill);
+                streamLines.push(`${round2(pr)} ${round2(pg)} ${round2(pb)} rg`);
+                drawSubpath(patch.points, true);
+                streamLines.push('f');
+              }
+              streamLines.push('Q');
+            } else {
+              const fc = fl.gradient?.stops[0]?.color ?? fl.fill;
+              if (fc) {
+                const [fr, fg, fb] = hexToRgb01(fc);
+                streamLines.push(`${round2(fr)} ${round2(fg)} ${round2(fb)} rg`);
+                drawSubpath(pathObj.points, pathObj.closed);
+                if (pathObj.holes) {
+                  for (const hole of pathObj.holes) drawSubpath(hole, true);
+                }
+                streamLines.push(useEvenOdd ? 'f*' : 'f');
+              }
+            }
+          }
+
+          for (const st of visibleStrokes) {
+            if (st.strokeAlign !== 'outside') drawPdfStrokeLayer(st);
+            const arrows = computeObjectArrowheads(
+              obj,
+              st.strokeWidth,
+              st.arrowStart ?? 'none',
+              st.arrowEnd ?? 'none',
+              st.arrowScale ?? 1
+            );
+            const aCol = st.stroke ?? '#111827';
+            const [ar, ag, ab] = hexToRgb01(aCol);
+            for (const arr of arrows) {
+              streamLines.push(`${round2(ar)} ${round2(ag)} ${round2(ab)} rg ${round2(ar)} ${round2(ag)} ${round2(ab)} RG ${round2(Math.max(0.5, st.strokeWidth))} w`);
+              drawSubpath(arr.points, arr.closed);
+              streamLines.push(arr.filled ? 'f' : 'S');
+            }
+          }
+          return;
+        }
+
+        const hasStroke = Boolean(effectiveStroke) && obj.strokeWidth > 0;
 
         if (obj.gradient && obj.gradient.stops.length > 0) {
           const b = getObjectBounds(obj);
@@ -1283,7 +1666,7 @@ function buildPageStream(
   };
 
   for (const layer of doc.layers) {
-    if (!layer.visible) continue;
+    if (!isLayerEffectivelyVisible(doc.layers, layer.id)) continue;
     const layerObjs = doc.objects.filter((o) => o.layerId === layer.id);
     if (layerObjs.length === 0) continue;
 

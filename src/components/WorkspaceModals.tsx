@@ -419,6 +419,7 @@ interface HelpOverviewModalProps {
   onClose: () => void;
   onOpenShortcuts: () => void;
   onOpenCommandSearch: () => void;
+  onOpenUpdates?: () => void;
 }
 
 export const HelpOverviewModal: React.FC<HelpOverviewModalProps> = ({
@@ -426,6 +427,7 @@ export const HelpOverviewModal: React.FC<HelpOverviewModalProps> = ({
   onClose,
   onOpenShortcuts,
   onOpenCommandSearch,
+  onOpenUpdates,
 }) => {
   if (!isOpen) return null;
 
@@ -488,7 +490,19 @@ export const HelpOverviewModal: React.FC<HelpOverviewModalProps> = ({
             </div>
           </div>
 
-          <div className="flex items-center justify-end gap-2 pt-1">
+          <div className="flex flex-wrap items-center justify-end gap-2 pt-1">
+            {onOpenUpdates && (
+              <button
+                type="button"
+                onClick={() => {
+                  onClose();
+                  onOpenUpdates();
+                }}
+                className="px-3 py-1.5 rounded-md bg-[#25272C] hover:bg-[#32353D] border border-[#32353D] text-[#E5E7EB]"
+              >
+                Cek Pembaruan (GitHub Release)
+              </button>
+            )}
             <button
               type="button"
               onClick={() => {

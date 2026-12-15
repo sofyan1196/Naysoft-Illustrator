@@ -161,7 +161,42 @@ export function applyPathfinder(
   const firstSelIdx = objects.findIndex((o) => selectedIds.includes(o.id));
   const newPaths: VectorPath[] = [];
 
-  if (op === 'divide') {
+  const makePathFromPoly = (poly: Polygon, styleRef: VectorObject, suffix: string, extra?: Partial<VectorPath>): VectorPath | null => {
+    const outerRing = poly[0];
+    if (!outerRing || outerRing.length < 3) return null;
+    const cleaned = ringToCurveAnchors(outerRing);
+    if (cleaned.length < 3) return null;
+    const holes = poly.slice(1).map(ringToCurveAnchors).filter((h) => h.length >= 3);
+    return {
+      id: uid('pf'),
+      type: 'path',
+      name: `${styleRef.name} (${suffix})`,
+      points: cleaned,
+      holes: holes.length > 0 ? holes : undefined,
+      fillRule: holes.length > 0 ? 'evenodd' : undefined,
+      closed: true,
+      fill: styleRef.fill,
+      gradient: styleRef.gradient ?? null,
+      stroke: styleRef.stroke,
+      strokeGradient: styleRef.strokeGradient ?? null,
+      strokeWidth: styleRef.strokeWidth,
+      strokeDash: styleRef.strokeDash,
+      strokeCap: styleRef.strokeCap,
+      strokeJoin: styleRef.strokeJoin,
+      strokeAlign: styleRef.strokeAlign,
+      blendMode: styleRef.blendMode,
+      effects: styleRef.effects,
+      opacity: styleRef.opacity,
+      rotation: 0,
+      visible: true,
+      locked: false,
+      layerId: styleRef.layerId,
+      groupId: styleRef.groupId ?? null,
+      ...extra,
+    };
+  };
+
+  if (op === 'divide' || op === 'outline') {
     let cells: Array<{ poly: Polygon; styleRef: VectorObject }> = [];
     for (const { obj, poly } of paired.slice(0, 10)) {
       if (ringAbsArea(poly[0]) < 2) continue;
@@ -197,34 +232,119 @@ export function applyPathfinder(
       cells = nextCells;
     }
 
-    for (let i = 0; i < cells.length; i++) {
-      const { poly, styleRef } = cells[i];
-      const cleaned = ringToCurveAnchors(poly[0]);
-      if (cleaned.length < 3) continue;
-      const holes = poly.slice(1).map(ringToCurveAnchors).filter((h) => h.length >= 3);
-      newPaths.push({
-        id: uid('pf'),
-        type: 'path',
-        name: `${styleRef.name} (divide ${i + 1})`,
-        points: cleaned,
-        holes: holes.length > 0 ? holes : undefined,
-        fillRule: holes.length > 0 ? 'evenodd' : undefined,
-        closed: true,
-        fill: styleRef.fill,
-        gradient: styleRef.gradient ?? null,
-        stroke: styleRef.stroke,
-        strokeWidth: styleRef.strokeWidth,
-        strokeDash: styleRef.strokeDash,
-        strokeCap: styleRef.strokeCap,
-        strokeJoin: styleRef.strokeJoin,
-        blendMode: styleRef.blendMode,
-        effects: styleRef.effects,
-        opacity: styleRef.opacity,
-        rotation: 0,
-        visible: true,
-        locked: false,
-        layerId: styleRef.layerId,
+    if (op === 'outline') {
+      // Split divided cell edges into deduplicated editable stroke segments
+      const edgeSeen = new Set<string>();
+      const outGroupId = uid('outlinegrp');
+      let edgeIdx = 0;
+      for (const { poly, styleRef } of cells) {
+        const strokeColor = styleRef.fill ?? styleRef.stroke ?? '#111827';
+        for (const ring of poly) {
+          for (let k = 0; k < ring.length - 1; k++) {
+            const a = ring[k];
+            const b = ring[k + 1];
+            if (Math.hypot(b[0] - a[0], b[1] - a[1]) < 0.5) continue;
+            const kA = `${Math.round(a[0] * 10)},${Math.round(a[1] * 10)}`;
+            const kB = `${Math.round(b[0] * 10)},${Math.round(b[1] * 10)}`;
+            const edgeKey = kA < kB ? `${kA}|${kB}` : `${kB}|${kA}`;
+            if (edgeSeen.has(edgeKey)) continue;
+            edgeSeen.add(edgeKey);
+            edgeIdx += 1;
+            newPaths.push({
+              id: uid('pf_out'),
+              type: 'path',
+              name: `${styleRef.name} Outline ${edgeIdx}`,
+              points: [
+                { x: round2(a[0]), y: round2(a[1]) },
+                { x: round2(b[0]), y: round2(b[1]) },
+              ],
+              closed: false,
+              fill: null,
+              gradient: null,
+              stroke: strokeColor,
+              strokeWidth: Math.max(1, styleRef.strokeWidth || 1.5),
+              strokeCap: 'round',
+              strokeJoin: 'round',
+              opacity: styleRef.opacity,
+              rotation: 0,
+              visible: true,
+              locked: false,
+              layerId: styleRef.layerId,
+              groupId: outGroupId,
+            });
+          }
+        }
+      }
+    } else {
+      for (let i = 0; i < cells.length; i++) {
+        const { poly, styleRef } = cells[i];
+        const built = makePathFromPoly(poly, styleRef, `divide ${i + 1}`);
+        if (built) newPaths.push(built);
+      }
+    }
+  } else if (op === 'trim' || op === 'merge') {
+    // Each object is trimmed by all objects rendered above it in Z-order
+    const trimmedPieces: Array<{ poly: Polygon; styleRef: VectorObject }> = [];
+    for (let i = 0; i < paired.length; i++) {
+      const cutters = paired.slice(i + 1).map((p) => p.poly);
+      const resPolys =
+        cutters.length > 0
+          ? polygonClipping.difference(paired[i].poly, ...cutters)
+          : [paired[i].poly];
+      for (const rp of resPolys) {
+        if (ringAbsArea(rp[0]) > 2) {
+          trimmedPieces.push({ poly: rp, styleRef: paired[i].obj });
+        }
+      }
+    }
+
+    if (op === 'merge') {
+      // Group pieces sharing the same fill color and union touching/overlapping ones
+      const byFill = new Map<string, Array<{ poly: Polygon; styleRef: VectorObject }>>();
+      for (const item of trimmedPieces) {
+        const key = (item.styleRef.fill ?? 'NONE').toUpperCase();
+        const arr = byFill.get(key) ?? [];
+        arr.push(item);
+        byFill.set(key, arr);
+      }
+      let mIdx = 0;
+      for (const [, items] of byFill) {
+        const refObj = items[0].styleRef;
+        const unioned =
+          items.length === 1
+            ? [items[0].poly]
+            : polygonClipping.union(items[0].poly, ...items.slice(1).map((x) => x.poly));
+        for (const up of unioned) {
+          if (ringAbsArea(up[0]) <= 2) continue;
+          mIdx += 1;
+          const built = makePathFromPoly(up, refObj, `merge ${mIdx}`, {
+            stroke: null,
+            strokeWidth: 0,
+          });
+          if (built) newPaths.push(built);
+        }
+      }
+    } else {
+      trimmedPieces.forEach(({ poly, styleRef }, idx) => {
+        const built = makePathFromPoly(poly, styleRef, `trim ${idx + 1}`, {
+          stroke: null,
+          strokeWidth: 0,
+        });
+        if (built) newPaths.push(built);
       });
+    }
+  } else if (op === 'crop') {
+    // Topmost shape crops all shapes underneath it (and removes areas hidden behind higher lower-layers)
+    const topPoly = paired[paired.length - 1].poly;
+    let cropIdx = 0;
+    for (let i = 0; i < paired.length - 1; i++) {
+      const intersected = polygonClipping.intersection(paired[i].poly, topPoly);
+      for (const ip of intersected) {
+        if (ringAbsArea(ip[0]) <= 2) continue;
+        cropIdx += 1;
+        const built = makePathFromPoly(ip, paired[i].obj, `crop ${cropIdx}`);
+        if (built) newPaths.push(built);
+      }
     }
   } else {
     let result: Polygon[] = [];
@@ -250,44 +370,11 @@ export function applyPathfinder(
     const styleRef =
       op === 'minus'
         ? selected[0]
-        : op === 'minusBack'
-        ? selected[selected.length - 1]
         : selected[selected.length - 1];
 
     for (let i = 0; i < result.length; i++) {
-      const outerRing = result[i][0];
-      if (!outerRing || outerRing.length < 3) continue;
-      const cleaned = ringToCurveAnchors(outerRing);
-      if (cleaned.length < 3) continue;
-
-      const holes: AnchorPoint[][] = result[i]
-        .slice(1)
-        .map(ringToCurveAnchors)
-        .filter((h) => h.length >= 3);
-
-      newPaths.push({
-        id: uid('pf'),
-        type: 'path',
-        name: `${styleRef.name} (${op})`,
-        points: cleaned,
-        holes: holes.length > 0 ? holes : undefined,
-        fillRule: holes.length > 0 ? 'evenodd' : undefined,
-        closed: true,
-        fill: styleRef.fill,
-        gradient: styleRef.gradient ?? null,
-        stroke: styleRef.stroke,
-        strokeWidth: styleRef.strokeWidth,
-        strokeDash: styleRef.strokeDash,
-        strokeCap: styleRef.strokeCap,
-        strokeJoin: styleRef.strokeJoin,
-        blendMode: styleRef.blendMode,
-        effects: styleRef.effects,
-        opacity: styleRef.opacity,
-        rotation: 0,
-        visible: true,
-        locked: false,
-        layerId: styleRef.layerId,
-      });
+      const built = makePathFromPoly(result[i], styleRef, op);
+      if (built) newPaths.push(built);
     }
   }
 
@@ -303,6 +390,133 @@ export function applyPathfinder(
     objects: nextObjects,
     newSelectedIds: newPaths.map((p) => p.id),
   };
+}
+
+/**
+ * Non-destructive Compound Shape: preserves source objects inside `compoundShape`
+ * so the Pathfinder operation can be switched live or expanded later.
+ */
+export function computeCompoundShapePath(
+  sources: VectorObject[],
+  op: PathfinderOp,
+  existing?: Partial<VectorPath>
+): VectorPath | null {
+  if (sources.length < 2) return null;
+  const sourceIds = sources.map((s) => s.id);
+  const res = applyPathfinder(sources, sourceIds, op);
+  const paths = res.objects.filter((o): o is VectorPath => o.type === 'path');
+  const styleRef = existing ?? (op === 'minus' ? sources[0] : sources[sources.length - 1]);
+
+  if (paths.length === 0) {
+    // Fallback empty shell preserving sources
+    const fallback = convertObjectToPath(sources[0]);
+    return {
+      ...fallback,
+      id: existing?.id ?? uid('cs'),
+      name: existing?.name ?? `Compound Shape (${op})`,
+      compoundShape: { op, sources },
+      rotation: 0,
+    };
+  }
+
+  const primary = paths[0];
+  const mergedHoles: AnchorPoint[][] = [
+    ...(primary.holes ?? []),
+    ...paths.slice(1).flatMap((p) => [p.points, ...(p.holes ?? [])]),
+  ];
+
+  return {
+    ...primary,
+    id: existing?.id ?? uid('cs'),
+    name: existing?.name ?? `${sources[0].name} (Compound: ${op})`,
+    holes: mergedHoles.length > 0 ? mergedHoles : undefined,
+    fillRule: mergedHoles.length > 0 ? 'evenodd' : primary.fillRule,
+    fill: styleRef.fill !== undefined ? styleRef.fill : primary.fill,
+    gradient: styleRef.gradient !== undefined ? styleRef.gradient : primary.gradient,
+    stroke: styleRef.stroke !== undefined ? styleRef.stroke : primary.stroke,
+    strokeWidth: styleRef.strokeWidth !== undefined ? styleRef.strokeWidth : primary.strokeWidth,
+    opacity: styleRef.opacity !== undefined ? styleRef.opacity : primary.opacity,
+    layerId: styleRef.layerId ?? primary.layerId,
+    groupId: styleRef.groupId ?? primary.groupId ?? null,
+    compoundShape: { op, sources },
+  };
+}
+
+export function createCompoundShape(
+  objects: VectorObject[],
+  selectedIds: string[],
+  op: PathfinderOp
+): { objects: VectorObject[]; newSelectedIds: string[] } {
+  const selected = objects.filter((o) => selectedIds.includes(o.id) && o.type !== 'text');
+  if (selected.length < 2) {
+    return { objects, newSelectedIds: selectedIds };
+  }
+  const compound = computeCompoundShapePath(selected, op);
+  if (!compound) {
+    return { objects, newSelectedIds: selectedIds };
+  }
+  const firstIdx = objects.findIndex((o) => selectedIds.includes(o.id));
+  const remaining = objects.filter((o) => !selectedIds.includes(o.id));
+  const insertAt = Math.min(remaining.length, Math.max(0, firstIdx));
+  return {
+    objects: [...remaining.slice(0, insertAt), compound, ...remaining.slice(insertAt)],
+    newSelectedIds: [compound.id],
+  };
+}
+
+export function updateCompoundShapeOp(
+  obj: VectorObject,
+  op: PathfinderOp
+): VectorObject {
+  if (!obj.compoundShape || obj.type !== 'path') return obj;
+  const recomputed = computeCompoundShapePath(obj.compoundShape.sources, op, obj);
+  return recomputed ?? obj;
+}
+
+export function expandCompoundShape(
+  objects: VectorObject[],
+  selectedIds: string[]
+): { objects: VectorObject[]; newSelectedIds: string[] } {
+  let changed = false;
+  const nextObjects: VectorObject[] = [];
+  const newSelectedIds: string[] = [];
+
+  for (const obj of objects) {
+    if (selectedIds.includes(obj.id) && obj.compoundShape) {
+      changed = true;
+      const { op, sources } = obj.compoundShape;
+      const expanded = applyPathfinder(
+        sources,
+        sources.map((s) => s.id),
+        op
+      );
+      const built = expanded.objects.map((o, idx) => ({
+        ...o,
+        id: idx === 0 ? obj.id : uid('exp_cs'),
+        layerId: obj.layerId,
+        groupId: obj.groupId ?? null,
+        fill: obj.fill,
+        gradient: obj.gradient ?? null,
+        stroke: obj.stroke,
+        strokeWidth: obj.strokeWidth,
+        opacity: obj.opacity,
+        compoundShape: null,
+      }));
+      if (built.length > 0) {
+        nextObjects.push(...built);
+        newSelectedIds.push(...built.map((b) => b.id));
+      } else {
+        const plain: VectorObject = { ...obj, compoundShape: null };
+        nextObjects.push(plain);
+        newSelectedIds.push(plain.id);
+      }
+    } else {
+      nextObjects.push(obj);
+      if (selectedIds.includes(obj.id)) newSelectedIds.push(obj.id);
+    }
+  }
+
+  return changed ? { objects: nextObjects, newSelectedIds } : { objects, newSelectedIds: selectedIds };
 }
 
 /**

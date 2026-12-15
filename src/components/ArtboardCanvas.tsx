@@ -52,6 +52,7 @@ import {
 import {
   applyOpenTypeCase,
   computePathTextGlyphPlacements,
+  computeThreadedTextLayout,
   createTextOnPathFromObject,
   getEffectiveTextDecoration,
   measureStringAdvance,
@@ -74,6 +75,26 @@ import {
   resolveSymbolItemsTransformed,
 } from '../vector/assets';
 import {
+  getGroupAncestors,
+  getGroupChainIds,
+  getObjectsInGroupTree,
+  isObjectEffectivelyLocked,
+  isObjectEffectivelyVisible,
+  resolveSelectableGroupForObject,
+} from '../vector/hierarchy';
+import {
+  applyLiveGeometryEffects,
+  buildPerspectiveGridLines,
+  buildStrokeAlignPaths,
+  computeObjectArrowheads,
+  generate3DExtrudePaths,
+  generateFreeformGradientPatches,
+  generateRepeaterInstances,
+  getEffectiveAppearance,
+  hasGeometryDistortionEffects,
+  snapPointToPerspectivePlane,
+} from '../vector/advancedEffects';
+import {
   SpatialQuadtree,
   computeViewportWorldBounds,
   cullObjectsToViewport,
@@ -87,14 +108,17 @@ import {
   BrushPreset,
   ColorSwatch,
   FreeTransformMode,
+  GradientFill,
   IccProfileInfo,
   LiquifyMode,
   PatternSwatch,
+  PerspectiveGridConfig,
   PrintSettings,
   RulerGuide,
   SmartGuide,
   SymbolDefinition,
   ToolId,
+  VectorGroup,
   VectorLayer,
   VectorObject,
   VectorPath,
@@ -110,6 +134,7 @@ interface ArtboardCanvasProps {
   showGuides: boolean;
   guidesLocked: boolean;
   layers: VectorLayer[];
+  groups?: VectorGroup[];
   objects: VectorObject[];
   selectedIds: string[];
   activeLayerId: string;
@@ -122,6 +147,9 @@ interface ArtboardCanvasProps {
   activeBrushPreset: BrushPreset;
   zoom: number;
   pan: { x: number; y: number };
+  viewRotationDeg?: number;
+  onViewRotationChange?: (deg: number) => void;
+  perspectiveGrid?: PerspectiveGridConfig;
   showGrid: boolean;
   snapToGrid: boolean;
   snapToPixel?: boolean;
@@ -183,6 +211,7 @@ interface ArtboardCanvasProps {
 type DragMode =
   | { type: 'none' }
   | { type: 'pan'; startClientX: number; startClientY: number; startPanX: number; startPanY: number }
+  | { type: 'rotateView'; startX: number; startY: number; startAngle: number; initialRotation: number }
   | { type: 'marquee'; startX: number; startY: number; currX: number; currY: number }
   | { type: 'lasso'; points: Array<{ x: number; y: number }> }
   | {
@@ -379,6 +408,7 @@ export const ArtboardCanvas: React.FC<ArtboardCanvasProps> = ({
   showGuides,
   guidesLocked,
   layers,
+  groups = [],
   objects,
   selectedIds,
   activeLayerId,
@@ -391,6 +421,9 @@ export const ArtboardCanvas: React.FC<ArtboardCanvasProps> = ({
   activeBrushPreset,
   zoom,
   pan,
+  viewRotationDeg = 0,
+  onViewRotationChange,
+  perspectiveGrid,
   showGrid,
   snapToGrid,
   snapToPixel = false,
@@ -534,19 +567,21 @@ export const ArtboardCanvas: React.FC<ArtboardCanvasProps> = ({
     p2: { x: number; y: number };
   } | null>(null);
 
-  const layerMap = useMemo(() => {
-    const m = new Map<string, VectorLayer>();
-    for (const l of layers) m.set(l.id, l);
-    return m;
-  }, [layers]);
+  const activeAb = useMemo(
+    () =>
+      artboards.find((a) => a.id === activeArtboardId) ??
+      artboards[0] ?? {
+        id: 'ab_1',
+        x: 0,
+        y: 0,
+        ...artboard,
+      },
+    [artboards, activeArtboardId, artboard]
+  );
 
   const visibleObjects = useMemo(
-    () =>
-      objects.filter((o) => {
-        const l = layerMap.get(o.layerId);
-        return o.visible && (l ? l.visible : true);
-      }),
-    [objects, layerMap]
+    () => objects.filter((o) => isObjectEffectivelyVisible(o, layers, groups)),
+    [objects, layers, groups]
   );
 
   const boundsCacheRef = useRef(new WeakMap<VectorObject, BoundingBox>());
@@ -554,10 +589,13 @@ export const ArtboardCanvas: React.FC<ArtboardCanvasProps> = ({
     () => SpatialQuadtree.fromObjects(visibleObjects, boundsCacheRef.current),
     [visibleObjects]
   );
-  const viewportWorldBounds = useMemo(
-    () => computeViewportWorldBounds(pan, zoom, containerSize.width, containerSize.height, 260),
-    [pan, zoom, containerSize.width, containerSize.height]
-  );
+  const viewportWorldBounds = useMemo(() => {
+    const pad =
+      Math.abs(viewRotationDeg % 360) > 0.1
+        ? Math.max(containerSize.width, containerSize.height) / Math.max(0.1, zoom)
+        : 260;
+    return computeViewportWorldBounds(pan, zoom, containerSize.width, containerSize.height, pad);
+  }, [pan, zoom, containerSize.width, containerSize.height, viewRotationDeg]);
   const culledVisibleObjects = useMemo(
     () => cullObjectsToViewport(visibleObjects, spatialIndex, viewportWorldBounds, selectedIds),
     [visibleObjects, spatialIndex, viewportWorldBounds, selectedIds]
@@ -622,28 +660,46 @@ export const ArtboardCanvas: React.FC<ArtboardCanvasProps> = ({
     (clientX: number, clientY: number, applySnap = false) => {
       const rect = containerRef.current?.getBoundingClientRect();
       if (!rect) return { x: 0, y: 0 };
-      const rawX = (clientX - rect.left - pan.x) / zoom;
-      const rawY = (clientY - rect.top - pan.y) / zoom;
-      const snappedX = applySnap
+      let ux = clientX - rect.left;
+      let uy = clientY - rect.top;
+      if (viewRotationDeg) {
+        const cx = containerSize.width / 2;
+        const cy = containerSize.height / 2;
+        const rad = (-viewRotationDeg * Math.PI) / 180;
+        const cos = Math.cos(rad);
+        const sin = Math.sin(rad);
+        const dx = ux - cx;
+        const dy = uy - cy;
+        ux = cx + dx * cos - dy * sin;
+        uy = cy + dx * sin + dy * cos;
+      }
+      const rawX = (ux - pan.x) / zoom;
+      const rawY = (uy - pan.y) / zoom;
+      let snappedX = applySnap
         ? snapToGrid
           ? snapVal(rawX, GRID_SIZE, true)
           : snapToPixel
           ? Math.round(rawX)
           : rawX
         : rawX;
-      const snappedY = applySnap
+      let snappedY = applySnap
         ? snapToGrid
           ? snapVal(rawY, GRID_SIZE, true)
           : snapToPixel
           ? Math.round(rawY)
           : rawY
         : rawY;
+      if (applySnap && !snapToGrid && !snapToPixel && perspectiveGrid?.enabled && perspectiveGrid.activePlane !== 'none') {
+        const snappedPersp = snapPointToPerspectivePlane(snappedX, snappedY, perspectiveGrid, activeAb.width);
+        snappedX = snappedPersp.x;
+        snappedY = snappedPersp.y;
+      }
       return {
         x: round2(snappedX),
         y: round2(snappedY),
       };
     },
-    [pan, zoom, snapToGrid, snapToPixel]
+    [pan, zoom, snapToGrid, snapToPixel, viewRotationDeg, containerSize.width, containerSize.height, perspectiveGrid, activeAb.width]
   );
 
   const fitCurvatureAnchors = (pts: AnchorPoint[], closed: boolean): AnchorPoint[] => {
@@ -757,10 +813,7 @@ export const ArtboardCanvas: React.FC<ArtboardCanvasProps> = ({
     setLiveFreeQuad(null);
   }, [selectedIds]);
 
-  const isObjectLocked = (obj: VectorObject) => {
-    const l = layerMap.get(obj.layerId);
-    return obj.locked || Boolean(l?.locked);
-  };
+  const isObjectLocked = (obj: VectorObject) => isObjectEffectivelyLocked(obj, layers, groups);
 
   const handleCanvasMouseDown = (e: React.MouseEvent) => {
     setContextMenu(null);
@@ -774,6 +827,22 @@ export const ArtboardCanvas: React.FC<ArtboardCanvasProps> = ({
         startClientY: e.clientY,
         startPanX: pan.x,
         startPanY: pan.y,
+      });
+      return;
+    }
+
+    if (activeTool === 'rotateView') {
+      const rect = containerRef.current?.getBoundingClientRect();
+      if (!rect) return;
+      const cx = rect.left + containerSize.width / 2;
+      const cy = rect.top + containerSize.height / 2;
+      const startAngle = (Math.atan2(e.clientY - cy, e.clientX - cx) * 180) / Math.PI;
+      setDrag({
+        type: 'rotateView',
+        startX: e.clientX,
+        startY: e.clientY,
+        startAngle,
+        initialRotation: viewRotationDeg,
       });
       return;
     }
@@ -1232,7 +1301,7 @@ export const ArtboardCanvas: React.FC<ArtboardCanvasProps> = ({
     }
     e.stopPropagation();
 
-    if (isolatedGroupId && obj.groupId !== isolatedGroupId) {
+    if (isolatedGroupId && !getGroupChainIds(groups, obj.groupId).includes(isolatedGroupId)) {
       return;
     }
 
@@ -1251,7 +1320,7 @@ export const ArtboardCanvas: React.FC<ArtboardCanvasProps> = ({
     if (activeTool === 'magicWand') {
       if (isObjectLocked(obj)) return;
       const pool = isolatedGroupId
-        ? objects.filter((o) => o.groupId === isolatedGroupId)
+        ? getObjectsInGroupTree(objects, groups, isolatedGroupId)
         : objects;
       const matched = findObjectsMatchingStyle(pool, obj, magicWandTolerance, layers);
       const nextSel = e.shiftKey
@@ -1313,19 +1382,21 @@ export const ArtboardCanvas: React.FC<ArtboardCanvasProps> = ({
       return;
     }
 
-    // Group-aware selection (inside Group Isolation mode, click directly selects individual member)
-    const groupSiblings =
-      obj.groupId && !isolatedGroupId
-        ? objects.filter((o) => o.groupId === obj.groupId && !isObjectLocked(o)).map((o) => o.id)
-        : [obj.id];
+    // Nested group-aware selection (inside Group Isolation mode, selects subgroup or individual member)
+    const targetGroupId = resolveSelectableGroupForObject(obj, groups, isolatedGroupId);
+    const groupSiblings = targetGroupId
+      ? getObjectsInGroupTree(objects, groups, targetGroupId)
+          .filter((o) => !isObjectLocked(o))
+          .map((o) => o.id)
+      : [obj.id];
 
     let nextSelected = selectedIds;
-    if (activeTool === 'groupSelect' || isolatedGroupId) {
+    if (activeTool === 'groupSelect') {
       if (e.shiftKey) {
         nextSelected = selectedIds.includes(obj.id)
           ? selectedIds.filter((id) => id !== obj.id)
           : [...selectedIds, obj.id];
-      } else if (!isolatedGroupId && obj.groupId && selectedIds.length === 1 && selectedIds[0] === obj.id) {
+      } else if (targetGroupId && selectedIds.length === 1 && selectedIds[0] === obj.id) {
         nextSelected = groupSiblings;
       } else if (!selectedIds.includes(obj.id) || selectedIds.length > 1) {
         nextSelected = [obj.id];
@@ -1428,6 +1499,30 @@ export const ArtboardCanvas: React.FC<ArtboardCanvasProps> = ({
       onPanChange({
         x: drag.startPanX + (e.clientX - drag.startClientX),
         y: drag.startPanY + (e.clientY - drag.startClientY),
+      });
+      return;
+    }
+
+    if (drag.type === 'rotateView') {
+      const rect = containerRef.current?.getBoundingClientRect();
+      if (!rect) return;
+      const cx = rect.left + containerSize.width / 2;
+      const cy = rect.top + containerSize.height / 2;
+      const curAngle = (Math.atan2(e.clientY - cy, e.clientX - cx) * 180) / Math.PI;
+      let delta = curAngle - drag.startAngle;
+      if (delta > 180) delta -= 360;
+      if (delta < -180) delta += 360;
+      let nextDeg = drag.initialRotation + delta;
+      if (e.shiftKey) {
+        nextDeg = Math.round(nextDeg / 15) * 15;
+      }
+      nextDeg = (((nextDeg + 180) % 360) + 360) % 360 - 180;
+      const rounded = round2(nextDeg);
+      onViewRotationChange?.(rounded);
+      setHudBadge({
+        clientX: e.clientX,
+        clientY: e.clientY,
+        label: `Rotasi Kanvas: ${Math.round(rounded)}°`,
       });
       return;
     }
@@ -2316,7 +2411,7 @@ export const ArtboardCanvas: React.FC<ArtboardCanvasProps> = ({
     if (drag.type === 'lasso') {
       if (drag.points.length >= 3) {
         const pool = isolatedGroupId
-          ? visibleObjects.filter((o) => o.groupId === isolatedGroupId)
+          ? getObjectsInGroupTree(visibleObjects, groups, isolatedGroupId)
           : visibleObjects;
         const hits = findObjectsIntersectingPolygon(pool, drag.points, layers);
         onSelectIds(hits);
@@ -2355,7 +2450,11 @@ export const ArtboardCanvas: React.FC<ArtboardCanvasProps> = ({
           .map((entry) => visibleById.get(entry.id))
           .filter(
             (o): o is VectorObject =>
-              Boolean(o && !isObjectLocked(o) && (!isolatedGroupId || o.groupId === isolatedGroupId))
+              Boolean(
+                o &&
+                  !isObjectLocked(o) &&
+                  (!isolatedGroupId || getGroupChainIds(groups, o.groupId).includes(isolatedGroupId))
+              )
           )
           .map((o) => o.id);
         onSelectIds(hits);
@@ -2636,7 +2735,7 @@ export const ArtboardCanvas: React.FC<ArtboardCanvasProps> = ({
   };
 
   const cursorClass =
-    spacePressed || activeTool === 'hand'
+    spacePressed || activeTool === 'hand' || activeTool === 'rotateView'
       ? 'cursor-grab active:cursor-grabbing'
       : activeTool === 'zoom'
       ? 'cursor-zoom-in'
@@ -2676,7 +2775,15 @@ export const ArtboardCanvas: React.FC<ArtboardCanvasProps> = ({
       : 'cursor-default';
 
   const hasEffects = (obj: VectorObject) =>
-    Boolean(obj.effects?.dropShadow?.enabled || (obj.effects?.blur && obj.effects.blur > 0));
+    Boolean(
+      obj.effects?.dropShadow?.enabled ||
+        obj.effects?.outerGlow?.enabled ||
+        obj.effects?.innerGlow?.enabled ||
+        (obj.effects?.blur && obj.effects.blur > 0)
+    );
+
+  const threadedLayout = useMemo(() => computeThreadedTextLayout(objects), [objects]);
+  const objectById = useMemo(() => new Map(objects.map((o) => [o.id, o])), [objects]);
 
   const renderMaskGeometry = (obj: VectorObject) => {
     const b = getObjectBounds(obj);
@@ -2706,7 +2813,68 @@ export const ArtboardCanvas: React.FC<ArtboardCanvasProps> = ({
     return null;
   };
 
-  const renderObject = (obj: VectorObject) => {
+  const renderVectorShapePrimitive = (
+    target: VectorObject,
+    attrs: React.SVGAttributes<SVGElement>,
+    key?: string
+  ) => {
+    if (target.type === 'rect') {
+      return (
+        <rect
+          key={key}
+          x={target.x}
+          y={target.y}
+          width={target.width}
+          height={target.height}
+          rx={target.rx}
+          {...(attrs as React.SVGAttributes<SVGRectElement>)}
+        />
+      );
+    }
+    if (target.type === 'ellipse') {
+      return (
+        <ellipse
+          key={key}
+          cx={target.cx}
+          cy={target.cy}
+          rx={target.rx}
+          ry={target.ry}
+          {...(attrs as React.SVGAttributes<SVGEllipseElement>)}
+        />
+      );
+    }
+    if (target.type === 'polygon') {
+      const pts = getPolygonVertices(
+        target.cx,
+        target.cy,
+        target.radius,
+        target.sides,
+        target.isStar,
+        target.innerRadius
+      );
+      return (
+        <polygon
+          key={key}
+          points={pts.map((p) => `${p.x},${p.y}`).join(' ')}
+          {...(attrs as React.SVGAttributes<SVGPolygonElement>)}
+        />
+      );
+    }
+    if (target.type === 'path') {
+      return (
+        <path
+          key={key}
+          d={pathToSvgD(target)}
+          fillRule={target.fillRule ?? (target.holes && target.holes.length > 0 ? 'evenodd' : undefined)}
+          {...(attrs as React.SVGAttributes<SVGPathElement>)}
+        />
+      );
+    }
+    return null;
+  };
+
+  const renderObject = (obj: VectorObject, styleIdOverride?: string): React.ReactNode => {
+    const styleId = styleIdOverride ?? obj.id;
     const b = getObjectBounds(obj);
     const cx = b.x + b.width / 2;
     const cy = b.y + b.height / 2;
@@ -2732,7 +2900,7 @@ export const ArtboardCanvas: React.FC<ArtboardCanvasProps> = ({
         : hasActivePattern
         ? `url(#pat_${obj.patternId})`
         : obj.gradient
-        ? `url(#grad_${obj.id})`
+        ? `url(#grad_${styleId})`
         : displayFillHex ?? 'none';
 
     const strokeProp = outlineMode
@@ -2741,19 +2909,23 @@ export const ArtboardCanvas: React.FC<ArtboardCanvasProps> = ({
       ? isSelected
         ? '#06B6D4'
         : 'transparent'
+      : obj.strokeGradient
+      ? `url(#sgrad_${styleId})`
       : displayStrokeHex ?? 'none';
     const strokeWidthProp = outlineMode
       ? 1 / zoom
       : isMaskObj
       ? 1.25 / zoom
-      : obj.stroke
+      : obj.stroke || obj.strokeGradient
       ? obj.strokeWidth
       : 0;
 
     const hasOverprint =
       printSettings.overprintPreview && Boolean(obj.overprintFill || obj.overprintStroke);
 
-    const dimmedByIsolation = Boolean(isolatedGroupId && obj.groupId !== isolatedGroupId);
+    const dimmedByIsolation = Boolean(
+      isolatedGroupId && !getGroupChainIds(groups, obj.groupId).includes(isolatedGroupId)
+    );
 
     const commonProps = {
       fill: fillProp,
@@ -2764,7 +2936,7 @@ export const ArtboardCanvas: React.FC<ArtboardCanvasProps> = ({
       strokeLinejoin: obj.strokeJoin ?? 'round',
       opacity: (outlineMode ? 0.95 : obj.opacity) * (dimmedByIsolation ? 0.18 : 1),
       transform,
-      filter: !outlineMode && !isMaskObj && hasEffects(obj) ? `url(#fx_${obj.id})` : undefined,
+      filter: !outlineMode && !isMaskObj && hasEffects(obj) ? `url(#fx_${styleId})` : undefined,
       clipPath: !isMaskObj && obj.clipGroupId ? `url(#clip_${obj.clipGroupId})` : undefined,
       onMouseDown: (e: React.MouseEvent) => handleObjectMouseDown(e, obj),
       onContextMenu: (e: React.MouseEvent) => {
@@ -2780,8 +2952,9 @@ export const ArtboardCanvas: React.FC<ArtboardCanvasProps> = ({
       },
       onDoubleClick: (e: React.MouseEvent) => {
         e.stopPropagation();
-        if (!isolatedGroupId && obj.groupId && obj.type !== 'text') {
-          onIsolateGroup?.(obj.groupId);
+        const nextIsoGroup = resolveSelectableGroupForObject(obj, groups, isolatedGroupId);
+        if (nextIsoGroup && obj.type !== 'text') {
+          onIsolateGroup?.(nextIsoGroup);
           onSelectIds([obj.id]);
           onNotify?.('Masuk Mode Isolasi Grup — klik ganda ruang kosong atau tekan Esc untuk keluar.');
           return;
@@ -2811,6 +2984,68 @@ export const ArtboardCanvas: React.FC<ArtboardCanvasProps> = ({
             : undefined,
       },
     };
+
+    if (!outlineMode && !isMaskObj && obj.effects?.repeater?.enabled && !styleIdOverride) {
+      const instances = generateRepeaterInstances(obj, obj.effects.repeater);
+      if (instances.length > 0) {
+        return (
+          <g
+            key={obj.id}
+            opacity={commonProps.opacity}
+            filter={commonProps.filter}
+            clipPath={commonProps.clipPath}
+            onMouseDown={commonProps.onMouseDown}
+            onContextMenu={commonProps.onContextMenu}
+            onDoubleClick={commonProps.onDoubleClick}
+            style={commonProps.style}
+          >
+            {instances.map((inst) =>
+              renderObject(
+                { ...inst, opacity: 1, clipGroupId: null, effects: undefined },
+                obj.id
+              )
+            )}
+          </g>
+        );
+      }
+    }
+
+    if (
+      !outlineMode &&
+      !isMaskObj &&
+      obj.type !== 'text' &&
+      obj.type !== 'image' &&
+      obj.type !== 'symbol' &&
+      obj.effects?.extrude3d?.enabled
+    ) {
+      const extrudeFaces = generate3DExtrudePaths(obj, obj.effects.extrude3d);
+      if (extrudeFaces.length > 0) {
+        return (
+          <g
+            key={obj.id}
+            opacity={commonProps.opacity}
+            transform={commonProps.transform}
+            filter={commonProps.filter}
+            clipPath={commonProps.clipPath}
+            onMouseDown={commonProps.onMouseDown}
+            onContextMenu={commonProps.onContextMenu}
+            onDoubleClick={commonProps.onDoubleClick}
+            style={commonProps.style}
+          >
+            {extrudeFaces.map((face) => (
+              <path
+                key={face.id}
+                d={pathToSvgD(face)}
+                fill={face.fill ? resolveDisplayHex(face.fill, obj.fillSwatchId) : 'none'}
+                stroke={face.stroke ? resolveDisplayHex(face.stroke, obj.strokeSwatchId) : 'none'}
+                strokeWidth={face.strokeWidth}
+                strokeLinejoin="round"
+              />
+            ))}
+          </g>
+        );
+      }
+    }
 
     if (
       !outlineMode &&
@@ -3166,40 +3401,11 @@ export const ArtboardCanvas: React.FC<ArtboardCanvasProps> = ({
       );
     }
 
-    if (obj.type === 'rect') {
-      return (
-        <rect
-          key={obj.id}
-          x={obj.x}
-          y={obj.y}
-          width={obj.width}
-          height={obj.height}
-          rx={obj.rx}
-          {...commonProps}
-        />
-      );
-    }
-    if (obj.type === 'ellipse') {
-      return (
-        <ellipse
-          key={obj.id}
-          cx={obj.cx}
-          cy={obj.cy}
-          rx={obj.rx}
-          ry={obj.ry}
-          {...commonProps}
-        />
-      );
-    }
-    if (obj.type === 'polygon') {
-      const pts = getPolygonVertices(obj.cx, obj.cy, obj.radius, obj.sides, obj.isStar, obj.innerRadius);
-      return (
-        <polygon
-          key={obj.id}
-          points={pts.map((p) => `${p.x},${p.y}`).join(' ')}
-          {...commonProps}
-        />
-      );
+    if (obj.type === 'rect' || obj.type === 'ellipse' || obj.type === 'polygon') {
+      // Handled by unified shape + appearance + distortion renderer below unless outline/mask
+      if (outlineMode || isMaskObj) {
+        return renderVectorShapePrimitive(obj, { ...commonProps }, obj.id);
+      }
     }
     if (obj.type === 'text') {
       const lsVal = (obj.letterSpacing ?? 0) + (obj.kerning ?? 0);
@@ -3318,9 +3524,20 @@ export const ArtboardCanvas: React.FC<ArtboardCanvasProps> = ({
       if (obj.typeMode === 'area') {
         const boxW = Math.max(40, obj.boxWidth ?? 260);
         const boxH = Math.max(30, obj.boxHeight ?? 120);
-        const { lines } = wrapAreaTextLines(obj);
-        const showFrame = isSelected || outlineMode;
+        const threadSlice = threadedLayout.get(obj.id);
+        const { lines } = wrapAreaTextLines(
+          threadSlice ? { ...obj, text: threadSlice.displayText } : obj
+        );
+        const showFrame = isSelected || outlineMode || Boolean(obj.prevThreadId || obj.nextThreadId);
         const anchor = obj.textAlign === 'center' ? 'middle' : obj.textAlign === 'right' ? 'end' : 'start';
+        const nextThreadFrame = obj.nextThreadId ? objectById.get(obj.nextThreadId) : undefined;
+        const nextFrameCenter =
+          nextThreadFrame && nextThreadFrame.type === 'text'
+            ? {
+                x: nextThreadFrame.x + 8,
+                y: nextThreadFrame.y + 16,
+              }
+            : null;
         return (
           <g
             key={obj.id}
@@ -3343,6 +3560,47 @@ export const ArtboardCanvas: React.FC<ArtboardCanvasProps> = ({
               strokeWidth={1 / zoom}
               strokeDasharray={`${4 / zoom} ${3 / zoom}`}
             />
+            {nextFrameCenter && (
+              <g className="pointer-events-none">
+                <line
+                  x1={obj.x + boxW - 6}
+                  y1={obj.y + boxH - 12}
+                  x2={nextFrameCenter.x}
+                  y2={nextFrameCenter.y}
+                  stroke="#38BDF8"
+                  strokeWidth={1.25 / zoom}
+                  strokeDasharray={`${4 / zoom} ${2 / zoom}`}
+                />
+                <circle
+                  cx={obj.x + boxW - 6}
+                  cy={obj.y + boxH - 12}
+                  r={3.2 / zoom}
+                  fill="#38BDF8"
+                />
+              </g>
+            )}
+            {threadSlice?.hasOverflow && (
+              <g className="pointer-events-none">
+                <rect
+                  x={obj.x + boxW - 12 / zoom}
+                  y={obj.y + boxH - 12 / zoom}
+                  width={10 / zoom}
+                  height={10 / zoom}
+                  fill="#EF4444"
+                  rx={1.5 / zoom}
+                />
+                <text
+                  x={obj.x + boxW - 7 / zoom}
+                  y={obj.y + boxH - 4 / zoom}
+                  textAnchor="middle"
+                  fontSize={9 / zoom}
+                  fontWeight="700"
+                  fill="#FFFFFF"
+                >
+                  +
+                </text>
+              </g>
+            )}
             <text
               fontFamily={obj.fontFamily}
               fontSize={obj.fontSize}
@@ -3420,21 +3678,154 @@ export const ArtboardCanvas: React.FC<ArtboardCanvasProps> = ({
         </text>
       );
     }
-    return (
-      <path
-        key={obj.id}
-        d={pathToSvgD(obj)}
-        fillRule={obj.fillRule ?? (obj.holes && obj.holes.length > 0 ? 'evenodd' : undefined)}
-        {...commonProps}
-      />
-    );
-  };
 
-  const activeAb = artboards.find((a) => a.id === activeArtboardId) ?? artboards[0] ?? {
-    id: 'ab_1',
-    x: 0,
-    y: 0,
-    ...artboard,
+    if (outlineMode || isMaskObj) {
+      return renderVectorShapePrimitive(obj, { ...commonProps }, obj.id);
+    }
+
+    const hasDistort = hasGeometryDistortionEffects(obj);
+    const geomTarget = hasDistort ? applyLiveGeometryEffects(obj) : obj;
+    const app = getEffectiveAppearance(obj);
+    const needsStackRenderer =
+      hasDistort ||
+      Boolean(obj.appearance && (obj.appearance.fills.length > 1 || obj.appearance.strokes.length > 1)) ||
+      app.fills.some((f) => f.visible && Boolean(f.freeformGradient?.enabled)) ||
+      app.strokes.some(
+        (s) =>
+          s.visible &&
+          (Boolean(s.strokeGradient) ||
+            (s.strokeAlign && s.strokeAlign !== 'center') ||
+            (s.arrowStart && s.arrowStart !== 'none') ||
+            (s.arrowEnd && s.arrowEnd !== 'none'))
+      );
+
+    if (!needsStackRenderer) {
+      return renderVectorShapePrimitive(geomTarget, { ...commonProps }, obj.id);
+    }
+
+    const unrotatedTarget = { ...geomTarget, rotation: 0 };
+
+    return (
+      <g
+        key={obj.id}
+        opacity={commonProps.opacity}
+        transform={transform}
+        filter={commonProps.filter}
+        clipPath={commonProps.clipPath}
+        onMouseDown={commonProps.onMouseDown}
+        onContextMenu={commonProps.onContextMenu}
+        onDoubleClick={commonProps.onDoubleClick}
+        style={commonProps.style}
+      >
+        {app.fills.length === 0 && app.strokes.length === 0 &&
+          renderVectorShapePrimitive(geomTarget, { fill: 'transparent', stroke: 'none' })}
+        {app.fills.map((fl) => {
+          if (!fl.visible) return null;
+          if (fl.freeformGradient?.enabled) {
+            const ffPatches = generateFreeformGradientPatches(unrotatedTarget, fl.freeformGradient, 9);
+            return (
+              <g
+                key={fl.id}
+                clipPath={`url(#selfclip_${styleId})`}
+                opacity={fl.opacity ?? 1}
+                style={fl.blendMode && fl.blendMode !== 'normal' ? { mixBlendMode: fl.blendMode } : undefined}
+              >
+                {ffPatches.map((patch, pIdx) => {
+                  const pHex = resolveDisplayHex(patch.fill, obj.fillSwatchId) ?? patch.fill;
+                  return (
+                    <polygon
+                      key={pIdx}
+                      points={patch.points.map((pt) => `${pt.x},${pt.y}`).join(' ')}
+                      fill={pHex}
+                      stroke={pHex}
+                      strokeWidth={0.5}
+                    />
+                  );
+                })}
+              </g>
+            );
+          }
+          const layerPat = Boolean(fl.patternId && patterns.some((p) => p.id === fl.patternId));
+          const layerFill = layerPat
+            ? `url(#pat_${fl.patternId})`
+            : fl.gradient
+            ? obj.appearance
+              ? `url(#appfill_${styleId}_${fl.id})`
+              : `url(#grad_${styleId})`
+            : fl.fill
+            ? resolveDisplayHex(fl.fill, obj.fillSwatchId)
+            : 'none';
+          return renderVectorShapePrimitive(
+            geomTarget,
+            {
+              fill: layerFill,
+              fillOpacity: fl.opacity ?? 1,
+              stroke: 'none',
+              style: fl.blendMode && fl.blendMode !== 'normal' ? { mixBlendMode: fl.blendMode } : undefined,
+            },
+            fl.id
+          );
+        })}
+        {app.strokes.map((sl) => {
+          if (!sl.visible || (!sl.stroke && !sl.strokeGradient) || sl.strokeWidth <= 0) return null;
+          const { strokeWidthEffective, useClip } = buildStrokeAlignPaths(
+            geomTarget,
+            sl.strokeWidth,
+            sl.strokeAlign ?? 'center'
+          );
+          const layerStroke = sl.strokeGradient
+            ? obj.appearance
+              ? `url(#appstroke_${styleId}_${sl.id})`
+              : `url(#sgrad_${styleId})`
+            : sl.stroke
+            ? resolveDisplayHex(sl.stroke, obj.strokeSwatchId)
+            : 'none';
+          const sDash =
+            sl.strokeDash === 'dashed'
+              ? `${Math.max(4, sl.strokeWidth * 3)} ${Math.max(3, sl.strokeWidth * 2)}`
+              : sl.strokeDash === 'dotted'
+              ? `1 ${Math.max(3, sl.strokeWidth * 2)}`
+              : undefined;
+          const strokeEl = renderVectorShapePrimitive(
+            geomTarget,
+            {
+              fill: 'none',
+              stroke: layerStroke,
+              strokeWidth: strokeWidthEffective,
+              strokeOpacity: sl.opacity ?? 1,
+              strokeDasharray: sDash,
+              strokeLinecap: sl.strokeCap ?? 'round',
+              strokeLinejoin: sl.strokeJoin ?? 'round',
+              style: sl.blendMode && sl.blendMode !== 'normal' ? { mixBlendMode: sl.blendMode } : undefined,
+            },
+            `${sl.id}_path`
+          );
+          const arrows = computeObjectArrowheads(
+            geomTarget,
+            sl.strokeWidth,
+            sl.arrowStart ?? 'none',
+            sl.arrowEnd ?? 'none',
+            sl.arrowScale ?? 1
+          );
+          return (
+            <g key={sl.id}>
+              {useClip ? <g clipPath={`url(#selfclip_${styleId})`}>{strokeEl}</g> : strokeEl}
+              {arrows.map((ah, aIdx) => (
+                <path
+                  key={`${sl.id}_ah_${aIdx}`}
+                  d={pointsToSvgPath(ah.points, ah.closed)}
+                  fill={ah.filled ? layerStroke : 'none'}
+                  stroke={ah.filled ? 'none' : layerStroke}
+                  strokeWidth={sl.strokeWidth}
+                  strokeLinecap={sl.strokeCap ?? 'round'}
+                  strokeLinejoin={sl.strokeJoin ?? 'round'}
+                />
+              ))}
+            </g>
+          );
+        })}
+      </g>
+    );
   };
 
   const rulerTicksX = useMemo(() => {
@@ -3454,6 +3845,35 @@ export const ArtboardCanvas: React.FC<ArtboardCanvasProps> = ({
   const singleSelected = selectedObjects.length === 1 ? selectedObjects[0] : null;
   const gradObjects = useMemo(
     () => culledVisibleObjects.filter((o) => Boolean(o.gradient)),
+    [culledVisibleObjects]
+  );
+  const strokeGradObjects = useMemo(
+    () => culledVisibleObjects.filter((o) => Boolean(o.strokeGradient)),
+    [culledVisibleObjects]
+  );
+  const appearanceGradDefs = useMemo(() => {
+    const defs: Array<{ id: string; grad: GradientFill }> = [];
+    for (const o of culledVisibleObjects) {
+      if (!o.appearance) continue;
+      for (const fl of o.appearance.fills) {
+        if (fl.gradient) defs.push({ id: `appfill_${o.id}_${fl.id}`, grad: fl.gradient });
+      }
+      for (const sl of o.appearance.strokes) {
+        if (sl.strokeGradient) defs.push({ id: `appstroke_${o.id}_${sl.id}`, grad: sl.strokeGradient });
+      }
+    }
+    return defs;
+  }, [culledVisibleObjects]);
+  const selfClipObjects = useMemo(
+    () =>
+      culledVisibleObjects.filter((o) => {
+        if (o.type === 'text' || o.type === 'image' || o.type === 'symbol') return false;
+        const app = getEffectiveAppearance(o);
+        return (
+          app.fills.some((f) => f.visible && Boolean(f.freeformGradient?.enabled)) ||
+          app.strokes.some((s) => s.visible && s.strokeAlign === 'inside')
+        );
+      }),
     [culledVisibleObjects]
   );
   const fxObjects = useMemo(
@@ -3484,6 +3904,26 @@ export const ArtboardCanvas: React.FC<ArtboardCanvasProps> = ({
     [culledVisibleObjects]
   );
 
+  const renderGradientDefElement = (defId: string, g: GradientFill) => {
+    if (g.type === 'radial') {
+      return (
+        <radialGradient key={defId} id={defId} cx="50%" cy="50%" r="50%">
+          {g.stops.map((s, idx) => (
+            <stop key={idx} offset={`${s.offset}%`} stopColor={resolveDisplayHex(s.color, null)} />
+          ))}
+        </radialGradient>
+      );
+    }
+    const coords = gradAngleToCoords(g.angle);
+    return (
+      <linearGradient key={defId} id={defId} {...coords}>
+        {g.stops.map((s, idx) => (
+          <stop key={idx} offset={`${s.offset}%`} stopColor={resolveDisplayHex(s.color, null)} />
+        ))}
+      </linearGradient>
+    );
+  };
+
   return (
     <div
       ref={containerRef}
@@ -3501,7 +3941,8 @@ export const ArtboardCanvas: React.FC<ArtboardCanvasProps> = ({
       onMouseDown={handleCanvasMouseDown}
       onDoubleClick={() => {
         if (isolatedGroupId) {
-          onIsolateGroup?.(null);
+          const chain = getGroupAncestors(groups, isolatedGroupId);
+          onIsolateGroup?.(chain.length > 1 ? chain[chain.length - 2].id : null);
         }
       }}
       onMouseMove={handleMouseMove}
@@ -3582,7 +4023,14 @@ export const ArtboardCanvas: React.FC<ArtboardCanvasProps> = ({
         </div>
       )}
 
-      {/* Transformed Pasteboard & Multi-Artboard Layer */}
+      {/* Transformed & Rotatable Pasteboard Layer */}
+      <div
+        style={{
+          transform: viewRotationDeg ? `rotate(${viewRotationDeg}deg)` : undefined,
+          transformOrigin: `${containerSize.width / 2}px ${containerSize.height / 2}px`,
+        }}
+        className="absolute inset-0"
+      >
       <div
         style={{
           transform: `translate(${pan.x}px, ${pan.y}px) scale(${zoom})`,
@@ -3618,42 +4066,54 @@ export const ArtboardCanvas: React.FC<ArtboardCanvasProps> = ({
                 />
               </pattern>
             )}
-            {gradObjects.map((o) => {
-              const g = o.gradient!;
-              if (g.type === 'radial') {
-                return (
-                  <radialGradient key={o.id} id={`grad_${o.id}`} cx="50%" cy="50%" r="50%">
-                    {g.stops.map((s, idx) => (
-                      <stop key={idx} offset={`${s.offset}%`} stopColor={resolveDisplayHex(s.color, null)} />
-                    ))}
-                  </radialGradient>
-                );
-              }
-              const coords = gradAngleToCoords(g.angle);
+            {gradObjects.map((o) => renderGradientDefElement(`grad_${o.id}`, o.gradient!))}
+            {strokeGradObjects.map((o) => renderGradientDefElement(`sgrad_${o.id}`, o.strokeGradient!))}
+            {appearanceGradDefs.map((entry) => renderGradientDefElement(entry.id, entry.grad))}
+            {fxObjects.map((o) => {
+              const eff = o.effects ?? {};
+              const hasBlur = Boolean(eff.blur && eff.blur > 0);
+              const hasDs = Boolean(eff.dropShadow?.enabled);
+              const hasOg = Boolean(eff.outerGlow?.enabled);
+              const hasIg = Boolean(eff.innerGlow?.enabled);
               return (
-                <linearGradient key={o.id} id={`grad_${o.id}`} {...coords}>
-                  {g.stops.map((s, idx) => (
-                    <stop key={idx} offset={`${s.offset}%`} stopColor={resolveDisplayHex(s.color, null)} />
-                  ))}
-                </linearGradient>
+                <filter key={`fx_${o.id}`} id={`fx_${o.id}`} x="-40%" y="-40%" width="180%" height="180%">
+                  {hasBlur && <feGaussianBlur in="SourceGraphic" stdDeviation={eff.blur} result="blurred" />}
+                  {hasDs && (
+                    <feDropShadow
+                      dx={eff.dropShadow!.dx}
+                      dy={eff.dropShadow!.dy}
+                      stdDeviation={eff.dropShadow!.blur}
+                      floodColor={eff.dropShadow!.color}
+                      floodOpacity={eff.dropShadow!.opacity}
+                      result="ds"
+                    />
+                  )}
+                  {hasOg && (
+                    <>
+                      <feGaussianBlur in="SourceAlpha" stdDeviation={eff.outerGlow!.blur} result="ogBlur" />
+                      <feFlood floodColor={eff.outerGlow!.color} floodOpacity={eff.outerGlow!.opacity} result="ogColor" />
+                      <feComposite in="ogColor" in2="ogBlur" operator="in" result="ogFinal" />
+                    </>
+                  )}
+                  {hasIg && (
+                    <>
+                      <feGaussianBlur in="SourceAlpha" stdDeviation={eff.innerGlow!.blur} result="igBlur" />
+                      <feComposite in="SourceAlpha" in2="igBlur" operator="out" result="igEdge" />
+                      <feFlood floodColor={eff.innerGlow!.color} floodOpacity={eff.innerGlow!.opacity} result="igColor" />
+                      <feComposite in="igColor" in2="igEdge" operator="in" result="igRaw" />
+                      <feComposite in="igRaw" in2="SourceAlpha" operator="in" result="igFinal" />
+                    </>
+                  )}
+                  {(hasOg || hasIg) && (
+                    <feMerge>
+                      {hasOg && <feMergeNode in="ogFinal" />}
+                      {hasDs ? <feMergeNode in="ds" /> : <feMergeNode in={hasBlur ? 'blurred' : 'SourceGraphic'} />}
+                      {hasIg && <feMergeNode in="igFinal" />}
+                    </feMerge>
+                  )}
+                </filter>
               );
             })}
-            {fxObjects.map((o) => (
-              <filter key={`fx_${o.id}`} id={`fx_${o.id}`} x="-35%" y="-35%" width="170%" height="170%">
-                {o.effects?.blur && o.effects.blur > 0 && (
-                  <feGaussianBlur stdDeviation={o.effects.blur} />
-                )}
-                {o.effects?.dropShadow?.enabled && (
-                  <feDropShadow
-                    dx={o.effects.dropShadow.dx}
-                    dy={o.effects.dropShadow.dy}
-                    stdDeviation={o.effects.dropShadow.blur}
-                    floodColor={o.effects.dropShadow.color}
-                    floodOpacity={o.effects.dropShadow.opacity}
-                  />
-                )}
-              </filter>
-            ))}
             {clipMaskObjects.map((mask) => (
               <clipPath key={`clip_${mask.clipGroupId}`} id={`clip_${mask.clipGroupId}`}>
                 {renderMaskGeometry(mask)}
@@ -3664,6 +4124,14 @@ export const ArtboardCanvas: React.FC<ArtboardCanvasProps> = ({
                 {renderMaskGeometry({ ...mo, rotation: 0 })}
               </clipPath>
             ))}
+            {selfClipObjects.map((so) => {
+              const target = hasGeometryDistortionEffects(so) ? applyLiveGeometryEffects(so) : so;
+              return (
+                <clipPath key={`selfclip_${so.id}`} id={`selfclip_${so.id}`}>
+                  {renderMaskGeometry({ ...target, rotation: 0 })}
+                </clipPath>
+              );
+            })}
             {patterns.map((pat) => (
               <pattern
                 key={pat.id}
@@ -3823,7 +4291,35 @@ export const ArtboardCanvas: React.FC<ArtboardCanvasProps> = ({
             );
           })}
 
-          {culledVisibleObjects.map(renderObject)}
+          {culledVisibleObjects.map((o) => renderObject(o))}
+
+          {/* Perspective Grid Overlay */}
+          {perspectiveGrid?.enabled && (
+            <g className="pointer-events-none" opacity={perspectiveGrid.opacity ?? 0.45}>
+              {buildPerspectiveGridLines(perspectiveGrid, activeAb.width, activeAb.height).map((ln, idx) => (
+                <line
+                  key={`pgrid_${idx}`}
+                  x1={ln.x1}
+                  y1={ln.y1}
+                  x2={ln.x2}
+                  y2={ln.y2}
+                  stroke={
+                    ln.plane === 'horizon'
+                      ? '#F59E0B'
+                      : ln.plane === 'left'
+                      ? '#38BDF8'
+                      : ln.plane === 'right'
+                      ? '#F97316'
+                      : ln.plane === 'vertical'
+                      ? '#A855F7'
+                      : '#10B981'
+                  }
+                  strokeWidth={(ln.plane === 'horizon' ? 1.5 : 0.9) / zoom}
+                  strokeDasharray={ln.plane === 'horizon' ? `${6 / zoom} ${4 / zoom}` : undefined}
+                />
+              ))}
+            </g>
+          )}
 
           {/* Print Production Overlays (Bleed, Safe Area, Crop Marks, Registration Marks, Color Bars) */}
           {!outlineMode &&
@@ -5401,6 +5897,7 @@ export const ArtboardCanvas: React.FC<ArtboardCanvasProps> = ({
           );
         })()}
       </div>
+      </div>
 
       {/* Right-Click Context Menu */}
       {contextMenu && (
@@ -5572,21 +6069,62 @@ export const ArtboardCanvas: React.FC<ArtboardCanvasProps> = ({
         );
       })()}
 
-      {isolatedGroupId && (
+      {isolatedGroupId && (() => {
+        const ancestors = getGroupAncestors(groups, isolatedGroupId);
+        return (
+          <div
+            onMouseDown={(e) => e.stopPropagation()}
+            className="absolute top-7 left-1/2 -translate-x-1/2 z-40 bg-[#1C1D21]/95 border border-[#FF9A00]/60 rounded-lg px-3 py-1.5 text-xs text-[#F3F4F6] shadow-xl flex items-center gap-2 whitespace-nowrap"
+          >
+            <button
+              type="button"
+              onClick={() => onIsolateGroup?.(null)}
+              className="text-[#9CA3AF] hover:text-white transition-colors"
+            >
+              Kanvas
+            </button>
+            {ancestors.map((anc, idx) => {
+              const isLast = idx === ancestors.length - 1;
+              return (
+                <React.Fragment key={anc.id}>
+                  <span className="text-[#6B7280]">&gt;</span>
+                  <button
+                    type="button"
+                    onClick={() => onIsolateGroup?.(anc.id)}
+                    className={
+                      isLast
+                        ? 'text-[#FF9A00] font-semibold'
+                        : 'text-[#D1D5DB] hover:text-white'
+                    }
+                  >
+                    {anc.name}
+                  </button>
+                </React.Fragment>
+              );
+            })}
+            <button
+              type="button"
+              onClick={() => onIsolateGroup?.(null)}
+              className="ml-1 px-2 py-0.5 rounded bg-[#25272C] hover:bg-[#32353D] border border-[#3B3F4A] text-[11px] text-white"
+            >
+              Keluar (Esc)
+            </button>
+          </div>
+        );
+      })()}
+
+      {Math.abs(viewRotationDeg) > 0.1 && (
         <div
           onMouseDown={(e) => e.stopPropagation()}
-          className="absolute top-7 left-1/2 -translate-x-1/2 z-40 bg-[#1C1D21]/95 border border-[#FF9A00]/60 rounded-lg px-3 py-1.5 text-xs text-[#F3F4F6] shadow-xl flex items-center gap-3"
+          className="absolute top-7 right-3 z-40 bg-[#1C1D21]/95 border border-[#2F80ED]/60 rounded-lg px-2.5 py-1 text-[11px] text-[#E5E7EB] shadow-xl flex items-center gap-2 whitespace-nowrap"
         >
-          <span className="text-[#FF9A00] font-semibold">Mode Isolasi Grup</span>
-          <span className="text-[11px] text-[#9CA3AF] hidden sm:inline">
-            Edit anggota grup langsung tanpa memengaruhi luar grup
-          </span>
+          <span className="font-mono-num text-[#60A5FA]">Kanvas {round2(viewRotationDeg)}°</span>
           <button
             type="button"
-            onClick={() => onIsolateGroup?.(null)}
-            className="px-2 py-0.5 rounded bg-[#25272C] hover:bg-[#32353D] border border-[#3B3F4A] text-[11px] text-white"
+            onClick={() => onViewRotationChange?.(0)}
+            className="px-1.5 py-0.5 rounded bg-[#25272C] hover:bg-[#2F80ED] text-white text-[10px]"
           >
-            Keluar Isolasi (Esc)
+            Reset 0°
           </button>
         </div>
       )}

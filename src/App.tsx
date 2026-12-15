@@ -13,6 +13,12 @@ import { PrepressModalTab, PrintSetupPreflightModal } from './components/Prepres
 import { ImageTraceModal, PatternMakerModal } from './components/AssetsTraceModal';
 import { AiVectorModal } from './components/AiVectorModal';
 import {
+  GraphToolModal,
+  MacroRecorderModal,
+  PerspectiveGridModal,
+  RecolorArtworkModal,
+} from './components/AdvancedStudioModals';
+import {
   CommandPaletteItem,
   CommandSearchModal,
   HelpOverviewModal,
@@ -36,6 +42,15 @@ import {
   PrintSignModal,
   PrintSignTab,
 } from './components/PrintSignPluginModals';
+import { UpdateModal } from './components/UpdateModal';
+import {
+  APP_VERSION,
+  DesktopInfo,
+  UpdaterState,
+  checkGitHubReleaseWeb,
+  loadSavedUpdaterRepo,
+  saveUpdaterRepo,
+} from './vector/appUpdater';
 import {
   RecoverySnapshot,
   WorkspacePayload,
@@ -74,10 +89,27 @@ import {
   DEFAULT_SWATCHES,
   applyTintToHex,
   getIccProfile,
+  recolorObjectsPalette,
   softProofHex,
   updateSwatchInDocument,
 } from './vector/colorManagement';
 import { migrateVectorDocument } from './vector/documentSerializer';
+import {
+  createNestedGroup,
+  createSublayerInList,
+  getDescendantLayerIds,
+  getGroupAncestors,
+  isObjectEffectivelyLocked,
+  isObjectEffectivelyVisible,
+  ungroupNestedSelection,
+} from './vector/hierarchy';
+import {
+  GraphConfig,
+  createMacroRecord,
+  createMacroStep,
+  generateVectorGraphObjects,
+} from './vector/graphAndMacro';
+import { createDefaultPerspectiveGrid } from './vector/advancedEffects';
 import {
   DEFAULT_PRINT_SETTINGS,
   UNIT_LABELS,
@@ -157,7 +189,12 @@ import {
   updateMeshNode,
 } from './vector/gradientMesh';
 import { buildLivePaintGroup, expandLivePaintGroup } from './vector/livePaint';
-import { applyPathfinder } from './vector/pathfinder';
+import {
+  applyPathfinder,
+  createCompoundShape,
+  expandCompoundShape,
+  updateCompoundShapeOp,
+} from './vector/pathfinder';
 import { createStarterDocument } from './vector/samples';
 import {
   AlignMode,
@@ -172,14 +209,19 @@ import {
   GraphicStyleItem,
   IccProfileInfo,
   LiquifyMode,
+  MacroActionStep,
   PathfinderOp,
   PatternSwatch,
+  PerspectiveGridConfig,
   PrintSettings,
   RulerGuide,
   StrokeWidthPoint,
   ToolId,
   VectorDocument,
+  VectorGroup,
   VectorImage,
+  VectorLayer,
+  VectorMacro,
   VectorObject,
   VectorPath,
   WarpPresetId,
@@ -259,6 +301,7 @@ const TOOL_LABELS: Record<ToolId, string> = {
   eyedropper: 'Eyedropper Tool (I) — Klik objek untuk menyalin warna & gaya',
   artboard: 'Artboard Tool (Shift+O) — Klik/seret artboard atau gambar artboard baru',
   hand: 'Hand Tool (H) — Seret untuk menggeser area kerja',
+  rotateView: 'Rotate View Tool (Shift+H) — Seret untuk memutar kanvas secara non-destruktif',
   zoom: 'Zoom Tool (Z) — Klik untuk memperbesar, Alt+Klik untuk memperkecil',
 };
 
@@ -268,12 +311,19 @@ const STORAGE_KEY = 'vektorai_workspace_v1';
 const BRUSH_STORAGE_KEY = 'vektorai_custom_brushes_v1';
 const WIDTH_PROFILE_STORAGE_KEY = 'vektorai_custom_width_profiles_v1';
 const FONT_STORAGE_KEY = 'vektorai_custom_fonts_v1';
+const MACRO_STORAGE_KEY = 'vektorai_macros_v1';
 
 export interface HistoryEntry {
   id: string;
   label: string;
   timestamp: number;
   objects: VectorObject[];
+  layers: VectorLayer[];
+  groups: VectorGroup[];
+  artboards: ArtboardItem[];
+  activeArtboardId?: string;
+  guides: RulerGuide[];
+  swatches: ColorSwatch[];
 }
 
 interface HistoryState {
@@ -281,9 +331,44 @@ interface HistoryState {
   idx: number;
 }
 
-function createInitialHistory(objects: VectorObject[], label = 'Buka Dokumen'): HistoryState {
+function createInitialHistory(docOrObjects: VectorDocument | VectorObject[], label = 'Buka Dokumen'): HistoryState {
+  if (Array.isArray(docOrObjects)) {
+    return {
+      stack: [
+        {
+          id: uid('hist'),
+          label,
+          timestamp: Date.now(),
+          objects: docOrObjects,
+          layers: [],
+          groups: [],
+          artboards: [],
+          guides: [],
+          swatches: [],
+        },
+      ],
+      idx: 0,
+    };
+  }
+  const abs =
+    docOrObjects.artboards && docOrObjects.artboards.length > 0
+      ? docOrObjects.artboards
+      : [{ id: docOrObjects.activeArtboardId ?? 'ab_1', x: 0, y: 0, ...docOrObjects.artboard }];
   return {
-    stack: [{ id: uid('hist'), label, timestamp: Date.now(), objects }],
+    stack: [
+      {
+        id: uid('hist'),
+        label,
+        timestamp: Date.now(),
+        objects: docOrObjects.objects,
+        layers: docOrObjects.layers,
+        groups: docOrObjects.groups ?? [],
+        artboards: abs,
+        activeArtboardId: docOrObjects.activeArtboardId ?? abs[0]?.id,
+        guides: docOrObjects.guides ?? [],
+        swatches: docOrObjects.swatches ?? DEFAULT_SWATCHES,
+      },
+    ],
     idx: 0,
   };
 }
@@ -319,7 +404,7 @@ export default function App() {
   const [histories, setHistories] = useState<Record<string, HistoryState>>(() => {
     const init: Record<string, HistoryState> = {};
     for (const d of savedWorkspace.documents) {
-      init[d.id] = createInitialHistory(d.objects);
+      init[d.id] = createInitialHistory(d);
     }
     return init;
   });
@@ -351,7 +436,7 @@ export default function App() {
   const showGuides = doc.showGuides ?? true;
   const guidesLocked = doc.guidesLocked ?? false;
 
-  const activeHist = histories[doc.id] ?? createInitialHistory(doc.objects);
+  const activeHist = histories[doc.id] ?? createInitialHistory(doc);
 
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
   const [selectedAnchor, setSelectedAnchor] = useState<{ objectId: string; pointIdx: number } | null>(
@@ -359,6 +444,25 @@ export default function App() {
   );
   const [selectedAnchors, setSelectedAnchors] = useState<Array<{ objectId: string; pointIdx: number }>>([]);
   const [isolatedGroupId, setIsolatedGroupId] = useState<string | null>(null);
+  const [viewRotationDeg, setViewRotationDeg] = useState<number>(0);
+  const [recolorModalOpen, setRecolorModalOpen] = useState(false);
+  const [graphModalOpen, setGraphModalOpen] = useState(false);
+  const [macroModalOpen, setMacroModalOpen] = useState(false);
+  const [perspectiveGridModalOpen, setPerspectiveGridModalOpen] = useState(false);
+  const [macros, setMacros] = useState<VectorMacro[]>(() => {
+    try {
+      const raw = localStorage.getItem(MACRO_STORAGE_KEY);
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (Array.isArray(parsed)) return parsed;
+      }
+    } catch {
+      // Ignore storage error
+    }
+    return [];
+  });
+  const [isRecordingMacro, setIsRecordingMacro] = useState(false);
+  const [recordingSteps, setRecordingSteps] = useState<MacroActionStep[]>([]);
   const [magicWandTolerance, setMagicWandTolerance] = useState<number>(32);
   const [clipboard, setClipboard] = useState<VectorObject[]>([]);
   const [activeLayerId, setActiveLayerId] = useState<string>(
@@ -507,6 +611,117 @@ export default function App() {
     activeDocId,
   });
   latestStateRef.current = { documents, activeDocId };
+
+  // Desktop / GitHub Release Auto-Updater state
+  const [updateModalOpen, setUpdateModalOpen] = useState(false);
+  const [desktopInfo, setDesktopInfo] = useState<DesktopInfo | null>(null);
+  const [updaterRepo, setUpdaterRepo] = useState<{ owner: string; repo: string }>(loadSavedUpdaterRepo);
+  const [updaterState, setUpdaterState] = useState<UpdaterState>({
+    status: 'idle',
+    currentVersion: APP_VERSION,
+  });
+
+  useEffect(() => {
+    const bridge = typeof window !== 'undefined' ? window.vektorDesktop : undefined;
+    if (!bridge) return;
+    let active = true;
+    bridge
+      .getInfo()
+      .then((info) => {
+        if (!active) return;
+        setDesktopInfo(info);
+        if (info.repoOwner && info.repoName) {
+          setUpdaterRepo({ owner: info.repoOwner, repo: info.repoName });
+        }
+        if (info.updaterState) {
+          setUpdaterState(info.updaterState);
+        } else {
+          setUpdaterState((prev) => ({ ...prev, currentVersion: info.version, canAutoUpdate: info.canAutoUpdate }));
+        }
+      })
+      .catch(() => {});
+
+    const unsub = bridge.onUpdaterStatus((nextState) => {
+      if (!active) return;
+      setUpdaterState(nextState);
+    });
+    return () => {
+      active = false;
+      unsub();
+    };
+  }, []);
+
+  const handleOpenExternalUrl = useCallback((rawUrl: string) => {
+    try {
+      const parsed = new URL(rawUrl);
+      if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') return;
+      if (typeof window !== 'undefined' && window.vektorDesktop?.openExternal) {
+        void window.vektorDesktop.openExternal(parsed.toString());
+        return;
+      }
+      const a = document.createElement('a');
+      a.href = parsed.toString();
+      a.target = '_blank';
+      a.rel = 'noopener noreferrer';
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+    } catch {
+      // ignore invalid URL
+    }
+  }, []);
+
+  const handleCheckForUpdates = useCallback(async () => {
+    const bridge = typeof window !== 'undefined' ? window.vektorDesktop : undefined;
+    if (bridge) {
+      setUpdaterState((prev) => ({ ...prev, status: 'checking', error: undefined }));
+      const res = await bridge.checkForUpdates();
+      setUpdaterState(res);
+      return;
+    }
+    setUpdaterState((prev) => ({ ...prev, status: 'checking', error: undefined }));
+    const res = await checkGitHubReleaseWeb(updaterRepo.owner, updaterRepo.repo, APP_VERSION);
+    setUpdaterState(res);
+  }, [updaterRepo]);
+
+  const handleDownloadUpdate = useCallback(async () => {
+    const bridge = typeof window !== 'undefined' ? window.vektorDesktop : undefined;
+    if (bridge) {
+      const res = await bridge.downloadUpdate();
+      setUpdaterState(res);
+      return;
+    }
+    const target =
+      updaterState.downloadUrl ||
+      updaterState.releaseUrl ||
+      `https://github.com/${updaterRepo.owner}/${updaterRepo.repo}/releases/latest`;
+    handleOpenExternalUrl(target);
+  }, [updaterRepo, updaterState.downloadUrl, updaterState.releaseUrl, handleOpenExternalUrl]);
+
+  const handleQuitAndInstall = useCallback(async () => {
+    if (typeof window !== 'undefined' && window.vektorDesktop?.quitAndInstall) {
+      await window.vektorDesktop.quitAndInstall();
+    }
+  }, []);
+
+  const handleChangeUpdaterRepo = useCallback(
+    async (owner: string, repo: string) => {
+      const saved = saveUpdaterRepo(owner, repo);
+      setUpdaterRepo(saved);
+      const bridge = typeof window !== 'undefined' ? window.vektorDesktop : undefined;
+      if (bridge) {
+        await bridge.setRepo(saved.owner, saved.repo);
+        setUpdaterState((prev) => ({ ...prev, status: 'checking', error: undefined }));
+        const res = await bridge.checkForUpdates();
+        setUpdaterState(res);
+      } else {
+        setUpdaterState((prev) => ({ ...prev, status: 'checking', error: undefined }));
+        const res = await checkGitHubReleaseWeb(saved.owner, saved.repo, APP_VERSION);
+        setUpdaterState(res);
+      }
+    },
+    []
+  );
 
   // Firebase Auth subscription & Cloud Profile sync
   useEffect(() => {
@@ -717,7 +932,7 @@ export default function App() {
             setActiveDocId(idbSaved.activeDocId);
             const nextHist: Record<string, HistoryState> = {};
             for (const d of idbSaved.documents) {
-              nextHist[d.id] = createInitialHistory(d.objects);
+              nextHist[d.id] = createInitialHistory(d);
             }
             setHistories(nextHist);
           }
@@ -803,6 +1018,22 @@ export default function App() {
     if (!stillValid) setSelectedMeshNodeId(null);
   }, [doc.objects, selectedIds, selectedMeshNodeId]);
 
+  useEffect(() => {
+    try {
+      localStorage.setItem(MACRO_STORAGE_KEY, JSON.stringify(macros));
+    } catch {
+      // Ignore quota errors
+    }
+  }, [macros]);
+
+  const appendMacroStep = useCallback(
+    (type: MacroActionStep['type'], label: string, payload?: Record<string, unknown>) => {
+      if (!isRecordingMacro) return;
+      setRecordingSteps((prev) => [...prev, createMacroStep(type, label, payload)]);
+    },
+    [isRecordingMacro]
+  );
+
   const updateActiveDoc = useCallback(
     (updater: (d: VectorDocument) => VectorDocument) => {
       setDocuments((prev) => prev.map((d) => (d.id === doc.id ? updater(d) : d)));
@@ -810,14 +1041,75 @@ export default function App() {
     [doc.id]
   );
 
-  const commitObjects = useCallback(
-    (nextObjects: VectorObject[], nextSelected?: string[], historyLabel = 'Edit Kanvas') => {
-      const synced = recomputeBlends(nextObjects);
-      updateActiveDoc((d) => ({ ...d, objects: synced }));
-      if (collabClientRef.current && !isApplyingRemoteRef.current) {
-        const delta = computeObjectDelta(doc.objects, synced);
+  const commitDocumentSnapshot = useCallback(
+    (
+      patch: {
+        objects?: VectorObject[];
+        layers?: VectorLayer[];
+        groups?: VectorGroup[];
+        artboards?: ArtboardItem[];
+        activeArtboardId?: string;
+        artboard?: Artboard;
+        guides?: RulerGuide[];
+        swatches?: ColorSwatch[];
+        symbols?: VectorDocument['symbols'];
+        patterns?: VectorDocument['patterns'];
+      },
+      historyLabel = 'Edit Dokumen',
+      nextSelected?: string[]
+    ) => {
+      const curDoc = docRef.current;
+      const nextObjects =
+        patch.objects !== undefined ? recomputeBlends(patch.objects) : curDoc.objects;
+      const nextLayers = patch.layers !== undefined ? patch.layers : curDoc.layers;
+      const nextGroups = patch.groups !== undefined ? patch.groups : curDoc.groups ?? [];
+      const nextArtboards =
+        patch.artboards !== undefined
+          ? patch.artboards
+          : curDoc.artboards && curDoc.artboards.length > 0
+          ? curDoc.artboards
+          : [{ id: curDoc.activeArtboardId ?? 'ab_1', x: 0, y: 0, ...curDoc.artboard }];
+      const nextActiveAbId =
+        patch.activeArtboardId !== undefined
+          ? patch.activeArtboardId
+          : curDoc.activeArtboardId ?? nextArtboards[0]?.id;
+      const activeAb =
+        nextArtboards.find((ab) => ab.id === nextActiveAbId) ?? nextArtboards[0];
+      const nextArtboard: Artboard =
+        patch.artboard !== undefined
+          ? patch.artboard
+          : activeAb
+          ? {
+              name: activeAb.name,
+              width: activeAb.width,
+              height: activeAb.height,
+              background: activeAb.background,
+            }
+          : curDoc.artboard;
+      const nextGuides = patch.guides !== undefined ? patch.guides : curDoc.guides ?? [];
+      const nextSwatches =
+        patch.swatches !== undefined ? patch.swatches : curDoc.swatches ?? DEFAULT_SWATCHES;
+
+      const updatedDoc: VectorDocument = {
+        ...curDoc,
+        objects: nextObjects,
+        layers: nextLayers,
+        groups: nextGroups,
+        artboards: nextArtboards,
+        activeArtboardId: nextActiveAbId,
+        artboard: nextArtboard,
+        guides: nextGuides,
+        swatches: nextSwatches,
+        symbols: patch.symbols !== undefined ? patch.symbols : curDoc.symbols,
+        patterns: patch.patterns !== undefined ? patch.patterns : curDoc.patterns,
+      };
+
+      setDocuments((prev) => prev.map((d) => (d.id === curDoc.id ? updatedDoc : d)));
+
+      if (collabClientRef.current && !isApplyingRemoteRef.current && patch.objects !== undefined) {
+        const delta = computeObjectDelta(curDoc.objects, nextObjects);
         const orderChanged =
-          delta.orderIds.join(',') !== doc.objects.map((o) => o.id).join(',');
+          delta.orderIds.join(',') !== curDoc.objects.map((o) => o.id).join(',');
         if (delta.upserts.length > 0 || delta.deletes.length > 0 || orderChanged) {
           collabClientRef.current.sendDelta({
             upserts: delta.upserts,
@@ -826,45 +1118,67 @@ export default function App() {
           });
         }
       }
+
       setHistories((prev) => {
-        const cur = prev[doc.id] ?? createInitialHistory(doc.objects);
-        const sliced = cur.stack.slice(0, cur.idx + 1);
+        const curHist = prev[curDoc.id] ?? createInitialHistory(curDoc);
+        const sliced = curHist.stack.slice(0, curHist.idx + 1);
         const entry: HistoryEntry = {
           id: uid('hist'),
           label: historyLabel,
           timestamp: Date.now(),
-          objects: synced,
+          objects: nextObjects,
+          layers: nextLayers,
+          groups: nextGroups,
+          artboards: nextArtboards,
+          activeArtboardId: nextActiveAbId,
+          guides: nextGuides,
+          swatches: nextSwatches,
         };
         const nextStack = [...sliced, entry].slice(-historyDepth);
         return {
           ...prev,
-          [doc.id]: { stack: nextStack, idx: nextStack.length - 1 },
+          [curDoc.id]: { stack: nextStack, idx: nextStack.length - 1 },
         };
       });
+
       commitCounterRef.current += 1;
       if (commitCounterRef.current % 15 === 0) {
-        const nextDocs = documents.map((d) => (d.id === doc.id ? { ...d, objects: synced } : d));
-        void saveRecoverySnapshot(nextDocs, doc.id, 'auto');
+        const nextDocs = latestStateRef.current.documents.map((d) =>
+          d.id === curDoc.id ? updatedDoc : d
+        );
+        void saveRecoverySnapshot(nextDocs, curDoc.id, 'auto');
       }
+
       if (
+        patch.objects !== undefined &&
         powerDuplicateSeedRef.current &&
         powerDuplicateSeedRef.current.ids.length > 0 &&
-        powerDuplicateSeedRef.current.ids.every((id) => nextSelected?.includes(id) ?? selectedIdsRef.current.includes(id))
+        powerDuplicateSeedRef.current.ids.every(
+          (id) => nextSelected?.includes(id) ?? selectedIdsRef.current.includes(id)
+        )
       ) {
         const computed = computeSelectionDelta(
           powerDuplicateSeedRef.current.baseObjects,
-          synced,
+          nextObjects,
           powerDuplicateSeedRef.current.ids
         );
         if (computed) {
           powerDuplicateDeltaRef.current = computed;
         }
       }
+
       if (nextSelected !== undefined) {
         setSelectedIds(nextSelected);
       }
     },
-    [doc.id, doc.objects, documents, historyDepth, updateActiveDoc]
+    [historyDepth]
+  );
+
+  const commitObjects = useCallback(
+    (nextObjects: VectorObject[], nextSelected?: string[], historyLabel = 'Edit Kanvas') => {
+      commitDocumentSnapshot({ objects: nextObjects }, historyLabel, nextSelected);
+    },
+    [commitDocumentSnapshot]
   );
 
   const previewObjects = useCallback(
@@ -878,9 +1192,39 @@ export default function App() {
   const handleJumpToHistory = useCallback(
     (targetIdx: number) => {
       if (targetIdx < 0 || targetIdx >= activeHist.stack.length) return;
-      const restored = activeHist.stack[targetIdx].objects;
+      const snap = activeHist.stack[targetIdx];
+      const restored = snap.objects;
       setHistories((prev) => ({ ...prev, [doc.id]: { ...activeHist, idx: targetIdx } }));
-      updateActiveDoc((d) => ({ ...d, objects: restored }));
+      updateActiveDoc((d) => {
+        const nextAbs = snap.artboards && snap.artboards.length > 0 ? snap.artboards : d.artboards;
+        const nextActiveAbId = snap.activeArtboardId ?? d.activeArtboardId;
+        const matchedAb = nextAbs?.find((ab) => ab.id === nextActiveAbId) ?? nextAbs?.[0];
+        return {
+          ...d,
+          objects: restored,
+          layers: snap.layers && snap.layers.length > 0 ? snap.layers : d.layers,
+          groups: snap.groups ?? d.groups ?? [],
+          artboards: nextAbs,
+          activeArtboardId: nextActiveAbId,
+          artboard: matchedAb
+            ? {
+                name: matchedAb.name,
+                width: matchedAb.width,
+                height: matchedAb.height,
+                background: matchedAb.background,
+              }
+            : d.artboard,
+          guides: snap.guides ?? d.guides,
+          swatches: snap.swatches && snap.swatches.length > 0 ? snap.swatches : d.swatches,
+        };
+      });
+      if (
+        isolatedGroupId &&
+        !(snap.groups ?? []).some((g) => g.id === isolatedGroupId) &&
+        !restored.some((o) => o.groupId === isolatedGroupId)
+      ) {
+        setIsolatedGroupId(null);
+      }
       if (collabClientRef.current && !isApplyingRemoteRef.current) {
         const delta = computeObjectDelta(doc.objects, restored);
         collabClientRef.current.sendDelta({
@@ -893,7 +1237,7 @@ export default function App() {
       setSelectedAnchor(null);
       setSelectedAnchors([]);
     },
-    [activeHist, doc.id, doc.objects, updateActiveDoc]
+    [activeHist, doc.id, doc.objects, isolatedGroupId, updateActiveDoc]
   );
 
   const handleUndo = useCallback(() => {
@@ -909,7 +1253,7 @@ export default function App() {
   const handleDeleteSelected = useCallback(() => {
     if (selectedIds.length === 0) return;
     const next = doc.objects.filter((o) => !selectedIds.includes(o.id));
-    commitObjects(next, []);
+    commitObjects(next, [], 'Hapus Objek');
   }, [doc.objects, selectedIds, commitObjects]);
 
   const handleDuplicateSelected = useCallback(() => {
@@ -925,7 +1269,8 @@ export default function App() {
       const res = applyPowerDuplicateDelta(doc.objects, selectedIds, powerDuplicateDeltaRef.current);
       if (res.newIds.length > 0) {
         powerDuplicateSeedRef.current = { ids: res.newIds, baseObjects: res.objects };
-        commitObjects(res.objects, res.newIds);
+        commitObjects(res.objects, res.newIds, 'Power Duplicate');
+        appendMacroStep('duplicate', 'Duplikat Seleksi');
         setNoticeBanner('Power Duplicate diterapkan!');
         return;
       }
@@ -948,25 +1293,44 @@ export default function App() {
     const nextObjects = [...doc.objects, ...clones];
     powerDuplicateDeltaRef.current = null;
     powerDuplicateSeedRef.current = { ids: newIds, baseObjects: nextObjects };
-    commitObjects(nextObjects, newIds);
-  }, [doc.objects, selectedIds, commitObjects]);
+    commitObjects(nextObjects, newIds, 'Duplikat Objek');
+    appendMacroStep('duplicate', 'Duplikat Seleksi');
+  }, [doc.objects, selectedIds, commitObjects, appendMacroStep]);
 
   const handleGroupSelected = useCallback(() => {
     if (selectedIds.length < 2) return;
-    const gid = uid('grp');
-    const next = doc.objects.map((o) =>
-      selectedIds.includes(o.id) ? { ...o, groupId: gid } : o
+    const res = createNestedGroup(
+      doc.objects,
+      doc.groups ?? [],
+      selectedIds,
+      activeLayerId,
+      isolatedGroupId
     );
-    commitObjects(next);
-  }, [doc.objects, selectedIds, commitObjects]);
+    if (res.newGroupId) {
+      commitDocumentSnapshot(
+        { objects: res.objects, groups: res.groups },
+        'Grup Objek (Bertingkat)'
+      );
+      setNoticeBanner('Objek digabung ke dalam Grup Bertingkat.');
+    }
+  }, [doc.objects, doc.groups, selectedIds, activeLayerId, isolatedGroupId, commitDocumentSnapshot]);
 
   const handleUngroupSelected = useCallback(() => {
     if (selectedIds.length === 0) return;
-    const next = doc.objects.map((o) =>
-      selectedIds.includes(o.id) ? { ...o, groupId: null } : o
+    const res = ungroupNestedSelection(
+      doc.objects,
+      doc.groups ?? [],
+      selectedIds,
+      isolatedGroupId
     );
-    commitObjects(next);
-  }, [doc.objects, selectedIds, commitObjects]);
+    if (res.dissolvedGroupIds.length > 0) {
+      commitDocumentSnapshot(
+        { objects: res.objects, groups: res.groups },
+        'Lepas Grup'
+      );
+      setNoticeBanner('1 tingkat grup dilepaskan.');
+    }
+  }, [doc.objects, doc.groups, selectedIds, isolatedGroupId, commitDocumentSnapshot]);
 
   const handleConvertToPath = useCallback(() => {
     if (selectedIds.length === 0) return;
@@ -978,14 +1342,14 @@ export default function App() {
         return [o];
       }
       if (o.type === 'text') {
-        const glyphs = convertTextToOutlines(o);
+        const glyphs = convertTextToOutlines(o, doc.objects);
         glyphs.forEach((g) => newIds.push(g.id));
         return glyphs;
       }
       newIds.push(o.id);
       return [convertObjectToPath(o)];
     });
-    commitObjects(next, newIds);
+    commitObjects(next, newIds, 'Konversi ke Path');
   }, [doc.objects, selectedIds, commitObjects]);
 
   const handleConvertTextToOutlines = useCallback(() => {
@@ -996,11 +1360,11 @@ export default function App() {
     const newIds: string[] = [];
     const next = doc.objects.flatMap((o) => {
       if (!selectedIds.includes(o.id) || o.type !== 'text') return [o];
-      const glyphs = convertTextToOutlines(o);
+      const glyphs = convertTextToOutlines(o, doc.objects);
       glyphs.forEach((g) => newIds.push(g.id));
       return glyphs;
     });
-    commitObjects(next, newIds);
+    commitObjects(next, newIds, 'Teks ke Kurva (Outlines)');
     setNoticeBanner(
       `${textTargets.length} teks dikonversi menjadi ${newIds.length} path kurva (Outlines).`
     );
@@ -1077,7 +1441,8 @@ export default function App() {
           op,
         }).then(({ payload }) => {
           if (payload.result.objects !== doc.objects) {
-            commitObjects(payload.result.objects, payload.result.newSelectedIds);
+            commitObjects(payload.result.objects, payload.result.newSelectedIds, `Pathfinder: ${op}`);
+            appendMacroStep('pathfinder', `Pathfinder: ${op}`, { op });
           }
         });
         return;
@@ -1085,18 +1450,20 @@ export default function App() {
 
       const res = applyPathfinder(doc.objects, selectedIds, op);
       if (res.objects !== doc.objects) {
-        commitObjects(res.objects, res.newSelectedIds);
+        commitObjects(res.objects, res.newSelectedIds, `Pathfinder: ${op}`);
+        appendMacroStep('pathfinder', `Pathfinder: ${op}`, { op });
       }
     },
-    [doc.objects, selectedIds, commitObjects]
+    [doc.objects, selectedIds, commitObjects, appendMacroStep]
   );
 
   const handleArrange = useCallback(
     (mode: ArrangeMode) => {
       if (selectedIds.length === 0) return;
-      commitObjects(arrangeObjects(doc.objects, selectedIds, mode));
+      commitObjects(arrangeObjects(doc.objects, selectedIds, mode), undefined, `Urutan: ${mode}`);
+      appendMacroStep('arrange', `Urutan Z: ${mode}`, { mode });
     },
-    [doc.objects, selectedIds, commitObjects]
+    [doc.objects, selectedIds, commitObjects, appendMacroStep]
   );
 
   const handleMakeClippingMask = useCallback(() => {
@@ -1167,9 +1534,10 @@ export default function App() {
               height: activeArtboardItem.height,
             }
           : undefined;
-      commitObjects(alignObjects(doc.objects, selectedIds, mode, activeArtboardItem, refBox));
+      commitObjects(alignObjects(doc.objects, selectedIds, mode, activeArtboardItem, refBox), undefined, `Rata: ${mode}`);
+      appendMacroStep('align', `Rata: ${mode}`, { mode });
     },
-    [doc.objects, activeArtboardItem, selectedIds, commitObjects]
+    [doc.objects, activeArtboardItem, selectedIds, commitObjects, appendMacroStep]
   );
 
   const handleDistribute = useCallback(
@@ -1184,7 +1552,7 @@ export default function App() {
         fixedSpacingPx
       );
       if (next !== doc.objects) {
-        commitObjects(next);
+        commitObjects(next, undefined, `Distribusi: ${mode}`);
         setNoticeBanner('Objek didistribusikan merata.');
       }
     },
@@ -1195,10 +1563,11 @@ export default function App() {
     (options: TransformEachOptions) => {
       if (selectedIds.length === 0) return;
       const res = transformEachObjects(doc.objects, selectedIds, options);
-      commitObjects(res.objects, res.selectedIds);
+      commitObjects(res.objects, res.selectedIds, options.copy ? 'Salin Transform Each' : 'Transform Each');
+      appendMacroStep('transform', 'Transform Each', options as unknown as Record<string, unknown>);
       setNoticeBanner(options.copy ? 'Salinan Transform Each dibuat.' : 'Transform Each diterapkan.');
     },
-    [doc.objects, selectedIds, commitObjects]
+    [doc.objects, selectedIds, commitObjects, appendMacroStep]
   );
 
   const handleGenerateContour = useCallback(
@@ -1221,7 +1590,7 @@ export default function App() {
       if (created.length > 0) {
         const nextObjects =
           direction === 'outward' ? [...created, ...doc.objects] : [...doc.objects, ...created];
-        commitObjects(nextObjects, created.map((c) => c.id));
+        commitObjects(nextObjects, created.map((c) => c.id), 'Buat Kontur Konsentris');
         setNoticeBanner(`${created.length} lapis kontur konsentris dibuat.`);
       }
     },
@@ -1231,9 +1600,10 @@ export default function App() {
   const handleFlipSelected = useCallback(
     (axis: 'horizontal' | 'vertical') => {
       if (selectedIds.length === 0) return;
-      commitObjects(flipObjects(doc.objects, selectedIds, axis));
+      commitObjects(flipObjects(doc.objects, selectedIds, axis), undefined, `Balik ${axis}`);
+      appendMacroStep('transform', `Balik ${axis}`, { flip: axis });
     },
-    [doc.objects, selectedIds, commitObjects]
+    [doc.objects, selectedIds, commitObjects, appendMacroStep]
   );
 
   const handleMakeCompoundPath = useCallback(() => {
@@ -1683,31 +2053,38 @@ export default function App() {
 
   const handleUpdateArtboard = useCallback(
     (ab: Artboard) => {
-      updateActiveDoc((d) => {
-        const nextList = (d.artboards && d.artboards.length > 0
-          ? d.artboards
-          : [{ id: activeArtboardId, x: 0, y: 0, ...d.artboard }]
-        ).map((item) => (item.id === activeArtboardId ? { ...item, ...ab } : item));
-        return { ...d, artboard: ab, artboards: nextList };
-      });
+      const nextList = docArtboards.map((item) =>
+        item.id === activeArtboardId ? { ...item, ...ab } : item
+      );
+      commitDocumentSnapshot(
+        { artboard: ab, artboards: nextList },
+        'Ubah Artboard'
+      );
     },
-    [activeArtboardId, updateActiveDoc]
+    [activeArtboardId, docArtboards, commitDocumentSnapshot]
   );
 
   const handleUpdateArtboards = useCallback(
-    (nextList: ArtboardItem[], nextActiveId?: string) => {
+    (nextList: ArtboardItem[], nextActiveId?: string, label = 'Edit Artboard') => {
       const targetId = nextActiveId ?? activeArtboardId;
       const activeAb = nextList.find((ab) => ab.id === targetId) ?? nextList[0];
-      updateActiveDoc((d) => ({
-        ...d,
-        artboards: nextList,
-        activeArtboardId: activeAb?.id ?? d.activeArtboardId,
-        artboard: activeAb
-          ? { name: activeAb.name, width: activeAb.width, height: activeAb.height, background: activeAb.background }
-          : d.artboard,
-      }));
+      commitDocumentSnapshot(
+        {
+          artboards: nextList,
+          activeArtboardId: activeAb?.id ?? doc.activeArtboardId,
+          artboard: activeAb
+            ? {
+                name: activeAb.name,
+                width: activeAb.width,
+                height: activeAb.height,
+                background: activeAb.background,
+              }
+            : doc.artboard,
+        },
+        label
+      );
     },
-    [activeArtboardId, updateActiveDoc]
+    [activeArtboardId, doc.activeArtboardId, doc.artboard, commitDocumentSnapshot]
   );
 
   const handleSelectArtboard = useCallback(
@@ -1735,7 +2112,7 @@ export default function App() {
       height: activeArtboardItem.height,
       background: '#FFFFFF',
     };
-    handleUpdateArtboards([...docArtboards, newAb], newAb.id);
+    handleUpdateArtboards([...docArtboards, newAb], newAb.id, `Tambah ${newAb.name}`);
     setNoticeBanner(`${newAb.name} ditambahkan ke pasteboard.`);
   }, [docArtboards, activeArtboardItem, handleUpdateArtboards]);
 
@@ -1744,20 +2121,20 @@ export default function App() {
       if (docArtboards.length <= 1) return;
       const remaining = docArtboards.filter((ab) => ab.id !== id);
       const nextActive = id === activeArtboardId ? remaining[0].id : activeArtboardId;
-      handleUpdateArtboards(remaining, nextActive);
+      handleUpdateArtboards(remaining, nextActive, 'Hapus Artboard');
     },
     [docArtboards, activeArtboardId, handleUpdateArtboards]
   );
 
   const handleAddGuide = useCallback(
     (orientation: 'horizontal' | 'vertical', pos: number) => {
-      updateActiveDoc((d) => ({
-        ...d,
-        showGuides: true,
-        guides: [...(d.guides ?? []), { id: uid('guide'), orientation, pos }],
-      }));
+      updateActiveDoc((d) => ({ ...d, showGuides: true }));
+      commitDocumentSnapshot(
+        { guides: [...(doc.guides ?? []), { id: uid('guide'), orientation, pos }] },
+        'Tambah Guide'
+      );
     },
-    [updateActiveDoc]
+    [doc.guides, updateActiveDoc, commitDocumentSnapshot]
   );
 
   const handleMoveGuide = useCallback(
@@ -1772,12 +2149,12 @@ export default function App() {
 
   const handleDeleteGuide = useCallback(
     (id: string) => {
-      updateActiveDoc((d) => ({
-        ...d,
-        guides: (d.guides ?? []).filter((g) => g.id !== id),
-      }));
+      commitDocumentSnapshot(
+        { guides: (doc.guides ?? []).filter((g) => g.id !== id) },
+        'Hapus Guide'
+      );
     },
-    [updateActiveDoc]
+    [doc.guides, commitDocumentSnapshot]
   );
 
   const handleCopySelected = useCallback(() => {
@@ -1790,7 +2167,7 @@ export default function App() {
     if (selectedIds.length === 0) return;
     const copied = doc.objects.filter((o) => selectedIds.includes(o.id));
     setClipboard(copied);
-    commitObjects(doc.objects.filter((o) => !selectedIds.includes(o.id)), []);
+    commitObjects(doc.objects.filter((o) => !selectedIds.includes(o.id)), [], 'Potong Objek');
   }, [doc.objects, selectedIds, commitObjects]);
 
   const handlePaste = useCallback(
@@ -1809,18 +2186,20 @@ export default function App() {
           groupId: null,
         });
       }
-      commitObjects([...doc.objects, ...pasted], newIds);
+      commitObjects([...doc.objects, ...pasted], newIds, 'Tempel Objek');
     },
     [clipboard, activeLayerId, doc.objects, commitObjects]
   );
 
   const handleSelectAll = useCallback(() => {
-    const selectable = doc.objects.filter((o) => {
-      const layer = doc.layers.find((l) => l.id === o.layerId);
-      return o.visible && !o.locked && (layer ? layer.visible && !layer.locked : true);
-    });
+    const groups = doc.groups ?? [];
+    const selectable = doc.objects.filter(
+      (o) =>
+        isObjectEffectivelyVisible(o, doc.layers, groups) &&
+        !isObjectEffectivelyLocked(o, doc.layers, groups)
+    );
     setSelectedIds(selectable.map((o) => o.id));
-  }, [doc.objects, doc.layers]);
+  }, [doc.objects, doc.layers, doc.groups]);
 
   const handleLockSelected = useCallback(() => {
     if (selectedIds.length === 0) return;
@@ -1924,25 +2303,108 @@ export default function App() {
       );
     }
     const nameMap = new Map(payload.suggestions.map((s) => [s.id, s.suggestedName]));
-    updateActiveDoc((d) => ({
-      ...d,
-      layers: d.layers.map((l) => ({
-        ...l,
-        name: nameMap.get(l.id)?.trim() || l.name,
-      })),
-    }));
+    commitDocumentSnapshot(
+      {
+        layers: doc.layers.map((l) => ({
+          ...l,
+          name: nameMap.get(l.id)?.trim() || l.name,
+        })),
+      },
+      'AI Penamaan Layer'
+    );
     setNoticeBanner('Nama layer berhasil dirapikan secara semantik dengan AI.');
-  }, [doc.layers, doc.objects, updateActiveDoc]);
+  }, [doc.layers, doc.objects, commitDocumentSnapshot]);
+
+  const handleAddLayer = useCallback(() => {
+    const nextLayer: VectorLayer = {
+      id: uid('layer'),
+      name: `Layer ${doc.layers.length + 1}`,
+      color: LAYER_COLORS[doc.layers.length % LAYER_COLORS.length],
+      visible: true,
+      locked: false,
+      parentId: null,
+      expanded: true,
+    };
+    commitDocumentSnapshot({ layers: [...doc.layers, nextLayer] }, `Tambah ${nextLayer.name}`);
+    setActiveLayerId(nextLayer.id);
+  }, [doc.layers, commitDocumentSnapshot]);
+
+  const handleAddSublayer = useCallback(
+    (parentId: string) => {
+      const { layers: nextLayers, newLayer } = createSublayerInList(doc.layers, parentId);
+      commitDocumentSnapshot({ layers: nextLayers }, `Tambah ${newLayer.name}`);
+      setActiveLayerId(newLayer.id);
+    },
+    [doc.layers, commitDocumentSnapshot]
+  );
+
+  const handleToggleLayerExpanded = useCallback(
+    (id: string) => {
+      updateActiveDoc((d) => ({
+        ...d,
+        layers: d.layers.map((l) => (l.id === id ? { ...l, expanded: l.expanded === false } : l)),
+      }));
+    },
+    [updateActiveDoc]
+  );
+
+  const handleRenameLayer = useCallback(
+    (id: string, name: string) => {
+      commitDocumentSnapshot(
+        { layers: doc.layers.map((l) => (l.id === id ? { ...l, name } : l)) },
+        `Ubah Nama Layer: ${name}`
+      );
+    },
+    [doc.layers, commitDocumentSnapshot]
+  );
+
+  const handleToggleLayerVisible = useCallback(
+    (id: string) => {
+      commitDocumentSnapshot(
+        { layers: doc.layers.map((l) => (l.id === id ? { ...l, visible: !l.visible } : l)) },
+        'Visibilitas Layer'
+      );
+    },
+    [doc.layers, commitDocumentSnapshot]
+  );
+
+  const handleToggleLayerLock = useCallback(
+    (id: string) => {
+      commitDocumentSnapshot(
+        { layers: doc.layers.map((l) => (l.id === id ? { ...l, locked: !l.locked } : l)) },
+        'Kunci Layer'
+      );
+    },
+    [doc.layers, commitDocumentSnapshot]
+  );
+
+  const handleDeleteLayer = useCallback(
+    (id: string) => {
+      const removedIds = new Set(getDescendantLayerIds(doc.layers, id));
+      const remaining = doc.layers.filter((l) => !removedIds.has(l.id));
+      if (remaining.length === 0) return;
+      const fallbackId = remaining[0].id;
+      const remainingObjs = doc.objects.filter((o) => !removedIds.has(o.layerId));
+      commitDocumentSnapshot(
+        { layers: remaining, objects: remainingObjs },
+        'Hapus Layer',
+        selectedIds.filter((sid) => remainingObjs.some((o) => o.id === sid))
+      );
+      if (removedIds.has(activeLayerId)) setActiveLayerId(fallbackId);
+    },
+    [doc.layers, doc.objects, activeLayerId, selectedIds, commitDocumentSnapshot]
+  );
 
   const handleResetWorkspace = useCallback(() => {
     const fresh = normalizeDocument(createStarterDocument());
     setDocuments([fresh]);
-    setHistories({ [fresh.id]: createInitialHistory(fresh.objects) });
+    setHistories({ [fresh.id]: createInitialHistory(fresh) });
     setActiveDocId(fresh.id);
     setSelectedIds([]);
     setSelectedAnchor(null);
     setSelectedAnchors([]);
     setIsolatedGroupId(null);
+    setViewRotationDeg(0);
     setActiveLayerId(fresh.layers[1]?.id ?? fresh.layers[0].id);
     fitArtboard(fresh.artboard);
     setNoticeBanner('Kanvas dikembalikan ke proyek contoh awal.');
@@ -2052,45 +2514,46 @@ export default function App() {
 
   const handleAddColorSwatch = useCallback(
     (sw: ColorSwatch) => {
-      updateActiveDoc((d) => ({
-        ...d,
-        swatches: [...(d.swatches ?? DEFAULT_SWATCHES), sw],
-      }));
+      commitDocumentSnapshot(
+        { swatches: [...(doc.swatches ?? DEFAULT_SWATCHES), sw] },
+        `Tambah Swatch: ${sw.name}`
+      );
       setNoticeBanner(`Swatch "${sw.name}" (${sw.type.toUpperCase()}) ditambahkan.`);
     },
-    [updateActiveDoc]
+    [doc.swatches, commitDocumentSnapshot]
   );
 
   const handleUpdateColorSwatch = useCallback(
     (updated: ColorSwatch) => {
       const nextDoc = updateSwatchInDocument(doc, updated);
-      updateActiveDoc(() => nextDoc);
-      if (nextDoc.objects !== doc.objects) {
-        commitObjects(nextDoc.objects);
-      }
+      commitDocumentSnapshot(
+        { swatches: nextDoc.swatches, objects: nextDoc.objects },
+        `Ubah Swatch: ${updated.name}`
+      );
     },
-    [doc, updateActiveDoc, commitObjects]
+    [doc, commitDocumentSnapshot]
   );
 
   const handleDeleteColorSwatch = useCallback(
     (swatchId: string) => {
-      updateActiveDoc((d) => ({
-        ...d,
-        swatches: (d.swatches ?? DEFAULT_SWATCHES).filter((s) => s.id !== swatchId),
-      }));
+      commitDocumentSnapshot(
+        { swatches: (doc.swatches ?? DEFAULT_SWATCHES).filter((s) => s.id !== swatchId) },
+        'Hapus Swatch'
+      );
     },
-    [updateActiveDoc]
+    [doc.swatches, commitDocumentSnapshot]
   );
 
   const handleImportPaletteSwatches = useCallback(
     (imported: ColorSwatch[]) => {
-      updateActiveDoc((d) => {
-        const existing = d.swatches ?? DEFAULT_SWATCHES;
-        return { ...d, swatches: [...existing, ...imported] };
-      });
+      const existing = doc.swatches ?? DEFAULT_SWATCHES;
+      commitDocumentSnapshot(
+        { swatches: [...existing, ...imported] },
+        `Impor ${imported.length} Swatch`
+      );
       setNoticeBanner(`${imported.length} swatch warna diimpor ke pustaka dokumen.`);
     },
-    [updateActiveDoc]
+    [doc.swatches, commitDocumentSnapshot]
   );
 
   const docPrintSettings = useMemo(() => getPrintSettings(doc), [doc]);
@@ -2116,8 +2579,10 @@ export default function App() {
   const handleOutlineAllTexts = useCallback(() => {
     const textObjs = doc.objects.filter((o) => o.type === 'text');
     if (textObjs.length === 0) return;
-    const next = doc.objects.flatMap((o) => (o.type === 'text' ? convertTextToOutlines(o) : [o]));
-    commitObjects(next, []);
+    const next = doc.objects.flatMap((o) =>
+      o.type === 'text' ? convertTextToOutlines(o, doc.objects) : [o]
+    );
+    commitObjects(next, [], 'Outline Semua Teks');
     setNoticeBanner(`${textObjs.length} objek teks di-outline untuk kesiapan cetak.`);
   }, [doc.objects, commitObjects]);
 
@@ -2482,25 +2947,17 @@ export default function App() {
     const cy = b ? b.y + b.height / 2 : activeArtboardItem.y + activeArtboardItem.height / 2;
     const inst = instantiateSymbol(sym, cx, cy, activeLayerId, 1, 0);
     const remaining = doc.objects.filter((o) => !selectedIds.includes(o.id));
-    const nextObjects = recomputeBlends([...remaining, inst]);
-    updateActiveDoc((d) => ({
-      ...d,
-      symbols: [...getDocSymbols(d), sym],
-      objects: nextObjects,
-    }));
-    setHistories((prev) => {
-      const cur = prev[doc.id] ?? createInitialHistory(doc.objects);
-      const sliced = cur.stack.slice(0, cur.idx + 1);
-      const nextStack = [
-        ...sliced,
-        { id: uid('hist'), label: `Buat Simbol: ${sym.name}`, timestamp: Date.now(), objects: nextObjects },
-      ].slice(-historyDepth);
-      return { ...prev, [doc.id]: { stack: nextStack, idx: nextStack.length - 1 } };
-    });
+    commitDocumentSnapshot(
+      {
+        symbols: [...getDocSymbols(doc), sym],
+        objects: [...remaining, inst],
+      },
+      `Buat Simbol: ${sym.name}`,
+      [inst.id]
+    );
     setActiveSymbolId(sym.id);
-    setSelectedIds([inst.id]);
     setNoticeBanner(`Simbol "${sym.name}" disimpan ke pustaka & ditempatkan.`);
-  }, [doc, selectedIds, docSymbols.length, activeArtboardItem, activeLayerId, updateActiveDoc]);
+  }, [doc, selectedIds, docSymbols.length, activeArtboardItem, activeLayerId, commitDocumentSnapshot]);
 
   const handlePlaceSymbolOnCanvas = useCallback(
     (symbolId: string) => {
@@ -2563,33 +3020,29 @@ export default function App() {
     (pattern: PatternSwatch, applyNow: boolean) => {
       const nextObjects =
         applyNow && selectedIds.length > 0
-          ? recomputeBlends(
-              doc.objects.map((o) =>
-                selectedIds.includes(o.id) && o.type !== 'image' && o.type !== 'symbol'
-                  ? { ...o, patternId: pattern.id, gradient: null }
-                  : o
-              )
+          ? doc.objects.map((o) =>
+              selectedIds.includes(o.id) && o.type !== 'image' && o.type !== 'symbol'
+                ? { ...o, patternId: pattern.id, gradient: null }
+                : o
             )
           : doc.objects;
-      updateActiveDoc((d) => ({
-        ...d,
-        patterns: [...getDocPatterns(d), pattern],
-        objects: nextObjects,
-      }));
       if (applyNow && selectedIds.length > 0) {
-        setHistories((prev) => {
-          const cur = prev[doc.id] ?? createInitialHistory(doc.objects);
-          const sliced = cur.stack.slice(0, cur.idx + 1);
-          const nextStack = [
-            ...sliced,
-            { id: uid('hist'), label: `Terapkan Pola: ${pattern.name}`, timestamp: Date.now(), objects: nextObjects },
-          ].slice(-historyDepth);
-          return { ...prev, [doc.id]: { stack: nextStack, idx: nextStack.length - 1 } };
-        });
+        commitDocumentSnapshot(
+          {
+            patterns: [...getDocPatterns(doc), pattern],
+            objects: nextObjects,
+          },
+          `Terapkan Pola: ${pattern.name}`
+        );
+      } else {
+        updateActiveDoc((d) => ({
+          ...d,
+          patterns: [...getDocPatterns(d), pattern],
+        }));
       }
       setNoticeBanner(`Pola "${pattern.name}" disimpan ke pustaka Aset.`);
     },
-    [selectedIds, doc, updateActiveDoc]
+    [selectedIds, doc, updateActiveDoc, commitDocumentSnapshot]
   );
 
   const handleApplyPatternFill = useCallback(
@@ -2636,7 +3089,7 @@ export default function App() {
         setDocuments((prev) => [...prev, uniqueDoc]);
         setHistories((prev) => ({
           ...prev,
-          [uniqueDoc.id]: createInitialHistory(uniqueDoc.objects, `Buka ${filename}`),
+          [uniqueDoc.id]: createInitialHistory(uniqueDoc, `Buka ${filename}`),
         }));
         setActiveDocId(uniqueDoc.id);
         setSelectedIds([]);
@@ -2826,24 +3279,64 @@ export default function App() {
   }, []);
 
   const handleInvertSelection = useCallback(() => {
-    setSelectedIds(invertSelection(doc.objects, selectedIds, doc.layers));
-  }, [doc.objects, selectedIds, doc.layers]);
+    const groups = doc.groups ?? [];
+    const allowed = new Set(
+      doc.objects
+        .filter(
+          (o) =>
+            isObjectEffectivelyVisible(o, doc.layers, groups) &&
+            !isObjectEffectivelyLocked(o, doc.layers, groups)
+        )
+        .map((o) => o.id)
+    );
+    setSelectedIds(invertSelection(doc.objects, selectedIds, doc.layers).filter((id) => allowed.has(id)));
+  }, [doc.objects, selectedIds, doc.layers, doc.groups]);
 
   const handleSelectSameFill = useCallback(() => {
     if (selectedIds.length === 0) return;
-    setSelectedIds(selectSameFillColor(doc.objects, selectedIds, doc.layers));
-  }, [doc.objects, selectedIds, doc.layers]);
+    const groups = doc.groups ?? [];
+    const allowed = new Set(
+      doc.objects
+        .filter(
+          (o) =>
+            isObjectEffectivelyVisible(o, doc.layers, groups) &&
+            !isObjectEffectivelyLocked(o, doc.layers, groups)
+        )
+        .map((o) => o.id)
+    );
+    setSelectedIds(selectSameFillColor(doc.objects, selectedIds, doc.layers).filter((id) => allowed.has(id)));
+  }, [doc.objects, selectedIds, doc.layers, doc.groups]);
 
   const handleSelectSameStroke = useCallback(() => {
     if (selectedIds.length === 0) return;
-    setSelectedIds(selectSameStrokeColor(doc.objects, selectedIds, doc.layers));
-  }, [doc.objects, selectedIds, doc.layers]);
+    const groups = doc.groups ?? [];
+    const allowed = new Set(
+      doc.objects
+        .filter(
+          (o) =>
+            isObjectEffectivelyVisible(o, doc.layers, groups) &&
+            !isObjectEffectivelyLocked(o, doc.layers, groups)
+        )
+        .map((o) => o.id)
+    );
+    setSelectedIds(selectSameStrokeColor(doc.objects, selectedIds, doc.layers).filter((id) => allowed.has(id)));
+  }, [doc.objects, selectedIds, doc.layers, doc.groups]);
 
   const handleSelectAllText = useCallback(() => {
-    const ids = selectAllTextObjects(doc.objects, doc.layers);
+    const groups = doc.groups ?? [];
+    const allowed = new Set(
+      doc.objects
+        .filter(
+          (o) =>
+            isObjectEffectivelyVisible(o, doc.layers, groups) &&
+            !isObjectEffectivelyLocked(o, doc.layers, groups)
+        )
+        .map((o) => o.id)
+    );
+    const ids = selectAllTextObjects(doc.objects, doc.layers).filter((id) => allowed.has(id));
     setSelectedIds(ids);
     if (ids.length === 0) setNoticeBanner('Tidak ada objek teks yang dapat dipilih di kanvas.');
-  }, [doc.objects, doc.layers]);
+  }, [doc.objects, doc.layers, doc.groups]);
 
   const handleQuickDropShadow = useCallback(() => {
     if (selectedIds.length === 0) return;
@@ -2858,9 +3351,12 @@ export default function App() {
               },
             }
           : o
-      )
+      ),
+      undefined,
+      'Terapkan Drop Shadow'
     );
-  }, [selectedIds, doc.objects, commitObjects]);
+    appendMacroStep('effect', 'Drop Shadow', { effect: 'dropShadow' });
+  }, [selectedIds, doc.objects, commitObjects, appendMacroStep]);
 
   const handleQuickGaussianBlur = useCallback(() => {
     if (selectedIds.length === 0) return;
@@ -2869,16 +3365,328 @@ export default function App() {
         selectedIds.includes(o.id)
           ? { ...o, effects: { ...o.effects, blur: 6 } }
           : o
-      )
+      ),
+      undefined,
+      'Terapkan Gaussian Blur'
     );
-  }, [selectedIds, doc.objects, commitObjects]);
+    appendMacroStep('effect', 'Gaussian Blur', { effect: 'blur', blur: 6 });
+  }, [selectedIds, doc.objects, commitObjects, appendMacroStep]);
 
   const handleClearEffects = useCallback(() => {
     if (selectedIds.length === 0) return;
     commitObjects(
-      doc.objects.map((o) => (selectedIds.includes(o.id) ? { ...o, effects: undefined } : o))
+      doc.objects.map((o) => (selectedIds.includes(o.id) ? { ...o, effects: undefined } : o)),
+      undefined,
+      'Bersihkan Semua Efek'
     );
   }, [selectedIds, doc.objects, commitObjects]);
+
+  const handleApplyRecolor = useCallback(
+    (
+      colorMap: Record<string, string>,
+      options: {
+        hueShiftDeg: number;
+        saturationScale: number;
+        brightnessScale: number;
+        selectedOnly: boolean;
+      }
+    ) => {
+      const nextObjects = recolorObjectsPalette(
+        doc.objects,
+        options.selectedOnly ? selectedIds : null,
+        {
+          colorMap,
+          hueShiftDeg: options.hueShiftDeg,
+          satScale: options.saturationScale,
+          brightScale: options.brightnessScale,
+        }
+      );
+      const changedCount = nextObjects.filter(
+        (obj, idx) => JSON.stringify(obj) !== JSON.stringify(doc.objects[idx])
+      ).length;
+      if (changedCount > 0) {
+        commitObjects(nextObjects, undefined, `Recolor Artwork (${changedCount} objek)`);
+        setNoticeBanner(`Recolor Artwork diterapkan ke ${changedCount} objek.`);
+      }
+    },
+    [doc.objects, selectedIds, commitObjects]
+  );
+
+  const handleCreateCompoundShape = useCallback(
+    (op: PathfinderOp = 'unite') => {
+      const res = createCompoundShape(doc.objects, selectedIds, op);
+      if (res.objects !== doc.objects) {
+        commitObjects(res.objects, res.newSelectedIds, `Compound Shape (${op})`);
+        setNoticeBanner(`Compound Shape (${op}) non-destruktif dibuat.`);
+      }
+    },
+    [doc.objects, selectedIds, commitObjects]
+  );
+
+  const handleUpdateCompoundShapeOp = useCallback(
+    (objectId: string, op: PathfinderOp) => {
+      const next = doc.objects.map((o) =>
+        o.id === objectId ? updateCompoundShapeOp(o, op) : o
+      );
+      commitObjects(next, undefined, `Ubah Compound Shape: ${op}`);
+    },
+    [doc.objects, commitObjects]
+  );
+
+  const handleExpandCompoundShape = useCallback(
+    (objectId?: string) => {
+      const ids = objectId ? [objectId] : selectedIds;
+      const res = expandCompoundShape(doc.objects, ids);
+      if (res.objects !== doc.objects) {
+        commitObjects(res.objects, res.newSelectedIds, 'Ekspansi Compound Shape');
+        setNoticeBanner('Compound Shape diekspansi menjadi path vektor standar.');
+      }
+    },
+    [doc.objects, selectedIds, commitObjects]
+  );
+
+  const handleLinkTextThread = useCallback(
+    (sourceId: string, targetId: string) => {
+      if (sourceId === targetId) return;
+      const next = doc.objects.map((o) => {
+        if (o.type !== 'text') return o;
+        if (o.id === sourceId) return { ...o, nextThreadId: targetId };
+        if (o.id === targetId) return { ...o, prevThreadId: sourceId };
+        if (o.prevThreadId === sourceId) return { ...o, prevThreadId: null };
+        if (o.nextThreadId === targetId) return { ...o, nextThreadId: null };
+        return o;
+      });
+      commitObjects(next, undefined, 'Hubungkan Text Threading');
+      setNoticeBanner('Bingkai teks dihubungkan (Text Threading aktif).');
+    },
+    [doc.objects, commitObjects]
+  );
+
+  const handleUnlinkTextThread = useCallback(
+    (frameId: string) => {
+      const target = doc.objects.find((o) => o.id === frameId && o.type === 'text');
+      if (!target || target.type !== 'text') return;
+      const next = doc.objects.map((o) => {
+        if (o.type !== 'text') return o;
+        if (o.id === frameId) return { ...o, nextThreadId: null };
+        if (o.id === target.nextThreadId && o.prevThreadId === frameId) {
+          return { ...o, prevThreadId: null };
+        }
+        return o;
+      });
+      commitObjects(next, undefined, 'Putuskan Text Threading');
+      setNoticeBanner('Tautan aliran teks diputuskan.');
+    },
+    [doc.objects, commitObjects]
+  );
+
+  const handleToggleLiveRepeater = useCallback(() => {
+    if (selectedIds.length === 0) return;
+    let turnedOn = false;
+    const next = doc.objects.map((o) => {
+      if (!selectedIds.includes(o.id)) return o;
+      const wasOn = Boolean(o.effects?.repeater?.enabled);
+      if (!wasOn) turnedOn = true;
+      return {
+        ...o,
+        effects: {
+          ...o.effects,
+          repeater: wasOn
+            ? { ...(o.effects?.repeater ?? { mode: 'radial', count: 6 }), enabled: false }
+            : {
+                mode: o.effects?.repeater?.mode ?? 'radial',
+                count: o.effects?.repeater?.count ?? 6,
+                radius: o.effects?.repeater?.radius ?? 80,
+                angleSpan: o.effects?.repeater?.angleSpan ?? 360,
+                rows: o.effects?.repeater?.rows ?? 3,
+                cols: o.effects?.repeater?.cols ?? 3,
+                spacingX: o.effects?.repeater?.spacingX ?? 80,
+                spacingY: o.effects?.repeater?.spacingY ?? 80,
+                mirrorAxis: o.effects?.repeater?.mirrorAxis ?? 'horizontal',
+                mirrorOffset: o.effects?.repeater?.mirrorOffset ?? 24,
+                enabled: true,
+              },
+        },
+      };
+    });
+    commitObjects(next, undefined, turnedOn ? 'Aktifkan Live Repeater' : 'Nonaktifkan Live Repeater');
+    appendMacroStep('effect', 'Live Repeater', { effect: 'repeater', enabled: turnedOn });
+    setNoticeBanner(
+      turnedOn ? 'Live Repeater (Radial) diaktifkan pada objek terpilih.' : 'Live Repeater dimatikan.'
+    );
+  }, [selectedIds, doc.objects, commitObjects, appendMacroStep]);
+
+  const handleToggle3DExtrude = useCallback(() => {
+    if (selectedIds.length === 0) return;
+    let turnedOn = false;
+    const next = doc.objects.map((o) => {
+      if (!selectedIds.includes(o.id) || o.type === 'image' || o.type === 'symbol') return o;
+      const wasOn = Boolean(o.effects?.extrude3d?.enabled);
+      if (!wasOn) turnedOn = true;
+      return {
+        ...o,
+        effects: {
+          ...o.effects,
+          extrude3d: wasOn
+            ? {
+                ...(o.effects?.extrude3d ?? {
+                  extrudeDepth: 28,
+                  rotateX: 20,
+                  rotateY: -24,
+                  rotateZ: 0,
+                  bevelSize: 2,
+                  shadingIntensity: 0.65,
+                }),
+                enabled: false,
+              }
+            : {
+                extrudeDepth: o.effects?.extrude3d?.extrudeDepth ?? 28,
+                rotateX: o.effects?.extrude3d?.rotateX ?? 20,
+                rotateY: o.effects?.extrude3d?.rotateY ?? -24,
+                rotateZ: o.effects?.extrude3d?.rotateZ ?? 0,
+                bevelSize: o.effects?.extrude3d?.bevelSize ?? 2,
+                shadingIntensity: o.effects?.extrude3d?.shadingIntensity ?? 0.65,
+                enabled: true,
+              },
+        },
+      };
+    });
+    commitObjects(next, undefined, turnedOn ? 'Aktifkan 3D Extrude & Bevel' : 'Nonaktifkan 3D Extrude');
+    appendMacroStep('effect', '3D Extrude & Bevel', { effect: 'extrude3d', enabled: turnedOn });
+    setNoticeBanner(turnedOn ? 'Efek 3D Extrude & Bevel diaktifkan.' : 'Efek 3D Extrude dimatikan.');
+  }, [selectedIds, doc.objects, commitObjects, appendMacroStep]);
+
+  const handleCreateGraph = useCallback(
+    (config: GraphConfig) => {
+      const { objects: chartObjs, group } = generateVectorGraphObjects(config, activeLayerId);
+      const nextObjects = [...doc.objects, ...chartObjs];
+      const nextGroups = [...(doc.groups ?? []), group];
+      commitDocumentSnapshot(
+        { objects: nextObjects, groups: nextGroups },
+        `Buat Grafik: ${config.title || config.type}`,
+        chartObjs.map((o) => o.id)
+      );
+      setNoticeBanner(`Grafik vektor "${config.title || config.type}" (${chartObjs.length} elemen) dibuat.`);
+    },
+    [activeLayerId, doc.objects, doc.groups, commitDocumentSnapshot]
+  );
+
+  const handlePlayMacro = useCallback(
+    (macro: VectorMacro) => {
+      if (macro.steps.length === 0) return;
+      let curObjects = [...doc.objects];
+      let curSel = [...selectedIds];
+
+      for (const step of macro.steps) {
+        const p = step.payload ?? {};
+        if (step.type === 'duplicate' && curSel.length > 0) {
+          const clones: VectorObject[] = [];
+          const newIds: string[] = [];
+          for (const o of curObjects) {
+            if (curSel.includes(o.id)) {
+              const id = uid('mdup');
+              newIds.push(id);
+              clones.push({ ...translateObject(o, 24, 24), id, name: `${o.name} Salinan`, groupId: null });
+            }
+          }
+          curObjects = [...curObjects, ...clones];
+          curSel = newIds;
+        } else if (step.type === 'transform' && curSel.length > 0) {
+          if (p.flip === 'horizontal' || p.flip === 'vertical') {
+            curObjects = flipObjects(curObjects, curSel, p.flip);
+          } else {
+            const opts: TransformEachOptions = {
+              scaleXPercent: typeof p.scaleX === 'number' ? p.scaleX : 100,
+              scaleYPercent: typeof p.scaleY === 'number' ? p.scaleY : 100,
+              moveX: typeof p.moveX === 'number' ? p.moveX : typeof p.dx === 'number' ? p.dx : 0,
+              moveY: typeof p.moveY === 'number' ? p.moveY : typeof p.dy === 'number' ? p.dy : 0,
+              rotateDeg: typeof p.rotateDeg === 'number' ? p.rotateDeg : typeof p.rotation === 'number' ? p.rotation : 0,
+              reflectX: Boolean(p.reflectX),
+              reflectY: Boolean(p.reflectY),
+              copy: Boolean(p.copy),
+            };
+            const res = transformEachObjects(curObjects, curSel, opts);
+            curObjects = res.objects;
+            curSel = res.selectedIds;
+          }
+        } else if (step.type === 'style' && curSel.length > 0) {
+          curObjects = curObjects.map((o) => {
+            if (!curSel.includes(o.id)) return o;
+            return {
+              ...o,
+              fill: p.fill !== undefined ? (p.fill as string | null) : o.fill,
+              stroke: p.stroke !== undefined ? (p.stroke as string | null) : o.stroke,
+              strokeWidth: typeof p.strokeWidth === 'number' ? p.strokeWidth : o.strokeWidth,
+              opacity: typeof p.opacity === 'number' ? p.opacity : o.opacity,
+            };
+          });
+        } else if (step.type === 'pathfinder' && curSel.length >= 2) {
+          const op = (p.op as PathfinderOp) ?? 'unite';
+          const res = applyPathfinder(curObjects, curSel, op);
+          curObjects = res.objects;
+          curSel = res.newSelectedIds;
+        } else if (step.type === 'arrange' && curSel.length > 0) {
+          const mode = (p.mode as ArrangeMode) ?? 'front';
+          curObjects = arrangeObjects(curObjects, curSel, mode);
+        } else if (step.type === 'align' && curSel.length > 0) {
+          const mode = (p.mode as AlignMode) ?? 'center';
+          curObjects = alignObjects(curObjects, curSel, mode, activeArtboardItem, {
+            x: activeArtboardItem.x,
+            y: activeArtboardItem.y,
+            width: activeArtboardItem.width,
+            height: activeArtboardItem.height,
+          });
+        } else if (step.type === 'effect' && curSel.length > 0) {
+          curObjects = curObjects.map((o) => {
+            if (!curSel.includes(o.id)) return o;
+            if (p.effect === 'dropShadow') {
+              return {
+                ...o,
+                effects: {
+                  ...o.effects,
+                  dropShadow: { enabled: true, dx: 4, dy: 6, blur: 8, color: '#000000', opacity: 0.35 },
+                },
+              };
+            }
+            if (p.effect === 'blur') {
+              return { ...o, effects: { ...o.effects, blur: typeof p.blur === 'number' ? p.blur : 6 } };
+            }
+            if (p.effect === 'repeater') {
+              return {
+                ...o,
+                effects: {
+                  ...o.effects,
+                  repeater: { mode: 'radial', count: 6, radius: 80, angleSpan: 360, enabled: p.enabled !== false },
+                },
+              };
+            }
+            if (p.effect === 'extrude3d') {
+              return {
+                ...o,
+                effects: {
+                  ...o.effects,
+                  extrude3d: {
+                    extrudeDepth: 28,
+                    rotateX: 20,
+                    rotateY: -24,
+                    rotateZ: 0,
+                    bevelSize: 2,
+                    shadingIntensity: 0.65,
+                    enabled: p.enabled !== false,
+                  },
+                },
+              };
+            }
+            return o;
+          });
+        }
+      }
+
+      commitObjects(curObjects, curSel, `Jalankan Makro: ${macro.name}`);
+      setNoticeBanner(`Makro "${macro.name}" (${macro.steps.length} langkah) selesai dijalankan.`);
+    },
+    [doc.objects, selectedIds, activeArtboardItem, commitObjects]
+  );
 
   const handleApplyWorkspacePreset = useCallback((presetId: WorkspacePresetId) => {
     const found = WORKSPACE_PRESETS.find((p) => p.id === presetId);
@@ -2925,8 +3733,17 @@ export default function App() {
     { id: 'cmd_recovery', label: 'Riwayat Simpan IndexedDB & Pemulihan', category: 'File', action: () => { setRecoveryModalTab('recovery'); setRecoveryModalOpen(true); } },
     { id: 'cmd_history_depth', label: 'Atur Kedalaman History Undo/Redo', category: 'Edit', action: () => { setRecoveryModalTab('history'); setRecoveryModalOpen(true); } },
     { id: 'cmd_benchmark', label: 'Uji Benchmark Performa (100–10.000 Objek)', category: 'Bantuan', action: () => { setRecoveryModalTab('benchmark'); setRecoveryModalOpen(true); } },
+    { id: 'cmd_check_updates', label: 'Cek Pembaruan Aplikasi (GitHub Release)', category: 'Bantuan', action: () => { setUpdateModalOpen(true); void handleCheckForUpdates(); } },
     { id: 'cmd_trace', label: 'Buka Image Trace (Raster ke Vektor)', category: 'Objek', action: () => setImageTraceOpen(true) },
     { id: 'cmd_ai_vector', label: 'AI Vector Studio (Generate SVG)', category: 'Objek', action: () => setAiVectorModalOpen(true) },
+    { id: 'cmd_recolor', label: 'Recolor Artwork (Ganti Palet Massal)', category: 'Edit', action: () => setRecolorModalOpen(true) },
+    { id: 'cmd_compound_shape', label: 'Buat Compound Shape (Non-Destruktif)', category: 'Objek', disabled: selectedIds.length < 2, action: () => handleCreateCompoundShape('unite') },
+    { id: 'cmd_repeater', label: 'Live Repeater (Radial/Grid/Mirror)', category: 'Efek', disabled: selectedIds.length === 0, action: handleToggleLiveRepeater },
+    { id: 'cmd_3d_extrude', label: '3D Extrude & Bevel', category: 'Efek', disabled: selectedIds.length === 0, action: handleToggle3DExtrude },
+    { id: 'cmd_graph', label: 'Graph Tools (Buat Grafik Data CSV)', category: 'Objek', action: () => setGraphModalOpen(true) },
+    { id: 'cmd_perspective_grid', label: 'Perspective Grid (1/2/3 Titik Hilang)', category: 'Tampilan', action: () => setPerspectiveGridModalOpen(true) },
+    { id: 'cmd_macro', label: 'Macro Recorder (Actions)', category: 'Jendela', action: () => setMacroModalOpen(true) },
+    { id: 'cmd_rotate_reset', label: 'Reset Rotasi Kanvas (0°)', category: 'Tampilan', action: () => setViewRotationDeg(0) },
     { id: 'cmd_pattern', label: 'Buka Pattern Maker', category: 'Objek', action: () => setPatternMakerOpen(true) },
     { id: 'cmd_cutcontour', label: 'Buat CutContour Stiker (Spot Overprint)', category: 'Produksi', action: () => { setPrintSignTab('cutContour'); setPrintSignOpen(true); } },
     { id: 'cmd_nesting', label: 'Step-and-Repeat & Auto-Nesting Artboard', category: 'Produksi', action: () => { setPrintSignTab('nesting'); setPrintSignOpen(true); } },
@@ -2959,6 +3776,10 @@ export default function App() {
     handleSelectAllText,
     handleQuickDropShadow,
     handleQuickGaussianBlur,
+    handleCreateCompoundShape,
+    handleToggleLiveRepeater,
+    handleToggle3DExtrude,
+    handleCheckForUpdates,
     themeMode,
   ]);
 
@@ -2977,7 +3798,8 @@ export default function App() {
       if (e.key === 'Escape') {
         if (isolatedGroupId) {
           e.preventDefault();
-          setIsolatedGroupId(null);
+          const chain = getGroupAncestors(doc.groups ?? [], isolatedGroupId);
+          setIsolatedGroupId(chain.length > 1 ? chain[chain.length - 2].id : null);
           return;
         }
         if (presentationMode) {
@@ -3240,6 +4062,7 @@ export default function App() {
     selectedAnchor,
     selectedAnchors,
     isolatedGroupId,
+    doc.groups,
     handleDuplicateSelected,
     handleGroupSelected,
     handleUngroupSelected,
@@ -3353,7 +4176,7 @@ export default function App() {
           updateActiveDoc((d) => ({ ...d, guidesLocked: !(d.guidesLocked ?? false) }))
         }
         hasGuides={docGuides.length > 0}
-        onClearGuides={() => updateActiveDoc((d) => ({ ...d, guides: [] }))}
+        onClearGuides={() => commitDocumentSnapshot({ guides: [] }, 'Hapus Semua Guide')}
         outlineMode={outlineMode}
         onToggleOutline={() => setOutlineMode((v) => !v)}
         hasTextSelected={selectedObjects.some((o) => o.type === 'text')}
@@ -3443,6 +4266,26 @@ export default function App() {
         onDistribute={handleDistribute}
         onOpenTransformEach={() => setTransformEachOpen(true)}
         onGenerateContour={(dir, steps, offset) => handleGenerateContour(dir, steps, offset, '#F59E0B')}
+        onOpenRecolorModal={() => setRecolorModalOpen(true)}
+        onOpenGraphModal={() => setGraphModalOpen(true)}
+        onOpenMacroModal={() => setMacroModalOpen(true)}
+        onOpenPerspectiveGridModal={() => setPerspectiveGridModalOpen(true)}
+        onCreateCompoundShape={() => handleCreateCompoundShape('unite')}
+        onToggleLiveRepeater={handleToggleLiveRepeater}
+        onToggle3DExtrude={handleToggle3DExtrude}
+        viewRotationDeg={viewRotationDeg}
+        onResetViewRotation={() => setViewRotationDeg(0)}
+        onOpenUpdateModal={() => {
+          setUpdateModalOpen(true);
+          if (updaterState.status === 'idle') {
+            void handleCheckForUpdates();
+          }
+        }}
+        updateAvailableVersion={
+          updaterState.status === 'available' || updaterState.status === 'downloaded'
+            ? updaterState.latestVersion ?? null
+            : null
+        }
       />
       )}
 
@@ -3589,6 +4432,7 @@ export default function App() {
             showGuides={showGuides}
             guidesLocked={guidesLocked}
             layers={doc.layers}
+            groups={doc.groups}
             objects={doc.objects}
             selectedIds={selectedIds}
             activeLayerId={activeLayerId}
@@ -3601,6 +4445,12 @@ export default function App() {
             activeBrushPreset={activeBrushPreset}
             zoom={zoom}
             pan={pan}
+            viewRotationDeg={viewRotationDeg}
+            onViewRotationChange={setViewRotationDeg}
+            perspectiveGrid={
+              doc.perspectiveGrid ??
+              createDefaultPerspectiveGrid(activeArtboardItem.width, activeArtboardItem.height)
+            }
             showGrid={showGrid}
             snapToGrid={snapToGrid}
             snapToPixel={snapToPixel}
@@ -3713,6 +4563,7 @@ export default function App() {
               onDeleteArtboard={handleDeleteArtboard}
               onUpdateArtboards={handleUpdateArtboards}
               layers={doc.layers}
+              groups={doc.groups}
               objects={doc.objects}
               selectedIds={selectedIds}
               activeLayerId={activeLayerId}
@@ -3730,52 +4581,23 @@ export default function App() {
               onUpdateArtboard={handleUpdateArtboard}
               onSelectIds={setSelectedIds}
               onSetActiveLayer={setActiveLayerId}
-              onAddLayer={() => {
-                const nextLayer = {
-                  id: uid('layer'),
-                  name: `Layer ${doc.layers.length + 1}`,
-                  color: LAYER_COLORS[doc.layers.length % LAYER_COLORS.length],
-                  visible: true,
-                  locked: false,
-                };
-                updateActiveDoc((d) => ({ ...d, layers: [...d.layers, nextLayer] }));
-                setActiveLayerId(nextLayer.id);
-              }}
-              onRenameLayer={(id, name) =>
-                updateActiveDoc((d) => ({
-                  ...d,
-                  layers: d.layers.map((l) => (l.id === id ? { ...l, name } : l)),
-                }))
-              }
-              onToggleLayerVisible={(id) =>
-                updateActiveDoc((d) => ({
-                  ...d,
-                  layers: d.layers.map((l) => (l.id === id ? { ...l, visible: !l.visible } : l)),
-                }))
-              }
-              onToggleLayerLock={(id) =>
-                updateActiveDoc((d) => ({
-                  ...d,
-                  layers: d.layers.map((l) => (l.id === id ? { ...l, locked: !l.locked } : l)),
-                }))
-              }
-              onDeleteLayer={(id) => {
-                if (doc.layers.length <= 1) return;
-                const remaining = doc.layers.filter((l) => l.id !== id);
-                const fallbackId = remaining[0].id;
-                updateActiveDoc((d) => ({
-                  ...d,
-                  layers: remaining,
-                  objects: d.objects.filter((o) => o.layerId !== id),
-                }));
-                if (activeLayerId === id) setActiveLayerId(fallbackId);
-              }}
+              onAddLayer={handleAddLayer}
+              onAddSublayer={handleAddSublayer}
+              onToggleLayerExpanded={handleToggleLayerExpanded}
+              onRenameLayer={handleRenameLayer}
+              onToggleLayerVisible={handleToggleLayerVisible}
+              onToggleLayerLock={handleToggleLayerLock}
+              onDeleteLayer={handleDeleteLayer}
               onUpdateObjects={commitObjects}
+              onUpdateObjectsWithLabel={(next, label) => commitObjects(next, undefined, label)}
               onAlign={handleAlign}
               onDistribute={handleDistribute}
               onOpenTransformEach={() => setTransformEachOpen(true)}
               onGenerateContour={handleGenerateContour}
               onPathfinder={handlePathfinder}
+              onCreateCompoundShape={handleCreateCompoundShape}
+              onUpdateCompoundShapeOp={handleUpdateCompoundShapeOp}
+              onExpandCompoundShape={handleExpandCompoundShape}
               onFlip={handleFlipSelected}
               onGroup={handleGroupSelected}
               onUngroup={handleUngroupSelected}
@@ -3837,6 +4659,8 @@ export default function App() {
               onClearGradientMesh={handleClearGradientMesh}
               allFonts={allFonts}
               onConvertTextToOutlines={handleConvertTextToOutlines}
+              onLinkTextThread={handleLinkTextThread}
+              onUnlinkTextThread={handleUnlinkTextThread}
               onOpenFindReplace={() => setFindReplaceModalOpen(true)}
               onOpenFontManager={() => setFontManagerModalOpen(true)}
               swatches={doc.swatches}
@@ -3847,6 +4671,7 @@ export default function App() {
               onUpdateColorSwatch={handleUpdateColorSwatch}
               onDeleteColorSwatch={handleDeleteColorSwatch}
               onImportPaletteSwatches={handleImportPaletteSwatches}
+              onOpenRecolorModal={() => setRecolorModalOpen(true)}
               onOpenPrintSetup={(tab = 'setup') => {
                 setPrintModalTab(tab);
                 setPrintModalOpen(true);
@@ -3894,6 +4719,7 @@ export default function App() {
               onDeleteArtboard={handleDeleteArtboard}
               onUpdateArtboards={handleUpdateArtboards}
               layers={doc.layers}
+              groups={doc.groups}
               objects={doc.objects}
               selectedIds={selectedIds}
               activeLayerId={activeLayerId}
@@ -3911,46 +4737,23 @@ export default function App() {
               onUpdateArtboard={handleUpdateArtboard}
               onSelectIds={setSelectedIds}
               onSetActiveLayer={setActiveLayerId}
-              onAddLayer={() => {
-                const nextLayer = {
-                  id: uid('layer'),
-                  name: `Layer ${doc.layers.length + 1}`,
-                  color: LAYER_COLORS[doc.layers.length % LAYER_COLORS.length],
-                  visible: true,
-                  locked: false,
-                };
-                updateActiveDoc((d) => ({ ...d, layers: [...d.layers, nextLayer] }));
-                setActiveLayerId(nextLayer.id);
-              }}
-              onRenameLayer={(id, name) =>
-                updateActiveDoc((d) => ({
-                  ...d,
-                  layers: d.layers.map((l) => (l.id === id ? { ...l, name } : l)),
-                }))
-              }
-              onToggleLayerVisible={(id) =>
-                updateActiveDoc((d) => ({
-                  ...d,
-                  layers: d.layers.map((l) => (l.id === id ? { ...l, visible: !l.visible } : l)),
-                }))
-              }
-              onToggleLayerLock={(id) =>
-                updateActiveDoc((d) => ({
-                  ...d,
-                  layers: d.layers.map((l) => (l.id === id ? { ...l, locked: !l.locked } : l)),
-                }))
-              }
-              onDeleteLayer={(id) => {
-                if (doc.layers.length <= 1) return;
-                const remaining = doc.layers.filter((l) => l.id !== id);
-                setDocSafeDeleteLayer(remaining, id);
-              }}
+              onAddLayer={handleAddLayer}
+              onAddSublayer={handleAddSublayer}
+              onToggleLayerExpanded={handleToggleLayerExpanded}
+              onRenameLayer={handleRenameLayer}
+              onToggleLayerVisible={handleToggleLayerVisible}
+              onToggleLayerLock={handleToggleLayerLock}
+              onDeleteLayer={handleDeleteLayer}
               onUpdateObjects={commitObjects}
+              onUpdateObjectsWithLabel={(next, label) => commitObjects(next, undefined, label)}
               onAlign={handleAlign}
               onDistribute={handleDistribute}
               onOpenTransformEach={() => setTransformEachOpen(true)}
               onGenerateContour={handleGenerateContour}
               onPathfinder={handlePathfinder}
+              onCreateCompoundShape={handleCreateCompoundShape}
+              onUpdateCompoundShapeOp={handleUpdateCompoundShapeOp}
+              onExpandCompoundShape={handleExpandCompoundShape}
               onFlip={handleFlipSelected}
               onGroup={handleGroupSelected}
               onUngroup={handleUngroupSelected}
@@ -4012,6 +4815,8 @@ export default function App() {
               onClearGradientMesh={handleClearGradientMesh}
               allFonts={allFonts}
               onConvertTextToOutlines={handleConvertTextToOutlines}
+              onLinkTextThread={handleLinkTextThread}
+              onUnlinkTextThread={handleUnlinkTextThread}
               onOpenFindReplace={() => setFindReplaceModalOpen(true)}
               onOpenFontManager={() => setFontManagerModalOpen(true)}
               swatches={doc.swatches}
@@ -4022,6 +4827,7 @@ export default function App() {
               onUpdateColorSwatch={handleUpdateColorSwatch}
               onDeleteColorSwatch={handleDeleteColorSwatch}
               onImportPaletteSwatches={handleImportPaletteSwatches}
+              onOpenRecolorModal={() => setRecolorModalOpen(true)}
               onOpenPrintSetup={(tab = 'setup') => {
                 setPrintModalTab(tab);
                 setPrintModalOpen(true);
@@ -4146,7 +4952,7 @@ export default function App() {
             sourceFormat: 'Studio',
           });
           setDocuments((prev) => [...prev, fresh]);
-          setHistories((prev) => ({ ...prev, [fresh.id]: createInitialHistory([], 'Dokumen Baru') }));
+          setHistories((prev) => ({ ...prev, [fresh.id]: createInitialHistory(fresh, 'Dokumen Baru') }));
           setActiveDocId(fresh.id);
           setSelectedIds([]);
           setIsolatedGroupId(null);
@@ -4246,6 +5052,26 @@ export default function App() {
         onClose={() => setHelpModalOpen(false)}
         onOpenShortcuts={() => setShortcutModalOpen(true)}
         onOpenCommandSearch={() => setCommandSearchOpen(true)}
+        onOpenUpdates={() => {
+          setUpdateModalOpen(true);
+          if (updaterState.status === 'idle') {
+            void handleCheckForUpdates();
+          }
+        }}
+      />
+
+      <UpdateModal
+        isOpen={updateModalOpen}
+        onClose={() => setUpdateModalOpen(false)}
+        desktopInfo={desktopInfo}
+        updaterState={updaterState}
+        repoOwner={updaterRepo.owner}
+        repoName={updaterRepo.repo}
+        onChangeRepo={handleChangeUpdaterRepo}
+        onCheckForUpdates={handleCheckForUpdates}
+        onDownloadUpdate={handleDownloadUpdate}
+        onQuitAndInstall={handleQuitAndInstall}
+        onOpenExternal={handleOpenExternalUrl}
       />
 
       <RecoveryPerformanceModal
@@ -4279,7 +5105,7 @@ export default function App() {
           setActiveDocId(crashRecoveryPayload.activeDocId);
           const nextHist: Record<string, HistoryState> = {};
           for (const d of crashRecoveryPayload.documents) {
-            nextHist[d.id] = createInitialHistory(d.objects, 'Pulihkan Sesi');
+            nextHist[d.id] = createInitialHistory(d, 'Pulihkan Sesi');
           }
           setHistories(nextHist);
           setSelectedIds([]);
@@ -4300,7 +5126,7 @@ export default function App() {
           setActiveDocId(restored.activeDocId);
           const nextHist: Record<string, HistoryState> = {};
           for (const d of restored.documents) {
-            nextHist[d.id] = createInitialHistory(d.objects, `Snapshot: ${snap.label}`);
+            nextHist[d.id] = createInitialHistory(d, `Snapshot: ${snap.label}`);
           }
           setHistories(nextHist);
           setSelectedIds([]);
@@ -4320,7 +5146,7 @@ export default function App() {
           setDocuments((prev) => [...prev, stressDoc]);
           setHistories((prev) => ({
             ...prev,
-            [newId]: createInitialHistory(stressDoc.objects, title),
+            [newId]: createInitialHistory(stressDoc, title),
           }));
           setActiveDocId(newId);
           setSelectedIds([]);
@@ -4374,7 +5200,7 @@ export default function App() {
           setDocuments((prev) => [...prev, normalized]);
           setHistories((prev) => ({
             ...prev,
-            [normalized.id]: createInitialHistory(normalized.objects, 'Buka Dokumen Cloud'),
+            [normalized.id]: createInitialHistory(normalized, 'Buka Dokumen Cloud'),
           }));
           setActiveDocId(normalized.id);
           setSelectedIds([]);
@@ -4386,7 +5212,7 @@ export default function App() {
           updateActiveDoc(() => ({ ...normalized, id: doc.id }));
           setHistories((prev) => ({
             ...prev,
-            [doc.id]: createInitialHistory(normalized.objects, 'Pulihkan Versi Cloud'),
+            [doc.id]: createInitialHistory(normalized, 'Pulihkan Versi Cloud'),
           }));
           setSelectedIds([]);
           fitArtboard(normalized.artboard);
@@ -4434,16 +5260,64 @@ export default function App() {
         onClose={() => setAiVectorModalOpen(false)}
         onInsertSvg={handleInsertAiSvg}
       />
+
+      <RecolorArtworkModal
+        isOpen={recolorModalOpen}
+        onClose={() => setRecolorModalOpen(false)}
+        objects={doc.objects}
+        selectedIds={selectedIds}
+        onApplyRecolor={handleApplyRecolor}
+      />
+
+      <GraphToolModal
+        isOpen={graphModalOpen}
+        onClose={() => setGraphModalOpen(false)}
+        artboardCenter={{
+          x: activeArtboardItem.x + activeArtboardItem.width / 2,
+          y: activeArtboardItem.y + activeArtboardItem.height / 2,
+        }}
+        onCreateGraph={handleCreateGraph}
+      />
+
+      <MacroRecorderModal
+        isOpen={macroModalOpen}
+        onClose={() => setMacroModalOpen(false)}
+        isRecording={isRecordingMacro}
+        recordingSteps={recordingSteps}
+        macros={macros}
+        onStartRecording={() => {
+          setRecordingSteps([]);
+          setIsRecordingMacro(true);
+          setNoticeBanner('Perekaman Makro aktif — lakukan aksi transformasi, gaya, atau efek pada kanvas.');
+        }}
+        onStopAndSaveRecording={(name) => {
+          setIsRecordingMacro(false);
+          if (recordingSteps.length > 0) {
+            const created = createMacroRecord(name, recordingSteps);
+            setMacros((prev) => [created, ...prev]);
+            setRecordingSteps([]);
+            setNoticeBanner(`Makro "${created.name}" (${created.steps.length} langkah) disimpan.`);
+          }
+        }}
+        onPlayMacro={handlePlayMacro}
+        onDeleteMacro={(macroId) => setMacros((prev) => prev.filter((m) => m.id !== macroId))}
+        onImportMacros={(imported) => {
+          setMacros((prev) => [...imported, ...prev]);
+          setNoticeBanner(`${imported.length} makro berhasil diimpor.`);
+        }}
+      />
+
+      <PerspectiveGridModal
+        isOpen={perspectiveGridModalOpen}
+        onClose={() => setPerspectiveGridModalOpen(false)}
+        config={
+          doc.perspectiveGrid ??
+          createDefaultPerspectiveGrid(activeArtboardItem.width, activeArtboardItem.height)
+        }
+        onChange={(nextGrid) =>
+          updateActiveDoc((d) => ({ ...d, perspectiveGrid: nextGrid }))
+        }
+      />
     </div>
   );
-
-  function setDocSafeDeleteLayer(remaining: VectorDocument['layers'], deletedId: string) {
-    const fallbackId = remaining[0].id;
-    updateActiveDoc((d) => ({
-      ...d,
-      layers: remaining,
-      objects: d.objects.filter((o) => o.layerId !== deletedId),
-    }));
-    if (activeLayerId === deletedId) setActiveLayerId(fallbackId);
-  }
 }

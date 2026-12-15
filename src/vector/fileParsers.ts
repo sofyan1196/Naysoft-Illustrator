@@ -1229,6 +1229,7 @@ function parseXmlTagAttrs(raw: string): Record<string, string> {
 
 function parseSimpleXml(xml: string): SvgNode | null {
   const cleaned = xml
+    .replace(/<!\[CDATA\[([\s\S]*?)\]\]>/g, '$1')
     .replace(/<\?[\s\S]*?\?>/g, '')
     .replace(/<!DOCTYPE[\s\S]*?>/gi, '')
     .replace(/<!--[\s\S]*?-->/g, '');
@@ -1242,7 +1243,7 @@ function parseSimpleXml(xml: string): SvgNode | null {
   while ((m = tagRegex.exec(cleaned)) !== null) {
     const textBetween = cleaned.slice(lastIdx, m.index);
     if (stack.length > 0 && textBetween.trim()) {
-      stack[stack.length - 1].textContent += textBetween.trim();
+      stack[stack.length - 1].textContent += (stack[stack.length - 1].textContent ? '\n' : '') + textBetween.trim();
     }
     lastIdx = m.index + m[0].length;
 
@@ -1278,7 +1279,7 @@ function parseSimpleXml(xml: string): SvgNode | null {
 function parseSvgTransform(str: string | undefined): Mat2D {
   let m: Mat2D = [1, 0, 0, 1, 0, 0];
   if (!str) return m;
-  const fnRegex = /(translate|scale|rotate|matrix)\s*\(([^)]+)\)/g;
+  const fnRegex = /(translate|scale|rotate|skewX|skewY|matrix)\s*\(([^)]+)\)/g;
   let match: RegExpExecArray | null;
   while ((match = fnRegex.exec(str)) !== null) {
     const fn = match[1];
@@ -1303,6 +1304,12 @@ function parseSvgTransform(str: string | undefined): Mat2D {
         [1, 0, 0, 1, cx, cy],
         mulMat([cos, sin, -sin, cos, 0, 0], [1, 0, 0, 1, -cx, -cy])
       );
+    } else if (fn === 'skewX') {
+      const rad = ((args[0] ?? 0) * Math.PI) / 180;
+      next = [1, 0, Math.tan(rad), 1, 0, 0];
+    } else if (fn === 'skewY') {
+      const rad = ((args[0] ?? 0) * Math.PI) / 180;
+      next = [1, Math.tan(rad), 0, 1, 0, 0];
     } else if (fn === 'matrix' && args.length >= 6) {
       next = [args[0], args[1], args[2], args[3], args[4], args[5]];
     }
@@ -1322,6 +1329,94 @@ function parseInlineStyle(styleStr: string | undefined): Record<string, string> 
     if (key) out[key] = val;
   }
   return out;
+}
+
+interface CssRuleEntry {
+  selector: string;
+  specificity: number;
+  order: number;
+  declarations: Record<string, string>;
+}
+
+function parseCssStylesheet(cssText: string): CssRuleEntry[] {
+  const cleaned = cssText.replace(/\/\*[\s\S]*?\*\//g, '');
+  const rules: CssRuleEntry[] = [];
+  const blockRegex = /([^{}]+)\{([^}]*)\}/g;
+  let m: RegExpExecArray | null;
+  let order = 0;
+
+  while ((m = blockRegex.exec(cleaned)) !== null) {
+    const rawSelectors = m[1].split(',').map((s) => s.trim()).filter(Boolean);
+    const declarations = parseInlineStyle(m[2]);
+    if (Object.keys(declarations).length === 0) continue;
+
+    for (const sel of rawSelectors) {
+      let spec = 0;
+      const ids = sel.match(/#[\w-]+/g);
+      const classes = sel.match(/\.[\w-]+/g);
+      if (ids) spec += ids.length * 100;
+      if (classes) spec += classes.length * 10;
+      const tagStripped = sel.replace(/#[\w-]+/g, '').replace(/\.[\w-]+/g, '').trim();
+      if (tagStripped && tagStripped !== '*') spec += 1;
+      rules.push({
+        selector: sel,
+        specificity: spec,
+        order: order++,
+        declarations,
+      });
+    }
+  }
+  return rules;
+}
+
+function matchesSimpleSelector(node: SvgNode, simpleSel: string): boolean {
+  const token = simpleSel.trim();
+  if (!token || token === '*') return true;
+  let remaining = token;
+
+  // Extract #id
+  const idMatch = remaining.match(/#([\w-]+)/);
+  if (idMatch) {
+    if (node.attrs.id !== idMatch[1]) return false;
+    remaining = remaining.replace(idMatch[0], '');
+  }
+
+  // Extract .class tokens
+  const classList = (node.attrs.class ?? '').trim().split(/\s+/).filter(Boolean);
+  const classMatches = remaining.match(/\.([\w-]+)/g);
+  if (classMatches) {
+    for (const cm of classMatches) {
+      const cls = cm.slice(1);
+      if (!classList.includes(cls)) return false;
+      remaining = remaining.replace(cm, '');
+    }
+  }
+
+  // Check tag name if remaining
+  const tagName = remaining.trim().toLowerCase();
+  if (tagName && node.tag.toLowerCase() !== tagName) {
+    return false;
+  }
+  return true;
+}
+
+function resolveCssForNode(node: SvgNode, cssRules: CssRuleEntry[]): Record<string, string> {
+  if (cssRules.length === 0) return {};
+  const matched: CssRuleEntry[] = [];
+  for (const rule of cssRules) {
+    // Support simple or descendant selector (match last compound part against node)
+    const parts = rule.selector.split(/\s+/).filter(Boolean);
+    const lastPart = parts[parts.length - 1];
+    if (lastPart && matchesSimpleSelector(node, lastPart)) {
+      matched.push(rule);
+    }
+  }
+  matched.sort((a, b) => a.specificity - b.specificity || a.order - b.order);
+  const merged: Record<string, string> = {};
+  for (const r of matched) {
+    Object.assign(merged, r.declarations);
+  }
+  return merged;
 }
 
 function parseSvgDocument(svgText: string, title: string): VectorDocument {
@@ -1358,6 +1453,8 @@ function parseSvgDocument(svgText: string, title: string): VectorDocument {
       color: LAYER_COLORS[layers.length % LAYER_COLORS.length],
       visible: true,
       locked: false,
+      parentId: null,
+      expanded: true,
     };
     layers.push(l);
     return l.id;
@@ -1366,10 +1463,27 @@ function parseSvgDocument(svgText: string, title: string): VectorDocument {
   const defaultLayerId = ensureLayer('Layer 1');
   const objects: VectorObject[] = [];
 
-  // Collect <linearGradient> and <radialGradient> defs
+  // Collect <style> CSS rules, <linearGradient>/<radialGradient>, <clipPath>, <mask>, and id registry
   const gradientDefs = new Map<string, GradientFill>();
-  const collectGradients = (node: SvgNode) => {
+  const clipDefs = new Map<string, SvgNode>();
+  const maskDefs = new Map<string, SvgNode>();
+  const nodeById = new Map<string, SvgNode>();
+  const cssRules: CssRuleEntry[] = [];
+
+  const collectDefsAndStyles = (node: SvgNode) => {
     const t = node.tag.toLowerCase();
+    if (node.attrs.id) {
+      nodeById.set(node.attrs.id, node);
+    }
+    if (t === 'style' && node.textContent) {
+      cssRules.push(...parseCssStylesheet(node.textContent));
+    }
+    if (t === 'clippath' && node.attrs.id) {
+      clipDefs.set(node.attrs.id, node);
+    }
+    if (t === 'mask' && node.attrs.id) {
+      maskDefs.set(node.attrs.id, node);
+    }
     if ((t === 'lineargradient' || t === 'radialgradient') && node.attrs.id) {
       const stops = node.children
         .filter((c) => c.tag.toLowerCase() === 'stop')
@@ -1398,69 +1512,43 @@ function parseSvgDocument(svgText: string, title: string): VectorDocument {
         });
       }
     }
-    for (const child of node.children) collectGradients(child);
+    for (const child of node.children) collectDefsAndStyles(child);
   };
-  collectGradients(root);
+  collectDefsAndStyles(root);
 
   interface InheritedStyle {
     fill: string | null;
     gradient: GradientFill | null;
     stroke: string | null;
+    strokeGradient: GradientFill | null;
     strokeWidth: number;
     strokeDash: 'solid' | 'dashed' | 'dotted';
     opacity: number;
     mat: Mat2D;
     layerId: string;
+    clipGroupId?: string | null;
   }
 
-  const visit = (node: SvgNode, parent: InheritedStyle, depth: number) => {
-    const inline = parseInlineStyle(node.attrs.style);
-    const fillAttr = inline.fill ?? node.attrs.fill;
-    const strokeAttr = inline.stroke ?? node.attrs.stroke;
-    const swAttr = inline['stroke-width'] ?? node.attrs['stroke-width'];
-    const dashAttr = inline['stroke-dasharray'] ?? node.attrs['stroke-dasharray'];
-    const opAttr = inline.opacity ?? node.attrs.opacity;
-
-    let fill = parent.fill;
-    let gradient = parent.gradient;
-    if (fillAttr !== undefined) {
-      const urlMatch = fillAttr.match(/url\(#([^)]+)\)/);
-      if (urlMatch && gradientDefs.has(urlMatch[1])) {
-        gradient = gradientDefs.get(urlMatch[1]) ?? null;
-        fill = gradient?.stops[0]?.color ?? '#3B82F6';
-      } else {
-        gradient = null;
-        fill = normalizeColor(fillAttr);
-      }
+  const parseShapeNode = (
+    node: SvgNode,
+    mat: Mat2D,
+    style: {
+      fill: string | null;
+      gradient: GradientFill | null;
+      stroke: string | null;
+      strokeGradient: GradientFill | null;
+      strokeWidth: number;
+      strokeDash: 'solid' | 'dashed' | 'dotted';
+      opacity: number;
+      layerId: string;
+      clipGroupId?: string | null;
+      isClipMask?: boolean;
+      arrowStart?: 'none' | 'triangle';
+      arrowEnd?: 'none' | 'triangle';
     }
-
-    const stroke = strokeAttr !== undefined ? normalizeColor(strokeAttr) : parent.stroke;
-    const strokeWidth = swAttr !== undefined ? parseFloat(swAttr) || 0 : parent.strokeWidth;
-    const strokeDash: 'solid' | 'dashed' | 'dotted' = dashAttr
-      ? dashAttr.startsWith('1 ') || dashAttr.startsWith('1,')
-        ? 'dotted'
-        : 'dashed'
-      : parent.strokeDash;
-    const opacity = opAttr !== undefined ? Math.min(1, Math.max(0, parseFloat(opAttr))) : parent.opacity;
-    const mat = mulMat(parent.mat, parseSvgTransform(node.attrs.transform));
-
-    let layerId = parent.layerId;
-    if (node.tag === 'g' && depth === 1 && (node.attrs['inkscape:label'] || node.attrs.id)) {
-      layerId = ensureLayer(node.attrs['inkscape:label'] || node.attrs.id);
-    }
-
-    const nextStyle: InheritedStyle = {
-      fill,
-      gradient,
-      stroke,
-      strokeWidth,
-      strokeDash,
-      opacity,
-      mat,
-      layerId,
-    };
+  ): VectorObject[] => {
     const tag = node.tag.toLowerCase();
-
+    const emitted: VectorObject[] = [];
     const transformPt = (x: number, y: number) => {
       const p = applyMat(mat, x, y);
       return { x: round2(p.x - vbX), y: round2(p.y - vbY) };
@@ -1470,7 +1558,6 @@ function parseSvgDocument(svgText: string, title: string): VectorDocument {
       const p1 = applyMat(mat, dx, dy);
       return { dx: round2(p1.x - p0.x), dy: round2(p1.y - p0.y) };
     };
-
     const isIdentityRotScale =
       Math.abs(mat[0] - 1) < 0.001 &&
       Math.abs(mat[1]) < 0.001 &&
@@ -1486,7 +1573,7 @@ function parseSvgDocument(svgText: string, title: string): VectorDocument {
       if (w > 0 && h > 0) {
         if (isIdentityRotScale) {
           const p = transformPt(x, y);
-          objects.push({
+          emitted.push({
             id: uid('svg_rect'),
             type: 'rect',
             name: node.attrs.id || `Rectangle ${objects.length + 1}`,
@@ -1495,19 +1582,22 @@ function parseSvgDocument(svgText: string, title: string): VectorDocument {
             width: round2(w),
             height: round2(h),
             rx: round2(rx),
-            fill,
-            gradient,
-            stroke,
-            strokeWidth,
-            strokeDash,
-            opacity,
+            fill: style.fill,
+            gradient: style.gradient,
+            stroke: style.stroke,
+            strokeGradient: style.strokeGradient,
+            strokeWidth: style.strokeWidth,
+            strokeDash: style.strokeDash,
+            opacity: style.opacity,
             rotation: 0,
             visible: true,
             locked: false,
-            layerId,
+            layerId: style.layerId,
+            clipGroupId: style.clipGroupId ?? null,
+            isClipMask: style.isClipMask,
           });
         } else {
-          objects.push({
+          emitted.push({
             id: uid('svg_path'),
             type: 'path',
             name: node.attrs.id || `Path ${objects.length + 1}`,
@@ -1518,16 +1608,19 @@ function parseSvgDocument(svgText: string, title: string): VectorDocument {
               transformPt(x, y + h),
             ],
             closed: true,
-            fill,
-            gradient,
-            stroke,
-            strokeWidth,
-            strokeDash,
-            opacity,
+            fill: style.fill,
+            gradient: style.gradient,
+            stroke: style.stroke,
+            strokeGradient: style.strokeGradient,
+            strokeWidth: style.strokeWidth,
+            strokeDash: style.strokeDash,
+            opacity: style.opacity,
             rotation: 0,
             visible: true,
             locked: false,
-            layerId,
+            layerId: style.layerId,
+            clipGroupId: style.clipGroupId ?? null,
+            isClipMask: style.isClipMask,
           });
         }
       }
@@ -1546,7 +1639,7 @@ function parseSvgDocument(svgText: string, title: string): VectorDocument {
         const p = transformPt(cx, cy);
         const sx = Math.hypot(mat[0], mat[1]);
         const sy = Math.hypot(mat[2], mat[3]);
-        objects.push({
+        emitted.push({
           id: uid('svg_ell'),
           type: 'ellipse',
           name: node.attrs.id || `Ellipse ${objects.length + 1}`,
@@ -1554,16 +1647,19 @@ function parseSvgDocument(svgText: string, title: string): VectorDocument {
           cy: p.y,
           rx: round2(rx * sx),
           ry: round2(ry * sy),
-          fill,
-          gradient,
-          stroke,
-          strokeWidth,
-          strokeDash,
-          opacity,
+          fill: style.fill,
+          gradient: style.gradient,
+          stroke: style.stroke,
+          strokeGradient: style.strokeGradient,
+          strokeWidth: style.strokeWidth,
+          strokeDash: style.strokeDash,
+          opacity: style.opacity,
           rotation: 0,
           visible: true,
           locked: false,
-          layerId,
+          layerId: style.layerId,
+          clipGroupId: style.clipGroupId ?? null,
+          isClipMask: style.isClipMask,
         });
       }
     } else if (tag === 'line') {
@@ -1571,21 +1667,26 @@ function parseSvgDocument(svgText: string, title: string): VectorDocument {
       const y1 = parseFloat(node.attrs.y1 ?? '0') || 0;
       const x2 = parseFloat(node.attrs.x2 ?? '0') || 0;
       const y2 = parseFloat(node.attrs.y2 ?? '0') || 0;
-      objects.push({
+      emitted.push({
         id: uid('svg_line'),
         type: 'path',
         name: node.attrs.id || `Line ${objects.length + 1}`,
         points: [transformPt(x1, y1), transformPt(x2, y2)],
         closed: false,
         fill: null,
-        stroke: stroke ?? '#000000',
-        strokeWidth: Math.max(1, strokeWidth),
-        strokeDash,
-        opacity,
+        stroke: style.stroke ?? '#000000',
+        strokeGradient: style.strokeGradient,
+        strokeWidth: Math.max(1, style.strokeWidth),
+        strokeDash: style.strokeDash,
+        arrowStart: style.arrowStart,
+        arrowEnd: style.arrowEnd,
+        opacity: style.opacity,
         rotation: 0,
         visible: true,
         locked: false,
-        layerId,
+        layerId: style.layerId,
+        clipGroupId: style.clipGroupId ?? null,
+        isClipMask: style.isClipMask,
       });
     } else if (tag === 'polygon' || tag === 'polyline') {
       const nums = (node.attrs.points ?? '')
@@ -1598,29 +1699,34 @@ function parseSvgDocument(svgText: string, title: string): VectorDocument {
         pts.push(transformPt(nums[i], nums[i + 1]));
       }
       if (pts.length >= 2) {
-        objects.push({
+        emitted.push({
           id: uid('svg_poly'),
           type: 'path',
           name: node.attrs.id || `${tag === 'polygon' ? 'Polygon' : 'Polyline'} ${objects.length + 1}`,
           points: pts,
           closed: tag === 'polygon',
-          fill: tag === 'polygon' ? fill : null,
-          gradient: tag === 'polygon' ? gradient : null,
-          stroke,
-          strokeWidth,
-          strokeDash,
-          opacity,
+          fill: tag === 'polygon' ? style.fill : null,
+          gradient: tag === 'polygon' ? style.gradient : null,
+          stroke: style.stroke,
+          strokeGradient: style.strokeGradient,
+          strokeWidth: style.strokeWidth,
+          strokeDash: style.strokeDash,
+          arrowStart: style.arrowStart,
+          arrowEnd: style.arrowEnd,
+          opacity: style.opacity,
           rotation: 0,
           visible: true,
           locked: false,
-          layerId,
+          layerId: style.layerId,
+          clipGroupId: style.clipGroupId ?? null,
+          isClipMask: style.isClipMask,
         });
       }
     } else if (tag === 'path' && node.attrs.d) {
       const subpaths = svgPathToSubpaths(node.attrs.d);
       for (const sp of subpaths) {
         if (sp.points.length < 2) continue;
-        objects.push({
+        emitted.push({
           id: uid('svg_path'),
           type: 'path',
           name: node.attrs.id || `Path ${objects.length + 1}`,
@@ -1635,24 +1741,71 @@ function parseSvgDocument(svgText: string, title: string): VectorDocument {
             };
           }),
           closed: sp.closed,
-          fill,
-          gradient,
-          stroke,
-          strokeWidth,
-          strokeDash,
-          opacity,
+          fill: style.fill,
+          gradient: style.gradient,
+          stroke: style.stroke,
+          strokeGradient: style.strokeGradient,
+          strokeWidth: style.strokeWidth,
+          strokeDash: style.strokeDash,
+          arrowStart: style.arrowStart,
+          arrowEnd: style.arrowEnd,
+          opacity: style.opacity,
           rotation: 0,
           visible: true,
           locked: false,
-          layerId,
+          layerId: style.layerId,
+          clipGroupId: style.clipGroupId ?? null,
+          isClipMask: style.isClipMask,
+        });
+      }
+    } else if (tag === 'image') {
+      const href = node.attrs.href ?? node.attrs['xlink:href'] ?? '';
+      const x = parseFloat(node.attrs.x ?? '0') || 0;
+      const y = parseFloat(node.attrs.y ?? '0') || 0;
+      const w = parseFloat(node.attrs.width ?? '100') || 100;
+      const h = parseFloat(node.attrs.height ?? '100') || 100;
+      if (href && w > 0 && h > 0) {
+        const p = transformPt(x, y);
+        const sx = Math.hypot(mat[0], mat[1]);
+        const sy = Math.hypot(mat[2], mat[3]);
+        emitted.push({
+          id: uid('svg_img'),
+          type: 'image',
+          name: node.attrs.id || `Image ${objects.length + 1}`,
+          x: p.x,
+          y: p.y,
+          width: round2(w * sx),
+          height: round2(h * sy),
+          href,
+          embedMode: href.startsWith('data:') ? 'embedded' : 'linked',
+          linkStatus: 'ok',
+          sourceFilename: href.startsWith('data:') ? undefined : href.split('/').pop() || 'image',
+          naturalWidth: Math.round(w),
+          naturalHeight: Math.round(h),
+          fill: null,
+          stroke: null,
+          strokeWidth: 0,
+          opacity: style.opacity,
+          rotation: 0,
+          visible: true,
+          locked: false,
+          layerId: style.layerId,
+          clipGroupId: style.clipGroupId ?? null,
         });
       }
     } else if (tag === 'text' && node.textContent.trim()) {
       const x = parseFloat(node.attrs.x ?? '0') || 0;
       const y = parseFloat(node.attrs.y ?? '0') || 0;
-      const fs = parseFloat(inline['font-size'] ?? node.attrs['font-size'] ?? '24') || 24;
+      const inline = parseInlineStyle(node.attrs.style);
+      const css = resolveCssForNode(node, cssRules);
+      const fs = parseFloat(inline['font-size'] ?? css['font-size'] ?? node.attrs['font-size'] ?? '24') || 24;
+      const fw = inline['font-weight'] ?? css['font-weight'] ?? node.attrs['font-weight'] ?? '600';
+      const ff = (inline['font-family'] ?? css['font-family'] ?? node.attrs['font-family'] ?? 'Plus Jakarta Sans')
+        .replace(/["']/g, '')
+        .split(',')[0]
+        .trim();
       const p = transformPt(x, y);
-      objects.push({
+      emitted.push({
         id: uid('svg_txt'),
         type: 'text',
         name: node.textContent.trim().slice(0, 24),
@@ -1660,18 +1813,164 @@ function parseSvgDocument(svgText: string, title: string): VectorDocument {
         y: p.y,
         text: node.textContent.trim(),
         fontSize: fs,
-        fontFamily: 'Plus Jakarta Sans',
-        fontWeight: inline['font-weight'] ?? node.attrs['font-weight'] ?? '600',
-        fill: fill ?? '#000000',
-        stroke,
-        strokeWidth,
-        opacity,
+        fontFamily: ff || 'Plus Jakarta Sans',
+        fontWeight: fw,
+        fill: style.fill ?? '#000000',
+        stroke: style.stroke,
+        strokeWidth: style.strokeWidth,
+        opacity: style.opacity,
         rotation: 0,
         visible: true,
         locked: false,
-        layerId,
+        layerId: style.layerId,
+        clipGroupId: style.clipGroupId ?? null,
       });
     }
+    return emitted;
+  };
+
+  const visitedUseIds = new Set<string>();
+
+  const visit = (node: SvgNode, parent: InheritedStyle, depth: number, allowSymbolRoot = false) => {
+    const tag = node.tag.toLowerCase();
+    // Skip non-rendered <defs>, <clipPath>, <mask>, <style>, <linearGradient>, <radialGradient>, <symbol>
+    if (
+      tag === 'defs' ||
+      tag === 'clippath' ||
+      tag === 'mask' ||
+      tag === 'style' ||
+      tag === 'lineargradient' ||
+      tag === 'radialgradient' ||
+      (tag === 'symbol' && !allowSymbolRoot)
+    ) {
+      return;
+    }
+
+    const css = resolveCssForNode(node, cssRules);
+    const inline = parseInlineStyle(node.attrs.style);
+    const getProp = (name: string): string | undefined =>
+      inline[name] ?? css[name] ?? node.attrs[name];
+
+    const fillAttr = getProp('fill');
+    const strokeAttr = getProp('stroke');
+    const swAttr = getProp('stroke-width');
+    const dashAttr = getProp('stroke-dasharray');
+    const opAttr = getProp('opacity');
+    const clipAttr = getProp('clip-path') ?? node.attrs['clip-path'];
+    const maskAttr = getProp('mask') ?? node.attrs.mask;
+    const markerStart = getProp('marker-start') ?? node.attrs['marker-start'];
+    const markerEnd = getProp('marker-end') ?? node.attrs['marker-end'];
+
+    let fill = parent.fill;
+    let gradient = parent.gradient;
+    if (fillAttr !== undefined) {
+      const urlMatch = fillAttr.match(/url\(#([^)]+)\)/);
+      if (urlMatch && gradientDefs.has(urlMatch[1])) {
+        gradient = gradientDefs.get(urlMatch[1]) ?? null;
+        fill = gradient?.stops[0]?.color ?? '#3B82F6';
+      } else {
+        gradient = null;
+        fill = normalizeColor(fillAttr);
+      }
+    }
+
+    let stroke = parent.stroke;
+    let strokeGradient = parent.strokeGradient;
+    if (strokeAttr !== undefined) {
+      const urlMatch = strokeAttr.match(/url\(#([^)]+)\)/);
+      if (urlMatch && gradientDefs.has(urlMatch[1])) {
+        strokeGradient = gradientDefs.get(urlMatch[1]) ?? null;
+        stroke = strokeGradient?.stops[0]?.color ?? '#111827';
+      } else {
+        strokeGradient = null;
+        stroke = normalizeColor(strokeAttr);
+      }
+    }
+
+    const strokeWidth = swAttr !== undefined ? parseFloat(swAttr) || 0 : parent.strokeWidth;
+    const strokeDash: 'solid' | 'dashed' | 'dotted' = dashAttr && dashAttr !== 'none'
+      ? dashAttr.startsWith('1 ') || dashAttr.startsWith('1,')
+        ? 'dotted'
+        : 'dashed'
+      : dashAttr === 'none'
+      ? 'solid'
+      : parent.strokeDash;
+    const opacity = opAttr !== undefined ? Math.min(1, Math.max(0, parseFloat(opAttr))) : parent.opacity;
+    const mat = mulMat(parent.mat, parseSvgTransform(node.attrs.transform));
+
+    let layerId = parent.layerId;
+    if (tag === 'g' && depth === 1 && (node.attrs['inkscape:label'] || node.attrs.id)) {
+      layerId = ensureLayer(node.attrs['inkscape:label'] || node.attrs.id);
+    }
+
+    // Resolve <clipPath> or <mask> referencing defs
+    let activeClipGroupId = parent.clipGroupId ?? null;
+    const refMatch = (clipAttr || maskAttr || '').match(/url\(#([^)]+)\)/);
+    if (refMatch) {
+      const refId = refMatch[1];
+      const clipDef = clipDefs.get(refId) ?? maskDefs.get(refId);
+      if (clipDef && clipDef.children.length > 0) {
+        const newClipId = uid('svgclip');
+        const maskNode = clipDef.children[0];
+        const maskMat = mulMat(mat, parseSvgTransform(clipDef.attrs.transform));
+        const maskObjects = parseShapeNode(maskNode, maskMat, {
+          fill: null,
+          gradient: null,
+          stroke: null,
+          strokeGradient: null,
+          strokeWidth: 0,
+          strokeDash: 'solid',
+          opacity: 1,
+          layerId,
+          clipGroupId: newClipId,
+          isClipMask: true,
+        });
+        if (maskObjects.length > 0) {
+          objects.push(maskObjects[0]);
+          activeClipGroupId = newClipId;
+        }
+      }
+    }
+
+    const nextStyle: InheritedStyle = {
+      fill,
+      gradient,
+      stroke,
+      strokeGradient,
+      strokeWidth,
+      strokeDash,
+      opacity,
+      mat,
+      layerId,
+      clipGroupId: activeClipGroupId,
+    };
+
+    // Handle <use href="#target" x="..." y="..." />
+    if (tag === 'use') {
+      const rawHref = node.attrs.href ?? node.attrs['xlink:href'] ?? '';
+      const targetId = rawHref.replace(/^#/, '').trim();
+      const targetNode = targetId ? nodeById.get(targetId) : undefined;
+      if (targetNode && !visitedUseIds.has(targetId)) {
+        visitedUseIds.add(targetId);
+        const ux = parseFloat(node.attrs.x ?? '0') || 0;
+        const uy = parseFloat(node.attrs.y ?? '0') || 0;
+        const useMat = mulMat(mat, [1, 0, 0, 1, ux, uy]);
+        const targetStyle: InheritedStyle = {
+          ...nextStyle,
+          mat: useMat,
+        };
+        visit(targetNode, targetStyle, depth + 1, true);
+        visitedUseIds.delete(targetId);
+      }
+      return;
+    }
+
+    const shapes = parseShapeNode(node, mat, {
+      ...nextStyle,
+      arrowStart: markerStart ? 'triangle' : 'none',
+      arrowEnd: markerEnd ? 'triangle' : 'none',
+    });
+    objects.push(...shapes);
 
     for (const child of node.children) {
       visit(child, nextStyle, depth + 1);
@@ -1684,11 +1983,13 @@ function parseSvgDocument(svgText: string, title: string): VectorDocument {
       fill: '#000000',
       gradient: null,
       stroke: null,
+      strokeGradient: null,
       strokeWidth: 1,
       strokeDash: 'solid',
       opacity: 1,
       mat: [1, 0, 0, 1, 0, 0],
       layerId: defaultLayerId,
+      clipGroupId: null,
     },
     0
   );

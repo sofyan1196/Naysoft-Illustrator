@@ -22,6 +22,7 @@ import {
   PanelRightOpen,
   Printer,
   Redo2,
+  RefreshCw,
   Ruler,
   Scissors,
   Search,
@@ -171,6 +172,17 @@ interface TopBarProps {
   onOpenTransformEach?: () => void;
   onGenerateContour?: (direction: 'outward' | 'inward', steps: number, offsetPx: number) => void;
   onOpenAiVectorModal?: () => void;
+  onOpenRecolorModal?: () => void;
+  onOpenGraphModal?: () => void;
+  onOpenMacroModal?: () => void;
+  onOpenPerspectiveGridModal?: () => void;
+  onCreateCompoundShape?: () => void;
+  onToggleLiveRepeater?: () => void;
+  onToggle3DExtrude?: () => void;
+  viewRotationDeg?: number;
+  onResetViewRotation?: () => void;
+  onOpenUpdateModal?: () => void;
+  updateAvailableVersion?: string | null;
 }
 
 type MenuKey = 'file' | 'edit' | 'object' | 'type' | 'select' | 'effect' | 'view' | 'window' | 'help' | null;
@@ -306,6 +318,17 @@ export const TopBar: React.FC<TopBarProps> = ({
   onOpenTransformEach,
   onGenerateContour,
   onOpenAiVectorModal,
+  onOpenRecolorModal,
+  onOpenGraphModal,
+  onOpenMacroModal,
+  onOpenPerspectiveGridModal,
+  onCreateCompoundShape,
+  onToggleLiveRepeater,
+  onToggle3DExtrude,
+  viewRotationDeg = 0,
+  onResetViewRotation,
+  onOpenUpdateModal,
+  updateAvailableVersion = null,
 }) => {
   const [openMenu, setOpenMenu] = useState<MenuKey>(null);
   const [editingTitle, setEditingTitle] = useState(false);
@@ -733,6 +756,43 @@ export const TopBar: React.FC<TopBarProps> = ({
                 >
                   Offset Path (+12 px)
                 </button>
+                {onOpenRecolorModal && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setOpenMenu(null);
+                      onOpenRecolorModal();
+                    }}
+                    className="w-full px-3 py-1.5 text-left text-xs hover:bg-[#2F80ED] hover:text-white"
+                  >
+                    Recolor Artwork (Ganti Palet)...
+                  </button>
+                )}
+                {onCreateCompoundShape && (
+                  <button
+                    type="button"
+                    disabled={!hasSelection}
+                    onClick={() => {
+                      setOpenMenu(null);
+                      onCreateCompoundShape();
+                    }}
+                    className="w-full px-3 py-1.5 text-left text-xs hover:bg-[#2F80ED] hover:text-white disabled:opacity-40"
+                  >
+                    Buat Compound Shape (Live)
+                  </button>
+                )}
+                {onOpenGraphModal && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setOpenMenu(null);
+                      onOpenGraphModal();
+                    }}
+                    className="w-full px-3 py-1.5 text-left text-xs hover:bg-[#2F80ED] hover:text-white"
+                  >
+                    Graph Tools (Grafik Data CSV)...
+                  </button>
+                )}
                 <div className="my-1 border-t border-[#32353D]" />
                 <button
                   type="button"
@@ -1453,6 +1513,37 @@ export const TopBar: React.FC<TopBarProps> = ({
                   <span>Alat Liquify (Warp/Twirl/Bloat)</span>
                   <span className="text-[10px] opacity-60 font-mono-num">Shift+R</span>
                 </button>
+                {(onToggleLiveRepeater || onToggle3DExtrude) && (
+                  <>
+                    <div className="my-1 border-t border-[#32353D]" />
+                    {onToggleLiveRepeater && (
+                      <button
+                        type="button"
+                        disabled={!hasSelection}
+                        onClick={() => {
+                          setOpenMenu(null);
+                          onToggleLiveRepeater();
+                        }}
+                        className="w-full px-3 py-1.5 text-left text-xs hover:bg-[#2F80ED] hover:text-white disabled:opacity-40"
+                      >
+                        Live Repeater (Radial / Grid / Mirror)
+                      </button>
+                    )}
+                    {onToggle3DExtrude && (
+                      <button
+                        type="button"
+                        disabled={!hasSelection}
+                        onClick={() => {
+                          setOpenMenu(null);
+                          onToggle3DExtrude();
+                        }}
+                        className="w-full px-3 py-1.5 text-left text-xs hover:bg-[#2F80ED] hover:text-white disabled:opacity-40"
+                      >
+                        3D Extrude &amp; Bevel
+                      </button>
+                    )}
+                  </>
+                )}
               </div>
             )}
           </div>
@@ -1673,6 +1764,32 @@ export const TopBar: React.FC<TopBarProps> = ({
                     <span className="text-[11px]">{showPrintMarks ? 'Aktif' : 'Mati'}</span>
                   </button>
                 )}
+                <div className="my-1 border-t border-[#32353D]" />
+                {onOpenPerspectiveGridModal && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setOpenMenu(null);
+                      onOpenPerspectiveGridModal();
+                    }}
+                    className="w-full px-3 py-1.5 text-left text-xs hover:bg-[#2F80ED] hover:text-white"
+                  >
+                    Perspective Grid (1/2/3-Point)...
+                  </button>
+                )}
+                {onResetViewRotation && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setOpenMenu(null);
+                      onResetViewRotation();
+                    }}
+                    className="w-full px-3 py-1.5 text-left text-xs hover:bg-[#2F80ED] hover:text-white flex items-center justify-between"
+                  >
+                    <span>Reset Rotasi Kanvas (0°)</span>
+                    <span className="text-[10px] font-mono-num">{Math.round(viewRotationDeg)}°</span>
+                  </button>
+                )}
               </div>
             )}
           </div>
@@ -1758,6 +1875,18 @@ export const TopBar: React.FC<TopBarProps> = ({
                 >
                   Panel Simbol, Pola &amp; Gaya
                 </button>
+                {onOpenMacroModal && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setOpenMenu(null);
+                      onOpenMacroModal();
+                    }}
+                    className="w-full px-3 py-1 text-left text-xs hover:bg-[#2F80ED] hover:text-white"
+                  >
+                    Macro Recorder (Actions)...
+                  </button>
+                )}
                 <div className="my-1 border-t border-[#32353D]" />
                 <button
                   type="button"
@@ -1866,6 +1995,25 @@ export const TopBar: React.FC<TopBarProps> = ({
                     className="w-full px-3 py-1.5 text-left text-xs hover:bg-[#2F80ED] hover:text-white flex items-center gap-2"
                   >
                     <Activity className="w-3.5 h-3.5 text-[#10B981]" /> Benchmark Performa...
+                  </button>
+                )}
+                {onOpenUpdateModal && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setOpenMenu(null);
+                      onOpenUpdateModal();
+                    }}
+                    className="w-full px-3 py-1.5 text-left text-xs hover:bg-[#2F80ED] hover:text-white flex items-center justify-between gap-2"
+                  >
+                    <span className="flex items-center gap-2">
+                      <RefreshCw className="w-3.5 h-3.5 text-[#60A5FA]" /> Cek Pembaruan (GitHub)...
+                    </span>
+                    {updateAvailableVersion && (
+                      <span className="text-[10px] font-mono-num text-[#FF9A00]">
+                        v{updateAvailableVersion}
+                      </span>
+                    )}
                   </button>
                 )}
                 <div className="my-1 border-t border-[#32353D]" />
@@ -2051,6 +2199,18 @@ export const TopBar: React.FC<TopBarProps> = ({
           <span className="hidden sm:inline">Buka File</span>
           <ChevronDown className="w-3 h-3 opacity-60 hidden sm:inline" />
         </button>
+
+        {onOpenUpdateModal && updateAvailableVersion && (
+          <button
+            type="button"
+            onClick={onOpenUpdateModal}
+            title={`Pembaruan v${updateAvailableVersion} tersedia di GitHub Release`}
+            className="px-2 py-1.5 rounded-md bg-[#331E0B] hover:bg-[#472B10] border border-[#FF9A00]/60 text-xs font-medium text-[#FBBF24] flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0"
+          >
+            <RefreshCw className="w-3.5 h-3.5" />
+            <span className="font-mono-num">Update v{updateAvailableVersion}</span>
+          </button>
+        )}
 
         <button
           type="button"

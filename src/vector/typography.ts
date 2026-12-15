@@ -1,3 +1,4 @@
+import opentype from 'opentype.js';
 import {
   clamp,
   convertObjectToPath,
@@ -14,6 +15,206 @@ import {
   VectorText,
 } from './types';
 import { samplePathWithArcLength } from './variableStroke';
+
+// ============================================================================
+// OpenType (.ttf / .otf / .woff) Runtime Cache & Curve Conversion
+// ============================================================================
+
+const registeredOpenTypeFonts = new Map<string, opentype.Font>();
+
+function uint8ToBase64(bytes: Uint8Array): string {
+  if (typeof Buffer !== 'undefined') {
+    return Buffer.from(bytes).toString('base64');
+  }
+  let bin = '';
+  const chunk = 0x8000;
+  for (let i = 0; i < bytes.length; i += chunk) {
+    bin += String.fromCharCode(...bytes.subarray(i, i + chunk));
+  }
+  return btoa(bin);
+}
+
+function base64ToArrayBuffer(b64: string): ArrayBuffer {
+  const clean = b64.includes(',') ? b64.split(',')[1] : b64;
+  if (typeof Buffer !== 'undefined') {
+    const buf = Buffer.from(clean, 'base64');
+    return buf.buffer.slice(buf.byteOffset, buf.byteOffset + buf.byteLength);
+  }
+  const bin = atob(clean);
+  const bytes = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) {
+    bytes[i] = bin.charCodeAt(i);
+  }
+  return bytes.buffer;
+}
+
+export function getRegisteredOpenTypeFont(family: string): opentype.Font | undefined {
+  return registeredOpenTypeFonts.get(family.trim().toLowerCase());
+}
+
+export function registerOpenTypeFontFromBase64(
+  family: string,
+  base64: string
+): opentype.Font | null {
+  try {
+    const buf = base64ToArrayBuffer(base64);
+    const font = opentype.parse(buf);
+    registeredOpenTypeFonts.set(family.trim().toLowerCase(), font);
+    return font;
+  } catch {
+    return null;
+  }
+}
+
+export function parseFontBufferInfo(
+  buffer: ArrayBuffer,
+  fallbackName = 'Custom Font'
+): {
+  family: string;
+  category: FontEntry['category'];
+  base64: string;
+  glyphsCount: number;
+} {
+  const font = opentype.parse(buffer);
+  const names = font.names as unknown as Record<string, Record<string, string>>;
+  const rawFamily =
+    names?.fontFamily?.en ||
+    names?.preferredFamily?.en ||
+    Object.values(names?.fontFamily ?? {})[0] ||
+    fallbackName.replace(/\.(ttf|otf|woff2?)$/i, '');
+  const family = String(rawFamily).trim() || fallbackName;
+  const lower = family.toLowerCase();
+  const category: FontEntry['category'] =
+    lower.includes('mono') || lower.includes('code') || lower.includes('courier')
+      ? 'Mono'
+      : lower.includes('serif') || lower.includes('times') || lower.includes('garamond')
+      ? 'Serif'
+      : lower.includes('display') || lower.includes('script')
+      ? 'Display'
+      : 'Sans';
+  const base64 = uint8ToBase64(new Uint8Array(buffer));
+  registeredOpenTypeFonts.set(family.toLowerCase(), font);
+  return {
+    family,
+    category,
+    base64,
+    glyphsCount: font.glyphs?.length ?? 0,
+  };
+}
+
+function contourSignedArea(pts: AnchorPoint[]): number {
+  let area = 0;
+  for (let i = 0; i < pts.length; i++) {
+    const a = pts[i];
+    const b = pts[(i + 1) % pts.length];
+    area += a.x * b.y - b.x * a.y;
+  }
+  return area / 2;
+}
+
+function pointInsideContour(pt: { x: number; y: number }, ring: AnchorPoint[]): boolean {
+  let inside = false;
+  for (let i = 0, j = ring.length - 1; i < ring.length; j = i++) {
+    const xi = ring[i].x;
+    const yi = ring[i].y;
+    const xj = ring[j].x;
+    const yj = ring[j].y;
+    const intersect =
+      yi > pt.y !== yj > pt.y &&
+      pt.x < ((xj - xi) * (pt.y - yi)) / (yj - yi || 1e-9) + xi;
+    if (intersect) inside = !inside;
+  }
+  return inside;
+}
+
+function parseSvgPathDataToContours(d: string): AnchorPoint[][] {
+  const tokens = d.match(/[a-zA-Z]|[-+]?(?:\d+\.?\d*|\.\d+)(?:[eE][-+]?\d+)?/g);
+  if (!tokens) return [];
+
+  const contours: AnchorPoint[][] = [];
+  let current: AnchorPoint[] = [];
+  let cx = 0;
+  let cy = 0;
+  let idx = 0;
+
+  const nextNum = () => {
+    const v = Number(tokens[idx++]);
+    return Number.isFinite(v) ? v : 0;
+  };
+
+  while (idx < tokens.length) {
+    const cmd = tokens[idx++];
+    if (cmd === 'M') {
+      if (current.length >= 2) contours.push(current);
+      cx = nextNum();
+      cy = nextNum();
+      current = [{ x: round2(cx), y: round2(cy), smooth: false }];
+    } else if (cmd === 'L') {
+      const x = nextNum();
+      const y = nextNum();
+      current.push({ x: round2(x), y: round2(y), smooth: false });
+      cx = x;
+      cy = y;
+    } else if (cmd === 'Q') {
+      const qx = nextNum();
+      const qy = nextNum();
+      const x = nextNum();
+      const y = nextNum();
+      // Convert Quadratic Bezier -> Cubic Bezier handles on anchor points
+      const cp1x = cx + (2 / 3) * (qx - cx);
+      const cp1y = cy + (2 / 3) * (qy - cy);
+      const cp2x = x + (2 / 3) * (qx - x);
+      const cp2y = y + (2 / 3) * (qy - y);
+      if (current.length > 0) {
+        const prev = current[current.length - 1];
+        prev.handleOut = { dx: round2(cp1x - prev.x), dy: round2(cp1y - prev.y) };
+      }
+      current.push({
+        x: round2(x),
+        y: round2(y),
+        smooth: true,
+        handleIn: { dx: round2(cp2x - x), dy: round2(cp2y - y) },
+      });
+      cx = x;
+      cy = y;
+    } else if (cmd === 'C') {
+      const x1 = nextNum();
+      const y1 = nextNum();
+      const x2 = nextNum();
+      const y2 = nextNum();
+      const x = nextNum();
+      const y = nextNum();
+      if (current.length > 0) {
+        const prev = current[current.length - 1];
+        prev.handleOut = { dx: round2(x1 - prev.x), dy: round2(y1 - prev.y) };
+      }
+      current.push({
+        x: round2(x),
+        y: round2(y),
+        smooth: true,
+        handleIn: { dx: round2(x2 - x), dy: round2(y2 - y) },
+      });
+      cx = x;
+      cy = y;
+    } else if (cmd === 'Z' || cmd === 'z') {
+      if (current.length >= 2) {
+        // Merge duplicate closing point if identical to first
+        const first = current[0];
+        const last = current[current.length - 1];
+        if (Math.hypot(first.x - last.x, first.y - last.y) < 0.05 && current.length > 2) {
+          if (last.handleIn && !first.handleIn) {
+            first.handleIn = last.handleIn;
+          }
+          current.pop();
+        }
+        contours.push(current);
+      }
+      current = [];
+    }
+  }
+  if (current.length >= 2) contours.push(current);
+  return contours.filter((c) => c.length >= 3);
+}
 
 export const DEFAULT_FONT_LIBRARY: FontEntry[] = [
   {
@@ -69,7 +270,21 @@ export const DEFAULT_FONT_LIBRARY: FontEntry[] = [
 ];
 
 export function ensureGoogleFontStylesheet(font: FontEntry): void {
-  if (typeof document === 'undefined' || !font.googleUrl) return;
+  if (font.opentypeBase64) {
+    registerOpenTypeFontFromBase64(font.family, font.opentypeBase64);
+  }
+  if (typeof document === 'undefined') return;
+  if (font.opentypeBase64) {
+    const faceId = `vektorai_otface_${font.id}`;
+    if (!document.getElementById(faceId)) {
+      const style = document.createElement('style');
+      style.id = faceId;
+      style.textContent = `@font-face { font-family: "${font.family.replace(/"/g, '\\"')}"; src: url("data:font/opentype;base64,${font.opentypeBase64}"); font-display: swap; }`;
+      document.head.appendChild(style);
+    }
+    return;
+  }
+  if (!font.googleUrl) return;
   const id = `vektorai_font_${font.id}`;
   if (document.getElementById(id)) return;
   const link = document.createElement('link');
@@ -113,6 +328,15 @@ export function measureCharAdvance(ch: string, obj: VectorText): number {
   const sx = Math.max(0.25, (obj.scaleX ?? 100) / 100);
   const isSmallCaps = obj.openTypeCase === 'small-caps';
   const weightFactor = Number(obj.fontWeight) >= 700 ? 1.05 : 1;
+  const otFont = getRegisteredOpenTypeFont(obj.fontFamily);
+  if (otFont) {
+    const chMeasured = isSmallCaps && ch >= 'a' && ch <= 'z' ? ch.toUpperCase() : ch;
+    const scaleFactor = isSmallCaps && ch >= 'a' && ch <= 'z' ? 0.74 : 1;
+    const adv = otFont.getAdvanceWidth(chMeasured, obj.fontSize * scaleFactor);
+    if (Number.isFinite(adv) && adv > 0) {
+      return adv * sx * weightFactor + (obj.letterSpacing ?? 0) + (obj.kerning ?? 0);
+    }
+  }
   const base =
     obj.openTypeTabularNums && ch >= '0' && ch <= '9'
       ? 0.62
@@ -432,7 +656,7 @@ export function createTextOnPathFromObject(
  * Turns any VectorText (Point Type, Area Type, Vertical Text, or Type on Path)
  * into editable compound VectorPath glyphs with inner counter holes preserved.
  */
-export function convertTextToOutlines(obj: VectorText): VectorPath[] {
+export function convertTextToOutlines(obj: VectorText, allObjects?: VectorObject[]): VectorPath[] {
   const mode = obj.typeMode ?? 'point';
   const sx = Math.max(0.25, (obj.scaleX ?? 100) / 100);
   const sy = Math.max(0.25, (obj.scaleY ?? 100) / 100);
@@ -440,6 +664,9 @@ export function convertTextToOutlines(obj: VectorText): VectorPath[] {
   const isSmallCaps = obj.openTypeCase === 'small-caps';
   const bShift = obj.baselineShift ?? 0;
   const outlineGroupId = uid('outlines');
+  const otFont = getRegisteredOpenTypeFont(obj.fontFamily);
+  const effectiveText =
+    mode === 'area' && allObjects ? getThreadedTextDisplayText(obj, allObjects) : obj.text;
 
   const glyphPaths: VectorPath[] = [];
 
@@ -450,6 +677,96 @@ export function convertTextToOutlines(obj: VectorText): VectorPath[] {
     angleDeg = 0,
     charScale = 1
   ) => {
+    if (otFont && ch.trim().length > 0) {
+      const chToUse = isSmallCaps && ch >= 'a' && ch <= 'z' ? ch.toUpperCase() : ch;
+      const smallScale = isSmallCaps && ch >= 'a' && ch <= 'z' ? 0.74 : 1;
+      const otPath = otFont.getPath(
+        chToUse,
+        0,
+        0,
+        obj.fontSize * charScale * smallScale
+      );
+      const d = otPath.toPathData(2);
+      const contours = parseSvgPathDataToContours(d);
+      if (contours.length > 0) {
+        const transformPt = (p: AnchorPoint): AnchorPoint => {
+          const lx = p.x * sx + -p.y * italicSkew;
+          const ly = p.y * sy;
+          const wx = baselineX + lx;
+          const wy = baselineY - bShift + ly;
+          const rotVec = (v?: { dx: number; dy: number }) => {
+            if (!v) return undefined;
+            const vx = v.dx * sx + -v.dy * italicSkew;
+            const vy = v.dy * sy;
+            if (!angleDeg) return { dx: round2(vx), dy: round2(vy) };
+            const r = rotatePtAround(vx, vy, 0, 0, angleDeg);
+            return { dx: r.x, dy: r.y };
+          };
+          const finalPos = angleDeg
+            ? rotatePtAround(wx, wy, baselineX, baselineY, angleDeg)
+            : { x: round2(wx), y: round2(wy) };
+          return {
+            x: finalPos.x,
+            y: finalPos.y,
+            smooth: p.smooth,
+            handleIn: rotVec(p.handleIn),
+            handleOut: rotVec(p.handleOut),
+          };
+        };
+
+        const transformedContours = contours.map((ring) => ring.map(transformPt));
+        // Classify holes via even-odd nesting containment
+        const outers: { ring: AnchorPoint[]; holes: AnchorPoint[][] }[] = [];
+        const sorted = transformedContours
+          .map((ring) => ({ ring, absArea: Math.abs(contourSignedArea(ring)) }))
+          .sort((a, b) => b.absArea - a.absArea);
+
+        for (const item of sorted) {
+          let depth = 0;
+          let parentOuterIdx = -1;
+          for (let oi = 0; oi < outers.length; oi++) {
+            if (pointInsideContour(item.ring[0], outers[oi].ring)) {
+              depth += 1;
+              parentOuterIdx = oi;
+            }
+          }
+          if (depth % 2 === 1 && parentOuterIdx >= 0) {
+            outers[parentOuterIdx].holes.push(item.ring);
+          } else {
+            outers.push({ ring: item.ring, holes: [] });
+          }
+        }
+
+        for (const entry of outers) {
+          glyphPaths.push({
+            id: uid('glyph'),
+            type: 'path',
+            name: `${ch} (Outline)`,
+            points: entry.ring,
+            holes: entry.holes.length > 0 ? entry.holes : undefined,
+            fillRule: entry.holes.length > 0 ? 'evenodd' : undefined,
+            closed: true,
+            fill: obj.fill ?? '#111827',
+            gradient: obj.gradient ?? null,
+            stroke: obj.stroke,
+            strokeWidth: obj.strokeWidth,
+            strokeDash: obj.strokeDash,
+            strokeCap: obj.strokeCap,
+            strokeJoin: obj.strokeJoin,
+            blendMode: obj.blendMode,
+            effects: obj.effects,
+            opacity: obj.opacity,
+            rotation: 0,
+            visible: obj.visible,
+            locked: obj.locked,
+            layerId: obj.layerId,
+            groupId: outlineGroupId,
+          });
+        }
+        return;
+      }
+    }
+
     const { def, scale } = getGlyphDefinition(ch, isSmallCaps);
     if (def.outer.length === 0) return;
 
@@ -545,7 +862,7 @@ export function convertTextToOutlines(obj: VectorText): VectorPath[] {
     });
   } else if (mode === 'area') {
     const boxW = Math.max(40, obj.boxWidth ?? 260);
-    const { lines } = wrapAreaTextLines(obj);
+    const { lines } = wrapAreaTextLines({ ...obj, text: effectiveText });
     const underlineOn = hasUnderlineDecoration(obj);
     const strikeOn = hasStrikethroughDecoration(obj);
 
@@ -739,3 +1056,149 @@ export function findAndReplaceInObjects(
     modifiedIds,
   };
 }
+
+// ============================================================================
+// Text Threading (Overflow Text Flowing Across Linked Area Frames)
+// ============================================================================
+
+export interface ThreadedTextSlice {
+  displayText: string;
+  hasOverflow: boolean;
+  chainIds: string[];
+}
+
+export function computeThreadedTextLayout(
+  objects: VectorObject[]
+): Map<string, ThreadedTextSlice> {
+  const result = new Map<string, ThreadedTextSlice>();
+  const areaMap = new Map<string, VectorText>();
+  for (const obj of objects) {
+    if (obj.type === 'text' && obj.typeMode === 'area') {
+      areaMap.set(obj.id, obj);
+    }
+  }
+  if (areaMap.size === 0) return result;
+
+  const processed = new Set<string>();
+
+  for (const frame of areaMap.values()) {
+    const hasPrev = Boolean(frame.prevThreadId && areaMap.has(frame.prevThreadId));
+    if (hasPrev) continue;
+
+    if (!frame.nextThreadId || !areaMap.has(frame.nextThreadId)) {
+      // Standalone Area Type frame: just compute overflow flag
+      const lh = frame.fontSize * (frame.lineHeight ?? 1.25);
+      const boxH = Math.max(lh, frame.boxHeight ?? 140);
+      const { totalHeight } = wrapAreaTextLines(frame);
+      result.set(frame.id, {
+        displayText: frame.text,
+        hasOverflow: totalHeight > boxH + 2,
+        chainIds: [frame.id],
+      });
+      processed.add(frame.id);
+      continue;
+    }
+
+    // Walk linked thread chain from head -> tail
+    const chain: VectorText[] = [];
+    const seen = new Set<string>();
+    let cur: VectorText | undefined = frame;
+    while (cur && !seen.has(cur.id)) {
+      seen.add(cur.id);
+      chain.push(cur);
+      cur = cur.nextThreadId ? areaMap.get(cur.nextThreadId) : undefined;
+    }
+
+    const chainIds = chain.map((c) => c.id);
+    const combinedText =
+      chain[0].text.trim().length > 0
+        ? chain[0].text
+        : chain.map((c) => c.text).filter((t) => t.trim().length > 0).join(' ');
+
+    // Split into paragraphs/words tokens while preserving explicit line breaks
+    const paragraphs = combinedText.split('\n');
+    const tokensByPara = paragraphs.map((p) =>
+      p.split(/\s+/).filter((w) => w.length > 0)
+    );
+    let pIdx = 0;
+    let wIdx = 0;
+
+    for (let fi = 0; fi < chain.length; fi++) {
+      const targetFrame = chain[fi];
+      const lh = Math.max(8, targetFrame.fontSize * (targetFrame.lineHeight ?? 1.25));
+      const boxH = Math.max(lh, targetFrame.boxHeight ?? 140);
+      const maxLines = Math.max(1, Math.floor(boxH / lh));
+      const isLastFrame = fi === chain.length - 1;
+
+      if (pIdx >= tokensByPara.length) {
+        result.set(targetFrame.id, {
+          displayText: '',
+          hasOverflow: false,
+          chainIds,
+        });
+        processed.add(targetFrame.id);
+        continue;
+      }
+
+      // Greedily add words while wrapped line count stays within maxLines
+      let acceptedText = '';
+      let overflowed = false;
+
+      while (pIdx < tokensByPara.length) {
+        const paraWords = tokensByPara[pIdx];
+        if (wIdx >= paraWords.length) {
+          if (pIdx < tokensByPara.length - 1) {
+            const candidateParaBreak = acceptedText + '\n';
+            const { lines } = wrapAreaTextLines({ ...targetFrame, text: candidateParaBreak });
+            if (lines.length <= maxLines) {
+              acceptedText = candidateParaBreak;
+            } else {
+              overflowed = true;
+              break;
+            }
+          }
+          pIdx += 1;
+          wIdx = 0;
+          continue;
+        }
+
+        const word = paraWords[wIdx];
+        const sep = acceptedText.length === 0 || acceptedText.endsWith('\n') ? '' : ' ';
+        const candidate = acceptedText + sep + word;
+        const { lines } = wrapAreaTextLines({ ...targetFrame, text: candidate });
+        if (lines.length <= maxLines || acceptedText.length === 0) {
+          acceptedText = candidate;
+          wIdx += 1;
+        } else {
+          overflowed = true;
+          break;
+        }
+      }
+
+      const remainingWordsExist =
+        pIdx < tokensByPara.length &&
+        (pIdx < tokensByPara.length - 1 || wIdx < tokensByPara[pIdx].length);
+
+      result.set(targetFrame.id, {
+        displayText: acceptedText,
+        hasOverflow: isLastFrame && (overflowed || remainingWordsExist),
+        chainIds,
+      });
+      processed.add(targetFrame.id);
+    }
+  }
+
+  return result;
+}
+
+export function getThreadedTextDisplayText(
+  obj: VectorText,
+  allObjects?: VectorObject[]
+): string {
+  if (!allObjects || obj.typeMode !== 'area' || (!obj.prevThreadId && !obj.nextThreadId)) {
+    return obj.text;
+  }
+  const map = computeThreadedTextLayout(allObjects);
+  return map.get(obj.id)?.displayText ?? obj.text;
+}
+

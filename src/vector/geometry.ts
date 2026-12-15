@@ -540,11 +540,19 @@ export function convertObjectToPath(obj: VectorObject): VectorPath {
     name: obj.name,
     fill: obj.fill,
     gradient: obj.gradient ?? null,
+    freeformGradient: obj.freeformGradient ?? null,
+    patternId: obj.patternId ?? null,
     stroke: obj.stroke,
+    strokeGradient: obj.strokeGradient ?? null,
     strokeWidth: obj.strokeWidth,
     strokeDash: obj.strokeDash,
     strokeCap: obj.strokeCap,
     strokeJoin: obj.strokeJoin,
+    strokeAlign: obj.strokeAlign,
+    arrowStart: obj.arrowStart,
+    arrowEnd: obj.arrowEnd,
+    arrowScale: obj.arrowScale,
+    appearance: obj.appearance ?? null,
     blendMode: obj.blendMode,
     blendMeta: obj.blendMeta ?? null,
     effects: obj.effects,
@@ -803,14 +811,20 @@ function transformExtrasByAffine(
 
 export function translateObject(obj: VectorObject, dx: number, dy: number): VectorObject {
   const extras = transformExtrasByAffine(obj, (x, y) => ({ x: x + dx, y: y + dy }));
+  const compoundShape = obj.compoundShape
+    ? {
+        ...obj.compoundShape,
+        sources: obj.compoundShape.sources.map((s) => translateObject(s, dx, dy)),
+      }
+    : obj.compoundShape;
   if (obj.type === 'rect' || obj.type === 'image' || obj.type === 'symbol') {
-    return { ...obj, ...extras, x: obj.x + dx, y: obj.y + dy };
+    return { ...obj, ...extras, compoundShape, x: obj.x + dx, y: obj.y + dy };
   }
   if (obj.type === 'ellipse') {
-    return { ...obj, ...extras, cx: obj.cx + dx, cy: obj.cy + dy };
+    return { ...obj, ...extras, compoundShape, cx: obj.cx + dx, cy: obj.cy + dy };
   }
   if (obj.type === 'polygon') {
-    return { ...obj, ...extras, cx: obj.cx + dx, cy: obj.cy + dy };
+    return { ...obj, ...extras, compoundShape, cx: obj.cx + dx, cy: obj.cy + dy };
   }
   if (obj.type === 'text') {
     return {
@@ -823,6 +837,7 @@ export function translateObject(obj: VectorObject, dx: number, dy: number): Vect
   return {
     ...obj,
     ...extras,
+    compoundShape,
     points: obj.points.map((p) => ({ ...p, x: p.x + dx, y: p.y + dy })),
     holes: obj.holes?.map((ring) => ring.map((p) => ({ ...p, x: p.x + dx, y: p.y + dy }))),
   };

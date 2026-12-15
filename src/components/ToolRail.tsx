@@ -121,6 +121,7 @@ const TOOL_GROUPS: Array<{
       { id: 'measure', label: 'Measure & Dimension Tool (Shift+D)', icon: <Ruler className="w-4 h-4" /> },
       { id: 'artboard', label: 'Artboard Tool (Shift+O)', icon: <Crop className="w-4 h-4" /> },
       { id: 'hand', label: 'Hand Tool Pan (H)', icon: <Hand className="w-4 h-4" /> },
+      { id: 'rotateView', label: 'Rotate View Kanvas (Shift+H)', icon: <RotateCw className="w-4 h-4" /> },
       { id: 'zoom', label: 'Zoom Tool (Z)', icon: <Search className="w-4 h-4" /> },
     ],
   },

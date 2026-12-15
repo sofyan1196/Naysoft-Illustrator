@@ -141,10 +141,13 @@ import { executeWorkerRequest } from './workerHandler';
 import {
   applyOpenTypeCase,
   computePathTextGlyphPlacements,
+  computeThreadedTextLayout,
   convertTextToOutlines,
   countTextMatches,
   createTextOnPathFromObject,
   findAndReplaceInObjects,
+  getThreadedTextDisplayText,
+  parseFontBufferInfo,
   wrapAreaTextLines,
 } from './typography';
 import { CURRENT_DOCUMENT_SCHEMA_VERSION, VectorText } from './types';
@@ -156,6 +159,7 @@ import {
   DEFAULT_SWATCHES,
   evaluateIccLutTable,
   exportSwatchesToAse,
+  extractPaletteColors,
   generateColorHarmony,
   grayscalePctToHex,
   hexToCmykIcc,
@@ -165,6 +169,7 @@ import {
   isOutOfGamut,
   parseIccProfileBytes,
   parsePaletteFile,
+  recolorObjectsPalette,
   softProofHex,
   updateSwatchInDocument,
 } from './colorManagement';
@@ -200,6 +205,11 @@ import {
   stripUndefinedDeep,
 } from './cloudWorkspace';
 import {
+  compareSemver,
+  parseGitHubRepoSlug,
+  pickWindowsInstallerAsset,
+} from './appUpdater';
+import {
   applyPowerDuplicateDelta,
   computeSelectionDelta,
   createDimensionCalloutObjects,
@@ -207,6 +217,35 @@ import {
   generateContourSeries,
   transformEachObjects,
 } from './precisionTools';
+import {
+  createNestedGroup,
+  createSublayerInList,
+  getGroupAncestors,
+  isObjectEffectivelyLocked,
+  isObjectEffectivelyVisible,
+  resolveSelectableGroupForObject,
+  ungroupNestedSelection,
+} from './hierarchy';
+import {
+  applyLiveGeometryEffects,
+  buildPerspectiveGridLines,
+  buildStrokeAlignPaths,
+  computeObjectArrowheads,
+  createDefaultPerspectiveGrid,
+  generate3DExtrudePaths,
+  generateFreeformGradientPatches,
+  generateRepeaterInstances,
+  getEffectiveAppearance,
+  snapPointToPerspectivePlane,
+  syncPrimaryStyleFromAppearance,
+} from './advancedEffects';
+import {
+  createMacroRecord,
+  createMacroStep,
+  generateVectorGraphObjects,
+  parseMacrosJson,
+  serializeMacrosJson,
+} from './graphAndMacro';
 
 test('svgPathToSubpaths parses cubic Bezier and line commands accurately', () => {
   const subpaths = svgPathToSubpaths('M 10 20 L 110 20 C 130 20, 130 80, 110 80 Z');
@@ -316,7 +355,14 @@ test('parseVectorFile parses SVG and EPS samples cleanly', () => {
   assert.equal(sun?.gradient?.stops.length, 3);
 });
 
-import { applyPathfinder, computeSmartGuides, simplifyAndSmoothPoints } from './pathfinder';
+import {
+  applyPathfinder,
+  computeSmartGuides,
+  createCompoundShape,
+  expandCompoundShape,
+  simplifyAndSmoothPoints,
+  updateCompoundShapeOp,
+} from './pathfinder';
 
 test('applyPathfinder unites and subtracts overlapping rectangles accurately', () => {
   const rectA = {
@@ -3172,3 +3218,435 @@ test('node editor & selection tools: roundCornerAtAnchor, translateSelectedAncho
   );
   assert.deepEqual(lasso, ['sq1']);
 });
+
+test('Appearance engine: multi-fill, multi-stroke, inside/outside strokeAlign & arrowheads work cleanly', () => {
+  const pathObj = {
+    id: 'app_1',
+    type: 'path' as const,
+    name: 'Arrow Line',
+    points: [
+      { x: 10, y: 50 },
+      { x: 160, y: 50 },
+    ],
+    closed: false,
+    fill: '#2F80ED',
+    stroke: '#111827',
+    strokeWidth: 4,
+    strokeAlign: 'inside' as const,
+    arrowStart: 'circle' as const,
+    arrowEnd: 'triangle' as const,
+    arrowScale: 1.5,
+    opacity: 1,
+    rotation: 0,
+    visible: true,
+    locked: false,
+    layerId: 'l1',
+  };
+
+  const baseApp = getEffectiveAppearance(pathObj);
+  assert.equal(baseApp.fills.length, 1);
+  assert.equal(baseApp.strokes.length, 1);
+  assert.equal(baseApp.strokes[0].strokeAlign, 'inside');
+  assert.equal(baseApp.strokes[0].arrowEnd, 'triangle');
+
+  const multiApp = {
+    fills: [
+      ...baseApp.fills,
+      { id: 'f2', visible: true, fill: '#FF9A00', opacity: 0.4, blendMode: 'multiply' as const },
+    ],
+    strokes: [
+      ...baseApp.strokes,
+      {
+        id: 's2',
+        visible: true,
+        stroke: '#EF4444',
+        strokeWidth: 2,
+        strokeAlign: 'outside' as const,
+        arrowStart: 'none' as const,
+        arrowEnd: 'open' as const,
+      },
+    ],
+  };
+  const synced = syncPrimaryStyleFromAppearance(pathObj, multiApp);
+  assert.equal(synced.appearance?.fills.length, 2);
+  assert.equal(synced.appearance?.strokes.length, 2);
+
+  const alignInside = buildStrokeAlignPaths(synced, 6, 'inside');
+  assert.equal(alignInside.strokeWidthEffective, 12);
+  assert.equal(alignInside.useClip, true);
+
+  const arrows = computeObjectArrowheads(synced, 4, 'circle', 'triangle', 1.5);
+  assert.equal(arrows.length, 2);
+  assert.equal(arrows[0].closed, true);
+  assert.equal(arrows[1].points.length, 3);
+});
+
+test('Nested Groups & Sublayers: multi-level hierarchy, isolation drill-down, ungroup & lock/visibility inheritance', () => {
+  const mkRect = (id: string, x: number) => ({
+    id,
+    type: 'rect' as const,
+    name: id,
+    x,
+    y: 0,
+    width: 40,
+    height: 40,
+    rx: 0,
+    fill: '#3B82F6',
+    stroke: null,
+    strokeWidth: 0,
+    opacity: 1,
+    rotation: 0,
+    visible: true,
+    locked: false,
+    layerId: 'layer_1',
+  });
+  const objs = [mkRect('a', 0), mkRect('b', 50), mkRect('c', 120)];
+
+  // Group a + b -> innerGrp
+  const g1 = createNestedGroup(objs, [], ['a', 'b'], 'layer_1', null);
+  assert.ok(g1.newGroupId);
+  assert.equal(g1.groups.length, 1);
+
+  // Group innerGrp + c -> outerGrp
+  const g2 = createNestedGroup(g1.objects, g1.groups, ['a', 'b', 'c'], 'layer_1', null);
+  assert.ok(g2.newGroupId);
+  assert.equal(g2.groups.length, 2);
+
+  const objA = g2.objects.find((o) => o.id === 'a')!;
+  const chain = getGroupAncestors(g2.groups, objA.groupId);
+  assert.deepEqual(
+    chain.map((g) => g.id),
+    [g2.newGroupId, g1.newGroupId]
+  );
+
+  // Selection without isolation returns outer group; inside outer isolation returns inner group
+  assert.equal(resolveSelectableGroupForObject(objA, g2.groups, null), g2.newGroupId);
+  assert.equal(resolveSelectableGroupForObject(objA, g2.groups, g2.newGroupId), g1.newGroupId);
+  assert.equal(resolveSelectableGroupForObject(objA, g2.groups, g1.newGroupId), null);
+
+  // Ungroup top level preserves innerGrp
+  const ungroupedOnce = ungroupNestedSelection(g2.objects, g2.groups, ['a', 'b', 'c'], null);
+  assert.equal(ungroupedOnce.groups.length, 1);
+  assert.equal(ungroupedOnce.objects.find((o) => o.id === 'c')?.groupId, null);
+  assert.equal(ungroupedOnce.objects.find((o) => o.id === 'a')?.groupId, g1.newGroupId);
+
+  // Sublayer visibility & lock inheritance
+  const baseLayers = [
+    { id: 'layer_1', name: 'Layer 1', color: '#2F80ED', visible: true, locked: false, parentId: null, expanded: true },
+  ];
+  const sub = createSublayerInList(baseLayers, 'layer_1', 'Sub Detail');
+  assert.equal(sub.layers.length, 2);
+  const subObj = { ...mkRect('sub_obj', 10), layerId: sub.newLayer.id };
+  assert.equal(isObjectEffectivelyVisible(subObj, sub.layers, []), true);
+  assert.equal(isObjectEffectivelyLocked(subObj, sub.layers, []), false);
+
+  const hiddenParent = sub.layers.map((l) => (l.id === 'layer_1' ? { ...l, visible: false, locked: true } : l));
+  assert.equal(isObjectEffectivelyVisible(subObj, hiddenParent, []), false);
+  assert.equal(isObjectEffectivelyLocked(subObj, hiddenParent, []), true);
+});
+
+test('Full SVG import parses <style> CSS, <use>, <clipPath>, <mask>, <image>, and stroke="url(#grad)"', () => {
+  const svgDoc = `
+    <svg xmlns="http://www.w3.org/2000/svg" width="400" height="300" viewBox="0 0 400 300">
+      <defs>
+        <style>
+          .brand { fill: #FF9A00; stroke: #1E293B; stroke-width: 3px; }
+        </style>
+        <linearGradient id="sg1" x1="0%" y1="0%" x2="100%" y2="0%">
+          <stop offset="0%" stop-color="#2F80ED" />
+          <stop offset="100%" stop-color="#EC4899" />
+        </linearGradient>
+        <clipPath id="cp1">
+          <rect x="20" y="20" width="100" height="100" />
+        </clipPath>
+        <mask id="mk1">
+          <circle cx="200" cy="150" r="60" fill="#ffffff" />
+        </mask>
+        <rect id="reusable" x="0" y="0" width="50" height="30" class="brand" />
+      </defs>
+      <rect x="10" y="10" width="120" height="80" fill="none" stroke="url(#sg1)" stroke-width="5" clip-path="url(#cp1)" />
+      <use href="#reusable" x="150" y="40" />
+      <image href="data:image/png;base64,AAAA" x="40" y="140" width="120" height="90" mask="url(#mk1)" />
+    </svg>
+  `;
+  const parsed = parseVectorFile(svgDoc, 'complex.svg');
+  assert.ok(parsed.objects.length >= 4, 'Should emit clip/mask geometry + stroked rect + use clone + image');
+  const stroked = parsed.objects.find((o) => Boolean(o.strokeGradient));
+  assert.ok(stroked, 'stroke="url(#sg1)" should attach strokeGradient');
+  const reused = parsed.objects.find((o) => o.type === 'rect' && o.x === 150 && o.y === 40);
+  assert.ok(reused, '<use href="#reusable"> should instantiate cloned rect at x=150, y=40');
+  assert.equal(reused?.fill, '#FF9A00', 'CSS .brand fill must cascade to cloned <use> object');
+  const img = parsed.objects.find((o) => o.type === 'image');
+  assert.ok(img?.clipGroupId, 'mask="url(#mk1)" should link image to clipping/mask group');
+});
+
+test('Recolor Artwork, Freeform Gradient, and Live Roughen/ZigZag/Offset Path effects work cleanly', () => {
+  const shape = {
+    id: 'rc_1',
+    type: 'rect' as const,
+    name: 'Card',
+    x: 20,
+    y: 20,
+    width: 120,
+    height: 80,
+    rx: 8,
+    fill: '#2F80ED',
+    stroke: '#111827',
+    strokeWidth: 2,
+    freeformGradient: {
+      enabled: true,
+      points: [
+        { id: 'fg1', x: 0.2, y: 0.2, color: '#2F80ED', radius: 0.7 },
+        { id: 'fg2', x: 0.8, y: 0.8, color: '#FF9A00', radius: 0.7 },
+      ],
+    },
+    effects: {
+      liveOffsetPath: { enabled: true, offset: 6 },
+      roughen: { enabled: true, size: 4, detail: 3, pointType: 'corner' as const },
+      zigzag: { enabled: true, size: 3, ridges: 2, pointType: 'smooth' as const },
+    },
+    opacity: 1,
+    rotation: 0,
+    visible: true,
+    locked: false,
+    layerId: 'l1',
+  };
+
+  const palette = extractPaletteColors([shape]);
+  assert.ok(palette.some((p) => p.hex === '#2F80ED'));
+  assert.ok(palette.some((p) => p.hex === '#FF9A00'));
+
+  const recolored = recolorObjectsPalette([shape], ['rc_1'], {
+    colorMap: { '#2F80ED': '#10B981' },
+  });
+  assert.equal(recolored[0].fill, '#10B981');
+  assert.equal(recolored[0].freeformGradient?.points[0].color, '#10B981');
+
+  const patches = generateFreeformGradientPatches(shape, shape.freeformGradient!, 4);
+  assert.equal(patches.length, 16);
+
+  const livePath = applyLiveGeometryEffects(shape);
+  assert.equal(livePath.type, 'path');
+  assert.ok(livePath.points.length >= 16, 'Live Offset + Roughen + ZigZag must subdivide & displace perimeter');
+});
+
+test('Pathfinder trim, merge, crop, outline and non-destructive Compound Shapes work end-to-end', () => {
+  const mkBox = (id: string, x: number, fill: string) => ({
+    id,
+    type: 'rect' as const,
+    name: id,
+    x,
+    y: 0,
+    width: 100,
+    height: 100,
+    rx: 0,
+    fill,
+    stroke: null,
+    strokeWidth: 0,
+    opacity: 1,
+    rotation: 0,
+    visible: true,
+    locked: false,
+    layerId: 'l1',
+  });
+  const a = mkBox('pfa', 0, '#3B82F6');
+  const bSame = mkBox('pfb', 50, '#3B82F6');
+  const bDiff = mkBox('pfc', 50, '#EF4444');
+
+  const trimmed = applyPathfinder([a, bDiff], ['pfa', 'pfc'], 'trim');
+  assert.equal(trimmed.objects.length, 2, 'Trim clips hidden overlap under front shape');
+
+  const merged = applyPathfinder([a, bSame], ['pfa', 'pfb'], 'merge');
+  assert.equal(merged.objects.length, 1, 'Merge unites touching regions of identical fill color');
+
+  const cropped = applyPathfinder([a, bDiff], ['pfa', 'pfc'], 'crop');
+  assert.equal(cropped.objects.length, 1);
+  const cropBounds = getObjectBounds(cropped.objects[0]);
+  assert.ok(cropBounds.x >= 49 && cropBounds.width <= 52, 'Crop clips lower objects to top shape bounds');
+
+  const outlined = applyPathfinder([a, bDiff], ['pfa', 'pfc'], 'outline');
+  assert.ok(outlined.objects.length >= 1);
+  assert.equal(outlined.objects[0].fill, null, 'Outline mode emits stroke-only edges');
+
+  // Non-destructive Compound Shape
+  const cs = createCompoundShape([a, bDiff], ['pfa', 'pfc'], 'unite');
+  assert.equal(cs.objects.length, 1);
+  const csObj = cs.objects[0];
+  assert.equal(csObj.compoundShape?.op, 'unite');
+  assert.ok(getObjectBounds(csObj).width >= 149);
+
+  const switched = updateCompoundShapeOp(csObj, 'intersect');
+  assert.equal(switched.compoundShape?.op, 'intersect');
+  assert.ok(getObjectBounds(switched).width <= 52);
+
+  const expanded = expandCompoundShape([switched], [switched.id]);
+  assert.equal(expanded.objects[0].compoundShape, null);
+});
+
+test('Text Threading flows overflow text across linked Area Type frames & OpenType font helpers work', () => {
+  const frame1: VectorText = {
+    id: 'th_1',
+    type: 'text',
+    typeMode: 'area',
+    name: 'Kolom 1',
+    x: 0,
+    y: 0,
+    boxWidth: 110,
+    boxHeight: 45,
+    text: 'Satu Dua Tiga Empat Lima Enam Tujuh Delapan Sembilan Sepuluh',
+    fontSize: 16,
+    fontFamily: 'Plus Jakarta Sans',
+    fontWeight: '400',
+    lineHeight: 1.25,
+    fill: '#111827',
+    stroke: null,
+    strokeWidth: 0,
+    opacity: 1,
+    rotation: 0,
+    visible: true,
+    locked: false,
+    layerId: 'l1',
+    nextThreadId: 'th_2',
+    prevThreadId: null,
+  };
+  const frame2: VectorText = {
+    ...frame1,
+    id: 'th_2',
+    name: 'Kolom 2',
+    x: 150,
+    boxHeight: 160,
+    text: '',
+    prevThreadId: 'th_1',
+    nextThreadId: null,
+  };
+
+  const map = computeThreadedTextLayout([frame1, frame2]);
+  const s1 = map.get('th_1')!;
+  const s2 = map.get('th_2')!;
+  assert.ok(s1.displayText.length > 0 && s1.displayText.length < frame1.text.length);
+  assert.ok(s2.displayText.length > 0, 'Overflow text should automatically flow into Kolom 2');
+  assert.equal(s1.hasOverflow, false);
+  assert.equal(s2.hasOverflow, false);
+  assert.equal(getThreadedTextDisplayText(frame2, [frame1, frame2]), s2.displayText);
+
+  assert.equal(typeof parseFontBufferInfo, 'function');
+});
+
+test('Live Repeater, Perspective Grid, 3D Extrude, Vector Graph CSV, and Macro Recorder JSON round-trip', () => {
+  const star = {
+    id: 'st_1',
+    type: 'rect' as const,
+    name: 'Tile',
+    x: 100,
+    y: 100,
+    width: 30,
+    height: 30,
+    rx: 4,
+    fill: '#2F80ED',
+    stroke: '#1E293B',
+    strokeWidth: 1,
+    opacity: 1,
+    rotation: 0,
+    visible: true,
+    locked: false,
+    layerId: 'l1',
+  };
+
+  const radial = generateRepeaterInstances(star, {
+    enabled: true,
+    mode: 'radial',
+    count: 6,
+    radius: 50,
+    angleSpan: 360,
+  });
+  assert.equal(radial.length, 6);
+
+  const gridRep = generateRepeaterInstances(star, {
+    enabled: true,
+    mode: 'grid',
+    count: 6,
+    rows: 2,
+    cols: 3,
+    spacingX: 40,
+    spacingY: 40,
+  });
+  assert.equal(gridRep.length, 6);
+
+  const mirrorRep = generateRepeaterInstances(star, {
+    enabled: true,
+    mode: 'mirror',
+    count: 2,
+    mirrorAxis: 'both',
+    mirrorOffset: 10,
+  });
+  assert.equal(mirrorRep.length, 4);
+
+  const extrude = generate3DExtrudePaths(star, {
+    enabled: true,
+    extrudeDepth: 24,
+    rotateX: 20,
+    rotateY: -25,
+    rotateZ: 0,
+    bevelSize: 4,
+    shadingIntensity: 0.7,
+  });
+  assert.ok(extrude.length >= 5, '3D Extrude should generate bevel/side faces plus front face');
+
+  const pGrid = createDefaultPerspectiveGrid(900, 640);
+  const pLines = buildPerspectiveGridLines({ ...pGrid, enabled: true, preset: '2-point', gridDensity: 4 }, 900, 640);
+  assert.ok(pLines.length > 10);
+  const snapped = snapPointToPerspectivePlane(300, 350, { ...pGrid, enabled: true }, 900);
+  assert.ok(Number.isFinite(snapped.x) && Number.isFinite(snapped.y));
+
+  const chart = generateVectorGraphObjects(
+    {
+      type: 'bar',
+      title: 'Penjualan',
+      csvData: 'Bulan,A,B\nJan,10,20\nFeb,30,25',
+      x: 40,
+      y: 40,
+      width: 360,
+      height: 240,
+    },
+    'l1'
+  );
+  assert.ok(chart.objects.length >= 8);
+  assert.ok(chart.group.id.startsWith('grp_chart'));
+
+  const macro = createMacroRecord('Quick Duplicate & Flip', [
+    createMacroStep('duplicate', 'Duplikat'),
+    createMacroStep('flip', 'Balik H', { axis: 'horizontal' }),
+  ]);
+  const json = serializeMacrosJson([macro]);
+  const parsedMacros = parseMacrosJson(json);
+  assert.equal(parsedMacros.length, 1);
+  assert.equal(parsedMacros[0].name, 'Quick Duplicate & Flip');
+  assert.equal(parsedMacros[0].steps.length, 2);
+});
+
+test('GitHub Release updater compares semver, parses repository slugs, and selects Windows .exe installer', () => {
+  assert.equal(compareSemver('v1.0.1', '1.0.0'), 1);
+  assert.equal(compareSemver('1.0.0', 'v1.0.0'), 0);
+  assert.equal(compareSemver('1.2.0', '1.10.0'), -1);
+
+  assert.deepEqual(parseGitHubRepoSlug('sofyan1196/Naysoft-Illustrator'), {
+    owner: 'sofyan1196',
+    repo: 'Naysoft-Illustrator',
+  });
+  assert.deepEqual(parseGitHubRepoSlug('https://github.com/sofyan1196/Naysoft-Illustrator.git'), {
+    owner: 'sofyan1196',
+    repo: 'Naysoft-Illustrator',
+  });
+  assert.equal(parseGitHubRepoSlug('invalid slug'), null);
+
+  const picked = pickWindowsInstallerAsset([
+    { name: 'latest.yml', browser_download_url: 'https://example.com/latest.yml' },
+    { name: 'VektorAI-Studio-Setup-1.0.1.exe.blockmap', browser_download_url: 'https://example.com/setup.blockmap' },
+    { name: 'VektorAI-Studio-Portable-1.0.1-x64.exe', browser_download_url: 'https://example.com/portable.exe' },
+    { name: 'VektorAI-Studio-Setup-1.0.1.exe', browser_download_url: 'https://example.com/setup.exe' },
+  ]);
+  assert.equal(picked?.name, 'VektorAI-Studio-Setup-1.0.1.exe');
+  assert.equal(picked?.url, 'https://example.com/setup.exe');
+});
+
+
