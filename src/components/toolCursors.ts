@@ -71,6 +71,29 @@ export const TOOL_CURSORS = {
     2,
     'crosshair'
   ),
+  addAnchor: encodeSvgCursor(
+    PEN_NIB_BODY +
+      `<path d='M18.5 15.5 V21.5 M15.5 18.5 H21.5' stroke='#FFFFFF' stroke-width='2.6' stroke-linecap='round'/>` +
+      `<path d='M18.5 15.5 V21.5 M15.5 18.5 H21.5' stroke='#111111' stroke-width='1.3' stroke-linecap='round'/>`,
+    3,
+    2,
+    'crosshair'
+  ),
+  deleteAnchor: encodeSvgCursor(
+    PEN_NIB_BODY +
+      `<path d='M15.5 18.5 H21.5' stroke='#FFFFFF' stroke-width='2.6' stroke-linecap='round'/>` +
+      `<path d='M15.5 18.5 H21.5' stroke='#111111' stroke-width='1.3' stroke-linecap='round'/>`,
+    3,
+    2,
+    'crosshair'
+  ),
+  anchorPoint: encodeSvgCursor(
+    `<path d='M4 16 L12 4 L20 16' fill='none' stroke='#FFFFFF' stroke-width='3.2' stroke-linecap='round' stroke-linejoin='round'/>` +
+      `<path d='M4 16 L12 4 L20 16' fill='none' stroke='#111111' stroke-width='1.6' stroke-linecap='round' stroke-linejoin='round'/>`,
+    12,
+    4,
+    'crosshair'
+  ),
   curvature: encodeSvgCursor(
     PEN_NIB_BODY +
       `<path d='M14.5 20.5 Q17.5 15.5 21 19' fill='none' stroke='#FFFFFF' stroke-width='2.6' stroke-linecap='round'/>` +
@@ -241,6 +264,38 @@ export const TOOL_CURSORS = {
     12,
     'text'
   ),
+  verticalType: encodeSvgCursor(
+    `<rect x='4.5' y='4.5' width='15' height='15' fill='none' stroke='#FFFFFF' stroke-width='2.2' stroke-dasharray='2.5 2'/>` +
+      `<rect x='4.5' y='4.5' width='15' height='15' fill='none' stroke='#111111' stroke-width='1.1' stroke-dasharray='2.5 2'/>` +
+      `<path d='M7.5 9.5 V14.5 M7.5 12 H16.5 M16.5 9.5 V14.5' fill='none' stroke='#FFFFFF' stroke-width='2.6' stroke-linecap='round'/>` +
+      `<path d='M7.5 9.5 V14.5 M7.5 12 H16.5 M16.5 9.5 V14.5' fill='none' stroke='#111111' stroke-width='1.35' stroke-linecap='round'/>`,
+    12,
+    12,
+    'text'
+  ),
+  reflect: encodeSvgCursor(
+    BLACK_POINTER_ARROW +
+      `<path d='M16.5 13.5 V21.5 M13 15.5 L15.5 17.5 L13 19.5 M20 15.5 L17.5 17.5 L20 19.5' fill='none' stroke='#FFFFFF' stroke-width='2.3' stroke-linecap='round' stroke-linejoin='round'/>` +
+      `<path d='M16.5 13.5 V21.5 M13 15.5 L15.5 17.5 L13 19.5 M20 15.5 L17.5 17.5 L20 19.5' fill='none' stroke='#111111' stroke-width='1.15' stroke-linecap='round' stroke-linejoin='round'/>`,
+    4,
+    2,
+    'crosshair'
+  ),
+  scaleTool: encodeSvgCursor(
+    BLACK_POINTER_ARROW +
+      `<rect x='13.5' y='14.5' width='7' height='7' fill='#FFFFFF' stroke='#111111' stroke-width='1.2'/>` +
+      `<path d='M14.8 19.8 L19.2 15.8 M16.6 15.8 H19.2 V18.4' fill='none' stroke='#111111' stroke-width='1.15' stroke-linecap='round' stroke-linejoin='round'/>`,
+    4,
+    2,
+    'nwse-resize'
+  ),
+  shear: encodeSvgCursor(
+    BLACK_POINTER_ARROW +
+      `<polygon points='15,15 21.5,15 19.5,21 13,21' fill='#FFFFFF' stroke='#111111' stroke-width='1.2' stroke-linejoin='round'/>`,
+    4,
+    2,
+    'ew-resize'
+  ),
   precisionCrosshair: encodeSvgCursor(
     `<path d='M12 3 V9 M12 15 V21 M3 12 H9 M15 12 H21' stroke='#FFFFFF' stroke-width='2.4' stroke-linecap='round'/>` +
       `<path d='M12 3 V9 M12 15 V21 M3 12 H9 M15 12 H21' stroke='#111111' stroke-width='1.15' stroke-linecap='round'/>` +
@@ -266,6 +321,7 @@ export function resolveCanvasToolCursor(
   if (activeTool === 'text') return TOOL_CURSORS.text;
   if (activeTool === 'areaType') return TOOL_CURSORS.areaType;
   if (activeTool === 'typeOnPath') return TOOL_CURSORS.typeOnPath;
+  if (activeTool === 'verticalType') return TOOL_CURSORS.verticalType;
 
   switch (activeTool) {
     case 'select':
@@ -282,9 +338,16 @@ export function resolveCanvasToolCursor(
         : options.penState === 'draw'
         ? TOOL_CURSORS.penDraw
         : TOOL_CURSORS.penStart;
+    case 'addAnchor':
+      return TOOL_CURSORS.addAnchor;
+    case 'deleteAnchor':
+      return TOOL_CURSORS.deleteAnchor;
+    case 'anchorPoint':
+      return TOOL_CURSORS.anchorPoint;
     case 'curvature':
       return TOOL_CURSORS.curvature;
     case 'pencil':
+    case 'smooth':
       return TOOL_CURSORS.pencil;
     case 'brush':
     case 'blobBrush':
@@ -301,6 +364,12 @@ export function resolveCanvasToolCursor(
       return TOOL_CURSORS.magicWand;
     case 'rotate':
       return TOOL_CURSORS.rotate;
+    case 'reflect':
+      return TOOL_CURSORS.reflect;
+    case 'scaleTool':
+      return TOOL_CURSORS.scaleTool;
+    case 'shear':
+      return TOOL_CURSORS.shear;
     case 'freeTransform':
       return TOOL_CURSORS.freeTransform;
     case 'shapeBuilder':
@@ -321,12 +390,15 @@ export function resolveCanvasToolCursor(
       return TOOL_CURSORS.artboard;
     case 'measure':
     case 'line':
+    case 'arc':
     case 'rect':
     case 'roundedRect':
     case 'ellipse':
     case 'polygon':
     case 'star':
     case 'spiral':
+    case 'rectGrid':
+    case 'polarGrid':
       return TOOL_CURSORS.precisionCrosshair;
     default:
       return TOOL_CURSORS.select;

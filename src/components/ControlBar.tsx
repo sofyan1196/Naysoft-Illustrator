@@ -1,14 +1,19 @@
-import React from 'react';
+import React, { useState } from 'react';
 import {
+  AlignCenter,
   AlignCenterHorizontal,
   AlignCenterVertical,
   AlignEndHorizontal,
   AlignEndVertical,
+  AlignJustify,
+  AlignLeft,
+  AlignRight,
   AlignStartHorizontal,
   AlignStartVertical,
   Expand,
   Eye,
   Group,
+  Italic,
   Magnet,
   Plus,
   Spline,
@@ -16,9 +21,22 @@ import {
   Ungroup,
   X,
 } from 'lucide-react';
-import { AlignMode, ToolId, VectorDocument, VectorObject } from '../vector/types';
+import { AlignMode, FontEntry, ToolId, VectorDocument, VectorObject } from '../vector/types';
 import { getMultiBounds, round2 } from '../vector/geometry';
-import { describeSelectionExpandability } from '../vector/illustratorTools';
+import {
+  REFERENCE_POINT_FACTORS,
+  ReferencePoint9,
+  computeBoundsFromReferenceEdit,
+  describeSelectionExpandability,
+  getReferencePointCoords,
+} from '../vector/illustratorTools';
+import {
+  DEFAULT_FONT_LIBRARY,
+  FONT_WEIGHT_OPTIONS,
+  TextCharacterPatch,
+  isTypeTool,
+} from '../vector/typography';
+import { FontFamilyPicker, FontSizeCombo } from './FontFamilyPicker';
 
 interface ControlBarProps {
   documents: VectorDocument[];
@@ -49,6 +67,15 @@ interface ControlBarProps {
   onToggleOutline: () => void;
   smartGuides: boolean;
   onToggleSmartGuides: () => void;
+  allFonts?: FontEntry[];
+  recentFontFamilies?: string[];
+  activeFontFamily?: string;
+  activeFontWeight?: string;
+  activeFontStyle?: 'normal' | 'italic';
+  activeFontSize?: number;
+  activeTextAlign?: 'left' | 'center' | 'right' | 'justify';
+  onChangeTextCharacter?: (patch: TextCharacterPatch) => void;
+  onOpenFontManager?: () => void;
 }
 
 export const ControlBar: React.FC<ControlBarProps> = ({
@@ -80,9 +107,30 @@ export const ControlBar: React.FC<ControlBarProps> = ({
   onToggleOutline,
   smartGuides,
   onToggleSmartGuides,
+  allFonts = DEFAULT_FONT_LIBRARY,
+  recentFontFamilies = [],
+  activeFontFamily = 'Plus Jakarta Sans',
+  activeFontWeight = '600',
+  activeFontStyle = 'normal',
+  activeFontSize = 28,
+  activeTextAlign = 'left',
+  onChangeTextCharacter,
+  onOpenFontManager,
 }) => {
+  const [refPoint, setRefPoint] = useState<ReferencePoint9>('c');
   const primary = selectedObjects.length === 1 ? selectedObjects[0] : null;
+  const selectedTextObjects = selectedObjects.filter(
+    (o): o is Extract<VectorObject, { type: 'text' }> => o.type === 'text'
+  );
+  const primaryText = selectedTextObjects[0] ?? null;
+  const showCharacterStrip = isTypeTool(activeTool) || selectedTextObjects.length > 0;
+  const charFontFamily = primaryText?.fontFamily ?? activeFontFamily;
+  const charFontWeight = primaryText?.fontWeight ?? activeFontWeight;
+  const charFontStyle = primaryText?.fontStyle ?? activeFontStyle;
+  const charFontSize = primaryText?.fontSize ?? activeFontSize;
+  const charTextAlign = primaryText?.textAlign ?? activeTextAlign;
   const selBounds = selectedObjects.length > 0 ? getMultiBounds(selectedObjects) : null;
+  const refCoords = selBounds ? getReferencePointCoords(selBounds, refPoint) : null;
   const expandInfo = describeSelectionExpandability(selectedObjects);
   const displayFill =
     activeTool === 'livePaint'
@@ -149,22 +197,153 @@ export const ControlBar: React.FC<ControlBarProps> = ({
         </button>
       </div>
 
-      {/* Contextual Control Bar (X, Y, W, H, Rotation, Fill, Stroke, Opacity, Alignment) */}
+      {/* Contextual Control Bar (Character, X, Y, W, H, Rotation, Fill, Stroke, Opacity, Alignment) */}
       <div className="controlbar-options hidden md:flex h-9 bg-[#252525] px-3 items-center justify-between gap-3 text-xs overflow-x-auto">
         <div className="flex items-center gap-2.5 shrink-0">
+          {/* Adobe Illustrator Character Strip (when Type tool active OR text selected) */}
+          {showCharacterStrip && onChangeTextCharacter && (
+            <>
+              <div
+                data-testid="controlbar-character"
+                className="flex items-center gap-1.5 shrink-0"
+              >
+                <button
+                  type="button"
+                  title="Buka Pengelola Font (.TTF/.OTF & Google Fonts)"
+                  onClick={onOpenFontManager}
+                  className="text-[11px] font-medium text-[#FF9A00] hover:underline whitespace-nowrap"
+                >
+                  Character:
+                </button>
+                <FontFamilyPicker
+                  compact
+                  fonts={allFonts}
+                  recentFamilies={recentFontFamilies}
+                  value={charFontFamily}
+                  onChange={(family) => onChangeTextCharacter({ fontFamily: family })}
+                  onOpenFontManager={onOpenFontManager}
+                  ariaLabel="Control Bar Keluarga Font"
+                />
+                <select
+                  aria-label="Control Bar Gaya Font"
+                  title="Font Style / Weight"
+                  value={charFontWeight}
+                  onChange={(e) => onChangeTextCharacter({ fontWeight: e.target.value })}
+                  className="bg-[#1E1E1E] border border-[#454545] rounded px-1.5 py-0.5 text-[11px] text-[#F2F2F2]"
+                >
+                  {FONT_WEIGHT_OPTIONS.map((opt) => (
+                    <option key={opt.value} value={opt.value}>
+                      {opt.label}
+                    </option>
+                  ))}
+                </select>
+                <button
+                  type="button"
+                  aria-label="Control Bar Miring (Italic)"
+                  aria-pressed={charFontStyle === 'italic'}
+                  title="Italic"
+                  onClick={() =>
+                    onChangeTextCharacter({
+                      fontStyle: charFontStyle === 'italic' ? 'normal' : 'italic',
+                    })
+                  }
+                  className={`p-1 rounded border transition-colors ${
+                    charFontStyle === 'italic'
+                      ? 'bg-[#2680EB] border-[#2680EB] text-white'
+                      : 'bg-[#1E1E1E] border-[#454545] text-[#A0A0A0] hover:text-[#F2F2F2]'
+                  }`}
+                >
+                  <Italic className="w-3 h-3" />
+                </button>
+                <div className="flex items-center gap-1">
+                  <FontSizeCombo
+                    compact
+                    value={charFontSize}
+                    onChange={(size) => onChangeTextCharacter({ fontSize: size })}
+                    ariaLabel="Control Bar Ukuran Font"
+                  />
+                  <span className="text-[10px] text-[#A0A0A0]">pt</span>
+                </div>
+                <div
+                  role="group"
+                  aria-label="Control Bar Perataan Paragraf"
+                  className="hidden xl:flex items-center bg-[#1E1E1E] border border-[#454545] rounded p-[1px]"
+                >
+                  {(
+                    [
+                      { id: 'left', icon: AlignLeft, label: 'Rata Kiri' },
+                      { id: 'center', icon: AlignCenter, label: 'Rata Tengah' },
+                      { id: 'right', icon: AlignRight, label: 'Rata Kanan' },
+                      { id: 'justify', icon: AlignJustify, label: 'Justify' },
+                    ] as const
+                  ).map((item) => {
+                    const Icon = item.icon;
+                    const active = charTextAlign === item.id;
+                    return (
+                      <button
+                        key={item.id}
+                        type="button"
+                        aria-label={item.label}
+                        title={item.label}
+                        onClick={() => onChangeTextCharacter({ textAlign: item.id })}
+                        className={`p-1 rounded transition-colors ${
+                          active
+                            ? 'bg-[#2680EB] text-white'
+                            : 'text-[#A0A0A0] hover:text-[#F2F2F2]'
+                        }`}
+                      >
+                        <Icon className="w-3 h-3" />
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+              <div className="h-4 w-px bg-[#454545]" />
+            </>
+          )}
+
           {/* Position & Transform when object(s) selected */}
-          {selBounds && onUpdateSelectedBounds && (
+          {selBounds && refCoords && onUpdateSelectedBounds && (
             <>
               <div className="flex items-center gap-1.5">
+                {/* 9-Point Reference Point Matrix (Illustrator style) */}
+                <div
+                  role="group"
+                  aria-label="Titik Referensi 9-Arah"
+                  title={`Titik Referensi Transform: ${REFERENCE_POINT_FACTORS[refPoint].label}`}
+                  className="grid grid-cols-3 gap-[2px] p-[2px] bg-[#1E1E1E] border border-[#454545] rounded shrink-0"
+                >
+                  {(['nw', 'n', 'ne', 'w', 'c', 'e', 'sw', 's', 'se'] as ReferencePoint9[]).map((pt) => {
+                    const active = refPoint === pt;
+                    return (
+                      <button
+                        key={pt}
+                        type="button"
+                        aria-label={`Titik Referensi ${REFERENCE_POINT_FACTORS[pt].label}`}
+                        aria-pressed={active}
+                        title={REFERENCE_POINT_FACTORS[pt].label}
+                        onClick={() => setRefPoint(pt)}
+                        className={`w-1.5 h-1.5 rounded-[1px] transition-colors ${
+                          active
+                            ? 'bg-[#FF9A00] scale-125'
+                            : 'bg-[#6B7280] hover:bg-[#D1D5DB]'
+                        }`}
+                      />
+                    );
+                  })}
+                </div>
                 <label className="flex items-center gap-1 text-[11px] text-[#A0A0A0]">
                   <span>X:</span>
                   <input
                     aria-label="Control Bar Posisi X"
                     type="number"
-                    value={round2(selBounds.x)}
+                    value={refCoords.x}
                     onChange={(e) => {
                       const val = Number(e.target.value);
-                      if (Number.isFinite(val)) onUpdateSelectedBounds({ x: val });
+                      if (Number.isFinite(val)) {
+                        const next = computeBoundsFromReferenceEdit(selBounds, refPoint, { x: val });
+                        onUpdateSelectedBounds({ x: next.x });
+                      }
                     }}
                     className="w-14 bg-[#1E1E1E] border border-[#454545] rounded px-1.5 py-0.5 text-[11px] font-mono-num text-[#F2F2F2] focus:border-[#2680EB] focus:outline-none"
                   />
@@ -174,10 +353,13 @@ export const ControlBar: React.FC<ControlBarProps> = ({
                   <input
                     aria-label="Control Bar Posisi Y"
                     type="number"
-                    value={round2(selBounds.y)}
+                    value={refCoords.y}
                     onChange={(e) => {
                       const val = Number(e.target.value);
-                      if (Number.isFinite(val)) onUpdateSelectedBounds({ y: val });
+                      if (Number.isFinite(val)) {
+                        const next = computeBoundsFromReferenceEdit(selBounds, refPoint, { y: val });
+                        onUpdateSelectedBounds({ y: next.y });
+                      }
                     }}
                     className="w-14 bg-[#1E1E1E] border border-[#454545] rounded px-1.5 py-0.5 text-[11px] font-mono-num text-[#F2F2F2] focus:border-[#2680EB] focus:outline-none"
                   />
@@ -191,7 +373,12 @@ export const ControlBar: React.FC<ControlBarProps> = ({
                     value={round2(selBounds.width)}
                     onChange={(e) => {
                       const val = Number(e.target.value);
-                      if (Number.isFinite(val)) onUpdateSelectedBounds({ width: Math.max(2, val) });
+                      if (Number.isFinite(val)) {
+                        const next = computeBoundsFromReferenceEdit(selBounds, refPoint, {
+                          width: Math.max(2, val),
+                        });
+                        onUpdateSelectedBounds({ x: next.x, width: next.width });
+                      }
                     }}
                     className="w-14 bg-[#1E1E1E] border border-[#454545] rounded px-1.5 py-0.5 text-[11px] font-mono-num text-[#F2F2F2] focus:border-[#2680EB] focus:outline-none"
                   />
@@ -205,7 +392,12 @@ export const ControlBar: React.FC<ControlBarProps> = ({
                     value={round2(selBounds.height)}
                     onChange={(e) => {
                       const val = Number(e.target.value);
-                      if (Number.isFinite(val)) onUpdateSelectedBounds({ height: Math.max(2, val) });
+                      if (Number.isFinite(val)) {
+                        const next = computeBoundsFromReferenceEdit(selBounds, refPoint, {
+                          height: Math.max(2, val),
+                        });
+                        onUpdateSelectedBounds({ y: next.y, height: next.height });
+                      }
                     }}
                     className="w-14 bg-[#1E1E1E] border border-[#454545] rounded px-1.5 py-0.5 text-[11px] font-mono-num text-[#F2F2F2] focus:border-[#2680EB] focus:outline-none"
                   />

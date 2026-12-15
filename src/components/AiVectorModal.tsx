@@ -84,8 +84,8 @@ export const AiVectorModal: React.FC<AiVectorModalProps> = ({
         body: JSON.stringify({
           prompt: trimmed || 'Vektorisasi objek utama dari gambar referensi secara bersih',
           style,
-          paletteCount,
-          imageDataUrl: imageDataUrl ?? undefined,
+          colorLimit: paletteCount,
+          referenceImageBase64: imageDataUrl ?? undefined,
         }),
       });
       const payload = (await res.json().catch(() => ({}))) as {

@@ -193,7 +193,7 @@ export async function syncUserProfile(
   try {
     const publicRef = doc(db, 'users', user.uid);
     const existingPublic = await getDoc(publicRef);
-    const displayName = (user.displayName || user.email?.split('@')[0] || 'Kreator VektorAI').slice(0, 120);
+    const displayName = (user.displayName || user.email?.split('@')[0] || 'Kreator NAYSOFT VECTA').slice(0, 120);
     const photoUrl = (user.photoURL || '').slice(0, 512);
 
     if (!existingPublic.exists()) {

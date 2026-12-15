@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { Copy, Expand, Group, Layers, Trash2, Type, Ungroup, X } from 'lucide-react';
 import { TOOL_CURSORS, makeRotateCursor, resolveCanvasToolCursor } from './toolCursors';
 import {
   convertObjectToPath,
@@ -66,6 +67,8 @@ import {
   upsertWidthPoint,
 } from '../vector/variableStroke';
 import {
+  DEFAULT_FONT_LIBRARY,
+  TextCharacterPatch,
   applyOpenTypeCase,
   computePathTextGlyphPlacements,
   computeTextEditOverlayGeometry,
@@ -77,6 +80,7 @@ import {
   TextEditOverlayGeometry,
   wrapAreaTextLines,
 } from '../vector/typography';
+import { FontFamilyPicker, FontSizeCombo } from './FontFamilyPicker';
 import {
   DEFAULT_SWATCHES,
   computeSeparationColor,
@@ -126,6 +130,7 @@ import {
   BoundingBox,
   BrushPreset,
   ColorSwatch,
+  FontEntry,
   FreeTransformMode,
   GradientFill,
   IccProfileInfo,
@@ -151,8 +156,15 @@ import {
   constrainDeltaAxis45,
   describeSelectionExpandability,
   findNearestSegmentIndexOnPath,
+  generateArcPath,
+  generatePolarGridPaths,
+  generateRectGridPaths,
+  reflectObjectsAcrossAxis,
   resolveNewTextFill,
   resolveStrokePaint,
+  scaleObjectsAroundPivot,
+  shearObjectsAroundPivot,
+  smoothVectorPath,
 } from '../vector/illustratorTools';
 
 interface ArtboardCanvasProps {
@@ -255,6 +267,27 @@ interface ArtboardCanvasProps {
   onOutlineStroke?: () => void;
   onConvertToPath?: () => void;
   onJoinPaths?: () => void;
+  canUndo?: boolean;
+  canRedo?: boolean;
+  canPaste?: boolean;
+  onUndo?: () => void;
+  onRedo?: () => void;
+  onPaste?: (inPlace?: boolean) => void;
+  onSelectAll?: () => void;
+  onFitArtboard?: () => void;
+  onToggleRulers?: () => void;
+  onToggleGrid?: () => void;
+  onToggleGuides?: () => void;
+  onToggleSmartGuides?: () => void;
+  onToggleOutline?: () => void;
+  onSelectSameFill?: () => void;
+  onSelectSameStroke?: () => void;
+  onSimplifyPath?: () => void;
+  onReversePath?: () => void;
+  onOpenTransformEach?: () => void;
+  onChangeSelectionFill?: (hex: string | null) => void;
+  onChangeSelectionStroke?: (hex: string | null) => void;
+  onChangeSelectionOpacity?: (pct: number) => void;
   penHistoryRef?: React.MutableRefObject<{
     undo: () => boolean;
     redo: () => boolean;
@@ -266,6 +299,15 @@ interface ArtboardCanvasProps {
     canRedo: boolean;
     pointCount: number;
   }) => void;
+  allFonts?: FontEntry[];
+  recentFontFamilies?: string[];
+  activeFontFamily?: string;
+  activeFontWeight?: string;
+  activeFontStyle?: 'normal' | 'italic';
+  activeFontSize?: number;
+  activeTextAlign?: 'left' | 'center' | 'right' | 'justify';
+  onChangeTextCharacter?: (patch: TextCharacterPatch) => void;
+  onOpenFontManager?: () => void;
 }
 
 type DragMode =
@@ -324,8 +366,42 @@ type DragMode =
       initialObjects: VectorObject[];
     }
   | {
+      type: 'pivotTransformPending';
+      tool: 'reflect' | 'scaleTool' | 'shear';
+      startClientX: number;
+      startClientY: number;
+      startPt: { x: number; y: number };
+      pivot: { x: number; y: number };
+      altKey: boolean;
+      initialObjects: VectorObject[];
+    }
+  | {
+      type: 'pivotTransform';
+      tool: 'reflect' | 'scaleTool' | 'shear';
+      cx: number;
+      cy: number;
+      startPt: { x: number; y: number };
+      currPt: { x: number; y: number };
+      startDist: number;
+      refSpan: number;
+      initialObjects: VectorObject[];
+      baseObjects: VectorObject[];
+      clonedIds?: string[];
+      altCopy: boolean;
+    }
+  | {
       type: 'draw';
-      tool: 'rect' | 'roundedRect' | 'ellipse' | 'polygon' | 'star' | 'line' | 'spiral';
+      tool:
+        | 'rect'
+        | 'roundedRect'
+        | 'ellipse'
+        | 'polygon'
+        | 'star'
+        | 'line'
+        | 'arc'
+        | 'spiral'
+        | 'rectGrid'
+        | 'polarGrid';
       startX: number;
       startY: number;
       currX: number;
@@ -391,6 +467,16 @@ type DragMode =
       pointIdx: number;
       kind: 'point' | 'in' | 'out';
       startPt: { x: number; y: number };
+      initialObjects: VectorObject[];
+    }
+  | {
+      type: 'anchorConvert';
+      objectId: string;
+      pointIdx: number;
+      mode: 'anchor' | 'in' | 'out';
+      anchorX: number;
+      anchorY: number;
+      didDrag: boolean;
       initialObjects: VectorObject[];
     }
   | {
@@ -499,6 +585,10 @@ type DragMode =
       startY: number;
       currX: number;
       currY: number;
+    }
+  | {
+      type: 'smooth';
+      points: Array<{ x: number; y: number }>;
     };
 
 const GRID_SIZE = 20;
@@ -603,8 +693,38 @@ export const ArtboardCanvas: React.FC<ArtboardCanvasProps> = ({
   onOutlineStroke,
   onConvertToPath,
   onJoinPaths,
+  canUndo = false,
+  canRedo = false,
+  canPaste = false,
+  onUndo,
+  onRedo,
+  onPaste,
+  onSelectAll,
+  onFitArtboard,
+  onToggleRulers,
+  onToggleGrid,
+  onToggleGuides,
+  onToggleSmartGuides,
+  onToggleOutline,
+  onSelectSameFill,
+  onSelectSameStroke,
+  onSimplifyPath,
+  onReversePath,
+  onOpenTransformEach,
+  onChangeSelectionFill,
+  onChangeSelectionStroke,
+  onChangeSelectionOpacity,
   penHistoryRef,
   onPenHistoryStateChange,
+  allFonts = DEFAULT_FONT_LIBRARY,
+  recentFontFamilies = [],
+  activeFontFamily = 'Plus Jakarta Sans',
+  activeFontWeight = '600',
+  activeFontStyle = 'normal',
+  activeFontSize = 28,
+  activeTextAlign = 'left',
+  onChangeTextCharacter,
+  onOpenFontManager,
 }) => {
   const printSettings = printSettingsProp ?? DEFAULT_PRINT_SETTINGS;
   const swatches = swatchesProp ?? DEFAULT_SWATCHES;
@@ -661,8 +781,20 @@ export const ArtboardCanvas: React.FC<ArtboardCanvasProps> = ({
   const dragRef = useRef<DragMode>(drag);
   dragRef.current = drag;
   const moveDeltaRef = useRef<{ dx: number; dy: number }>({ dx: 0, dy: 0 });
+  const topRulerCursorRef = useRef<HTMLDivElement | null>(null);
+  const leftRulerCursorRef = useRef<HTMLDivElement | null>(null);
   const [shapePrompt, setShapePrompt] = useState<{
-    tool: 'rect' | 'roundedRect' | 'ellipse' | 'polygon' | 'star' | 'line' | 'spiral';
+    tool:
+      | 'rect'
+      | 'roundedRect'
+      | 'ellipse'
+      | 'polygon'
+      | 'star'
+      | 'line'
+      | 'arc'
+      | 'spiral'
+      | 'rectGrid'
+      | 'polarGrid';
     x: number;
     y: number;
     width: number;
@@ -725,7 +857,29 @@ export const ArtboardCanvas: React.FC<ArtboardCanvasProps> = ({
   const isNewTextDraftRef = useRef<boolean>(false);
   const originalTextOnEditStartRef = useRef<string>('');
   const [fileDragOver, setFileDragOver] = useState(false);
-  const [contextMenu, setContextMenu] = useState<{ x: number; y: number } | null>(null);
+  const [contextMenu, setContextMenu] = useState<{
+    x: number;
+    y: number;
+    kind: 'object' | 'canvas';
+  } | null>(null);
+  const [taskBarDismissed, setTaskBarDismissed] = useState(false);
+  useEffect(() => {
+    setTaskBarDismissed(false);
+  }, [selectedIds]);
+  const openContextMenuAt = useCallback(
+    (clientX: number, clientY: number, kind: 'object' | 'canvas') => {
+      const rect = containerRef.current?.getBoundingClientRect();
+      if (!rect) return;
+      const menuW = 248;
+      const menuH = kind === 'object' ? 460 : 340;
+      const rawX = clientX - rect.left;
+      const rawY = clientY - rect.top;
+      const x = Math.max(8, Math.min(rect.width - menuW - 8, rawX));
+      const y = Math.max(8, Math.min(rect.height - menuH - 8, rawY));
+      setContextMenu({ x, y, kind });
+    },
+    []
+  );
   const [hudBadge, setHudBadge] = useState<{ clientX: number; clientY: number; label: string } | null>(null);
   const [rotateGuide, setRotateGuide] = useState<{
     cx: number;
@@ -737,6 +891,13 @@ export const ArtboardCanvas: React.FC<ArtboardCanvasProps> = ({
     altCopy: boolean;
   } | null>(null);
   const rotateLastDeltaRef = useRef<number>(0);
+  const [pivotGuide, setPivotGuide] = useState<{
+    cx: number;
+    cy: number;
+    p1: { x: number; y: number };
+    p2: { x: number; y: number };
+    kind: 'reflect' | 'scaleTool' | 'shear';
+  } | null>(null);
   const [lastMeasure, setLastMeasure] = useState<{
     p1: { x: number; y: number };
     p2: { x: number; y: number };
@@ -1237,11 +1398,11 @@ export const ArtboardCanvas: React.FC<ArtboardCanvasProps> = ({
   const handleCanvasMouseDown = (e: React.MouseEvent) => {
     setContextMenu(null);
     if (editingTextIdRef.current) {
-      if (activeTool === 'text' || activeTool === 'areaType') {
+      if (activeTool === 'text' || activeTool === 'areaType' || activeTool === 'verticalType') {
         e.preventDefault();
       }
       commitInlineText(true);
-      if (activeTool !== 'text' && activeTool !== 'areaType') {
+      if (activeTool !== 'text' && activeTool !== 'areaType' && activeTool !== 'verticalType') {
         return;
       }
     }
@@ -1400,6 +1561,11 @@ export const ArtboardCanvas: React.FC<ArtboardCanvasProps> = ({
       return;
     }
 
+    if (activeTool === 'smooth') {
+      setDrag({ type: 'smooth', points: [{ x: pt.x, y: pt.y }] });
+      return;
+    }
+
     if (activeTool === 'knife') {
       setDrag({ type: 'knife', points: [{ x: pt.x, y: pt.y }] });
       return;
@@ -1523,7 +1689,7 @@ export const ArtboardCanvas: React.FC<ArtboardCanvasProps> = ({
       return;
     }
 
-    if (activeTool === 'text') {
+    if (activeTool === 'text' || activeTool === 'verticalType') {
       setDrag({
         type: 'textClickPending',
         startX: pt.x,
@@ -1588,7 +1754,10 @@ export const ArtboardCanvas: React.FC<ArtboardCanvasProps> = ({
       activeTool === 'polygon' ||
       activeTool === 'star' ||
       activeTool === 'line' ||
-      activeTool === 'spiral'
+      activeTool === 'arc' ||
+      activeTool === 'spiral' ||
+      activeTool === 'rectGrid' ||
+      activeTool === 'polarGrid'
     ) {
       setDrag({
         type: 'draw',
@@ -1599,7 +1768,16 @@ export const ArtboardCanvas: React.FC<ArtboardCanvasProps> = ({
         currY: pt.y,
         shiftKey: e.shiftKey,
         altKey: e.altKey,
-        sides: activeTool === 'star' ? 5 : activeTool === 'polygon' ? 6 : undefined,
+        sides:
+          activeTool === 'star'
+            ? 5
+            : activeTool === 'polygon'
+            ? 6
+            : activeTool === 'rectGrid'
+            ? 4
+            : activeTool === 'polarGrid'
+            ? 8
+            : undefined,
       });
       return;
     }
@@ -1699,6 +1877,24 @@ export const ArtboardCanvas: React.FC<ArtboardCanvasProps> = ({
       return;
     }
 
+    if (activeTool === 'reflect' || activeTool === 'scaleTool' || activeTool === 'shear') {
+      if (selectedIds.length > 0 && selectionPivot) {
+        setDrag({
+          type: 'pivotTransformPending',
+          tool: activeTool,
+          startClientX: e.clientX,
+          startClientY: e.clientY,
+          startPt: pt,
+          pivot: selectionPivot,
+          altKey: e.altKey,
+          initialObjects: objects,
+        });
+      } else {
+        onNotify?.('Pilih minimal 1 objek terlebih dahulu lalu klik untuk menaruh pivot atau seret.');
+      }
+      return;
+    }
+
     if (activeTool === 'select' || activeTool === 'groupSelect' || activeTool === 'direct' || activeTool === 'freeTransform') {
       if (!e.shiftKey) {
         onSelectIds([]);
@@ -1769,7 +1965,10 @@ export const ArtboardCanvas: React.FC<ArtboardCanvasProps> = ({
 
     if (
       obj.type === 'text' &&
-      (editingTextIdRef.current === obj.id || activeTool === 'text' || activeTool === 'areaType')
+      (editingTextIdRef.current === obj.id ||
+        activeTool === 'text' ||
+        activeTool === 'areaType' ||
+        activeTool === 'verticalType')
     ) {
       e.preventDefault();
       e.stopPropagation();
@@ -1844,8 +2043,11 @@ export const ArtboardCanvas: React.FC<ArtboardCanvasProps> = ({
       }
       const pathText = createTextOnPathFromObject(obj, 'Lorem ipsum', {
         fill: resolveNewTextFill(activeFill),
-        fontFamily: 'Plus Jakarta Sans',
-        fontSize: 22,
+        fontFamily: activeFontFamily,
+        fontSize: Math.max(10, Math.min(72, activeFontSize || 22)),
+        fontWeight: activeFontWeight,
+        fontStyle: activeFontStyle,
+        textAlign: activeTextAlign,
       });
       if (pathText) {
         const nextList = [...objectsRef.current, pathText];
@@ -1866,6 +2068,13 @@ export const ArtboardCanvas: React.FC<ArtboardCanvasProps> = ({
         activeTool !== 'magicWand' &&
         activeTool !== 'freeTransform' &&
         activeTool !== 'rotate' &&
+        activeTool !== 'reflect' &&
+        activeTool !== 'scaleTool' &&
+        activeTool !== 'shear' &&
+        activeTool !== 'addAnchor' &&
+        activeTool !== 'deleteAnchor' &&
+        activeTool !== 'anchorPoint' &&
+        activeTool !== 'smooth' &&
         activeTool !== 'eyedropper' &&
         activeTool !== 'scissors' &&
         activeTool !== 'gradient')
@@ -1937,6 +2146,83 @@ export const ArtboardCanvas: React.FC<ArtboardCanvasProps> = ({
       return;
     }
 
+    if (activeTool === 'addAnchor') {
+      if (obj.type === 'image' || obj.type === 'symbol' || obj.type === 'text') return;
+      const pathObj = obj.type === 'path' ? obj : convertObjectToPath(obj);
+      const segIdx = findNearestSegmentIndexOnPath(pathObj, pt);
+      const updated = insertAnchorPoint(pathObj, segIdx);
+      onCommitObjects(
+        objects.map((o) => (o.id === obj.id ? updated : o)),
+        [obj.id]
+      );
+      onSelectAnchor({ objectId: obj.id, pointIdx: segIdx + 1 });
+      onNotify?.('Titik anchor baru ditambahkan pada segmen path.');
+      return;
+    }
+
+    if (activeTool === 'deleteAnchor') {
+      if (obj.type === 'image' || obj.type === 'symbol' || obj.type === 'text') return;
+      onSelectIds([obj.id]);
+      if (obj.type === 'path') {
+        const hitRadius = 10 / Math.max(0.1, zoom);
+        const hitIdx = obj.points.findIndex((p) => Math.hypot(p.x - pt.x, p.y - pt.y) <= hitRadius);
+        if (hitIdx >= 0) {
+          if (obj.points.length <= 2) {
+            onNotify?.('Path minimal harus memiliki 2 titik anchor.');
+            return;
+          }
+          const updated = deleteAnchorPoint(obj, hitIdx);
+          onCommitObjects(
+            objects.map((o) => (o.id === obj.id ? updated : o)),
+            [obj.id]
+          );
+          onSelectAnchor(null);
+          onNotify?.('Titik anchor dihapus.');
+        } else {
+          onNotify?.('Klik tepat pada kotak titik anchor untuk menghapusnya.');
+        }
+      }
+      return;
+    }
+
+    if (activeTool === 'anchorPoint') {
+      if (obj.type === 'image' || obj.type === 'symbol' || obj.type === 'text') return;
+      const pathObj = obj.type === 'path' ? obj : convertObjectToPath(obj);
+      if (obj.type !== 'path') {
+        onCommitObjects(
+          objects.map((o) => (o.id === obj.id ? pathObj : o)),
+          [obj.id]
+        );
+        return;
+      }
+      onSelectIds([obj.id]);
+      const hitRadius = 10 / Math.max(0.1, zoom);
+      const hitIdx = pathObj.points.findIndex((p) => Math.hypot(p.x - pt.x, p.y - pt.y) <= hitRadius);
+      if (hitIdx >= 0) {
+        const anchorPt = pathObj.points[hitIdx];
+        onSelectAnchor({ objectId: pathObj.id, pointIdx: hitIdx });
+        setDrag({
+          type: 'anchorConvert',
+          objectId: pathObj.id,
+          pointIdx: hitIdx,
+          mode: 'anchor',
+          anchorX: anchorPt.x,
+          anchorY: anchorPt.y,
+          didDrag: false,
+          initialObjects: objects,
+        });
+      }
+      return;
+    }
+
+    if (activeTool === 'smooth') {
+      if (!selectedIds.includes(obj.id)) {
+        onSelectIds([obj.id]);
+      }
+      setDrag({ type: 'smooth', points: [{ x: pt.x, y: pt.y }] });
+      return;
+    }
+
     if (activeTool === 'gradient') {
       onSelectIds([obj.id]);
       setDrag({
@@ -1968,6 +2254,29 @@ export const ArtboardCanvas: React.FC<ArtboardCanvasProps> = ({
       };
       setDrag({
         type: 'rotateToolPending',
+        startClientX: e.clientX,
+        startClientY: e.clientY,
+        startPt: pt,
+        pivot: activePiv,
+        altKey: e.altKey,
+        initialObjects: objects,
+      });
+      return;
+    }
+
+    if (activeTool === 'reflect' || activeTool === 'scaleTool' || activeTool === 'shear') {
+      if (selectedIds.length === 0) {
+        onSelectIds([obj.id]);
+        return;
+      }
+      const fallbackBounds = getObjectBounds(obj);
+      const activePiv = selectionPivot ?? {
+        x: fallbackBounds.x + fallbackBounds.width / 2,
+        y: fallbackBounds.y + fallbackBounds.height / 2,
+      };
+      setDrag({
+        type: 'pivotTransformPending',
+        tool: activeTool,
         startClientX: e.clientX,
         startClientY: e.clientY,
         startPt: pt,
@@ -2021,6 +2330,17 @@ export const ArtboardCanvas: React.FC<ArtboardCanvasProps> = ({
   const handleMouseMove = (e: React.MouseEvent) => {
     const pt = toArtboardCoords(e.clientX, e.clientY, snapToGrid && drag.type !== 'none');
     onCursorMove(pt);
+
+    if (showRulers) {
+      if (topRulerCursorRef.current) {
+        topRulerCursorRef.current.style.transform = `translate3d(${pan.x + pt.x * zoom - 20}px, 0, 0)`;
+        topRulerCursorRef.current.style.opacity = '1';
+      }
+      if (leftRulerCursorRef.current) {
+        leftRulerCursorRef.current.style.transform = `translate3d(0, ${pan.y + pt.y * zoom - 20}px, 0)`;
+        leftRulerCursorRef.current.style.opacity = '1';
+      }
+    }
 
     if (activeTool === 'eraser' || activeTool === 'liquify') {
       setHoverPt(pt);
@@ -2197,6 +2517,7 @@ export const ArtboardCanvas: React.FC<ArtboardCanvasProps> = ({
 
     if (
       drag.type === 'pencil' ||
+      drag.type === 'smooth' ||
       drag.type === 'knife' ||
       drag.type === 'eraser' ||
       drag.type === 'brush' ||
@@ -2493,6 +2814,14 @@ export const ArtboardCanvas: React.FC<ArtboardCanvasProps> = ({
       const sideInfo =
         drag.tool === 'polygon' || drag.tool === 'star'
           ? ` · Sisi: ${drag.sides ?? (drag.tool === 'star' ? 5 : 6)}`
+          : drag.tool === 'rectGrid'
+          ? ` · Grid ${drag.sides ?? 4}×${drag.sides ?? 4}`
+          : drag.tool === 'polarGrid'
+          ? ` · 4 Lingkar · ${drag.sides ?? 8} Jari-jari`
+          : drag.tool === 'arc'
+          ? e.altKey
+            ? ' · Cekung'
+            : ' · Cembung'
           : '';
       setHudBadge({ clientX: e.clientX, clientY: e.clientY, label: `W: ${Math.round(dispW)} · H: ${Math.round(dispH)}${sideInfo}` });
       return;
@@ -2791,6 +3120,179 @@ export const ArtboardCanvas: React.FC<ArtboardCanvasProps> = ({
       return;
     }
 
+    if (drag.type === 'pivotTransformPending') {
+      const movedPx = Math.hypot(e.clientX - drag.startClientX, e.clientY - drag.startClientY);
+      if (movedPx < 4) return;
+      let baseObjects = drag.initialObjects;
+      let clonedIds: string[] | undefined;
+      if (drag.altKey) {
+        const clones: VectorObject[] = [];
+        const newIds: string[] = [];
+        for (const o of drag.initialObjects) {
+          if (selectedIds.includes(o.id) && !isObjectLocked(o)) {
+            const cid = uid('trdup');
+            newIds.push(cid);
+            clones.push({ ...o, id: cid, name: `${o.name} Salinan`, groupId: null });
+          }
+        }
+        if (newIds.length > 0) {
+          baseObjects = [...drag.initialObjects, ...clones];
+          clonedIds = newIds;
+        }
+      }
+      const startDist = Math.max(
+        12,
+        Math.hypot(drag.startPt.x - drag.pivot.x, drag.startPt.y - drag.pivot.y)
+      );
+      const refSpan = selectionBox
+        ? Math.max(40, Math.min(selectionBox.width, selectionBox.height) / 2)
+        : 80;
+      setDrag({
+        type: 'pivotTransform',
+        tool: drag.tool,
+        cx: drag.pivot.x,
+        cy: drag.pivot.y,
+        startPt: drag.startPt,
+        currPt: pt,
+        startDist,
+        refSpan,
+        initialObjects: drag.initialObjects,
+        baseObjects,
+        clonedIds,
+        altCopy: Boolean(clonedIds && clonedIds.length > 0),
+      });
+      return;
+    }
+
+    if (drag.type === 'pivotTransform') {
+      const targetIds = drag.clonedIds && drag.clonedIds.length > 0 ? drag.clonedIds : selectedIds;
+      const sourceObjs = drag.baseObjects;
+      const piv = { x: drag.cx, y: drag.cy };
+
+      if (drag.tool === 'reflect') {
+        let axisDeg = (Math.atan2(pt.y - drag.cy, pt.x - drag.cx) * 180) / Math.PI;
+        if (e.shiftKey) {
+          axisDeg = Math.round(axisDeg / 45) * 45;
+        }
+        const rad = (axisDeg * Math.PI) / 180;
+        const axisLen = Math.max(80, Math.hypot(pt.x - drag.cx, pt.y - drag.cy));
+        const p1 = { x: round2(drag.cx - Math.cos(rad) * axisLen), y: round2(drag.cy - Math.sin(rad) * axisLen) };
+        const p2 = { x: round2(drag.cx + Math.cos(rad) * axisLen), y: round2(drag.cy + Math.sin(rad) * axisLen) };
+        const next = reflectObjectsAcrossAxis(sourceObjs, targetIds, piv, axisDeg, isObjectLocked);
+        setPivotGuide({ cx: drag.cx, cy: drag.cy, p1, p2, kind: 'reflect' });
+        const normDeg = round2(((axisDeg % 360) + 360) % 360);
+        setHudBadge({
+          clientX: e.clientX,
+          clientY: e.clientY,
+          label: `Cermin: ${normDeg}°${e.shiftKey ? ' · Snap 45°' : ''}${drag.altCopy ? ' · Salin' : ''}`,
+        });
+        onPreviewObjects(next);
+        return;
+      }
+
+      if (drag.tool === 'scaleTool') {
+        const curDist = Math.hypot(pt.x - drag.cx, pt.y - drag.cy);
+        const uniformRatio = Math.max(0.05, Math.min(20, curDist / drag.startDist));
+        let sx = uniformRatio;
+        let sy = uniformRatio;
+        if (!e.shiftKey) {
+          const baseDx = drag.startPt.x - drag.cx;
+          const baseDy = drag.startPt.y - drag.cy;
+          sx =
+            Math.abs(baseDx) >= 12
+              ? Math.max(0.05, Math.min(20, Math.abs((pt.x - drag.cx) / baseDx)))
+              : uniformRatio;
+          sy =
+            Math.abs(baseDy) >= 12
+              ? Math.max(0.05, Math.min(20, Math.abs((pt.y - drag.cy) / baseDy)))
+              : uniformRatio;
+        }
+        const next = scaleObjectsAroundPivot(sourceObjs, targetIds, sx, sy, piv, isObjectLocked);
+        setPivotGuide({ cx: drag.cx, cy: drag.cy, p1: drag.startPt, p2: pt, kind: 'scaleTool' });
+        setHudBadge({
+          clientX: e.clientX,
+          clientY: e.clientY,
+          label: `Skala: ${Math.round(sx * 100)}% × ${Math.round(sy * 100)}%${e.shiftKey ? ' · Seragam' : ''}${drag.altCopy ? ' · Salin' : ''}`,
+        });
+        onPreviewObjects(next);
+        return;
+      }
+
+      if (drag.tool === 'shear') {
+        let shX = round2((pt.x - drag.startPt.x) / drag.refSpan);
+        let shY = round2((pt.y - drag.startPt.y) / drag.refSpan);
+        if (e.shiftKey) {
+          if (Math.abs(shX) >= Math.abs(shY)) {
+            shY = 0;
+          } else {
+            shX = 0;
+          }
+        }
+        shX = Math.max(-3, Math.min(3, shX));
+        shY = Math.max(-3, Math.min(3, shY));
+        const next = shearObjectsAroundPivot(sourceObjs, targetIds, shX, shY, piv, isObjectLocked);
+        setPivotGuide({ cx: drag.cx, cy: drag.cy, p1: drag.startPt, p2: pt, kind: 'shear' });
+        setHudBadge({
+          clientX: e.clientX,
+          clientY: e.clientY,
+          label: `Shear: H ${round2(shX)} · V ${round2(shY)}${drag.altCopy ? ' · Salin' : ''}`,
+        });
+        onPreviewObjects(next);
+        return;
+      }
+      return;
+    }
+
+    if (drag.type === 'anchorConvert') {
+      const dx = round2(pt.x - drag.anchorX);
+      const dy = round2(pt.y - drag.anchorY);
+      const dragThresh = 3 / Math.max(0.2, zoom);
+      if (drag.mode === 'anchor') {
+        if (Math.hypot(dx, dy) > dragThresh) {
+          if (!drag.didDrag) {
+            setDrag({ ...drag, didDrag: true });
+          }
+          const next = drag.initialObjects.map((o) => {
+            if (o.id !== drag.objectId || o.type !== 'path') return o;
+            return {
+              ...o,
+              points: o.points.map((p, idx) =>
+                idx === drag.pointIdx
+                  ? {
+                      ...p,
+                      smooth: true,
+                      handleOut: { dx, dy },
+                      handleIn: { dx: -dx, dy: -dy },
+                    }
+                  : p
+              ),
+            };
+          });
+          setHudBadge({ clientX: e.clientX, clientY: e.clientY, label: 'Anchor Halus (Bezier Simetris)' });
+          onPreviewObjects(next);
+        }
+        return;
+      }
+      if (!drag.didDrag) {
+        setDrag({ ...drag, didDrag: true });
+      }
+      const next = drag.initialObjects.map((o) => {
+        if (o.id !== drag.objectId || o.type !== 'path') return o;
+        return {
+          ...o,
+          points: o.points.map((p, idx) => {
+            if (idx !== drag.pointIdx) return p;
+            return drag.mode === 'in'
+              ? { ...p, smooth: false, handleIn: { dx, dy } }
+              : { ...p, smooth: false, handleOut: { dx, dy } };
+          }),
+        };
+      });
+      setHudBadge({ clientX: e.clientX, clientY: e.clientY, label: 'Pecah Handle (Cusp)' });
+      onPreviewObjects(next);
+      return;
+    }
+
     if (drag.type === 'anchor') {
       const next = drag.initialObjects.map((o) => {
         if (o.id !== drag.objectId || o.type !== 'path') return o;
@@ -3084,6 +3586,43 @@ export const ArtboardCanvas: React.FC<ArtboardCanvasProps> = ({
       return;
     }
 
+    if (drag.type === 'smooth') {
+      if (drag.points.length >= 1) {
+        const midPt = drag.points[Math.floor(drag.points.length / 2)];
+        const editableSelected = selectedObjects.filter(
+          (o) => o.type !== 'text' && o.type !== 'image' && o.type !== 'symbol' && !isObjectLocked(o)
+        );
+        let targets: VectorObject[] = editableSelected;
+        if (targets.length === 0) {
+          let bestObj: VectorObject | null = null;
+          let bestDist = 28 / Math.max(0.2, zoom);
+          for (const cand of visibleObjects) {
+            if (cand.type === 'text' || cand.type === 'image' || cand.type === 'symbol' || isObjectLocked(cand)) {
+              continue;
+            }
+            const hit = findClosestPointOnObjectPath(cand, midPt);
+            if (hit && hit.dist < bestDist) {
+              bestDist = hit.dist;
+              bestObj = cand;
+            }
+          }
+          if (bestObj) targets = [bestObj];
+        }
+        if (targets.length > 0) {
+          const targetSet = new Set(targets.map((t) => t.id));
+          const nextObjs = objects.map((o) =>
+            targetSet.has(o.id) ? smoothVectorPath(o, 5) : o
+          );
+          onCommitObjects(nextObjs, targets.map((t) => t.id));
+          onNotify?.('Path diperhalus dengan Smooth Tool.');
+        } else {
+          onNotify?.('Pilih atau seret melintasi kurva vektor untuk memperhalus path.');
+        }
+      }
+      setDrag({ type: 'none' });
+      return;
+    }
+
     if (drag.type === 'brush') {
       if (drag.points.length >= 2) {
         const smoothPts = simplifyAndSmoothPoints(drag.points, 3.5);
@@ -3357,19 +3896,23 @@ export const ArtboardCanvas: React.FC<ArtboardCanvasProps> = ({
     if (drag.type === 'textClickPending') {
       const dist = Math.hypot(drag.currX - drag.startX, drag.currY - drag.startY);
       const baseObjects = objectsRef.current;
+      const isVertical = activeTool === 'verticalType';
       if (dist <= 16) {
         const newTextId = uid('txt');
         const newText: Extract<VectorObject, { type: 'text' }> = {
           id: newTextId,
           type: 'text',
           typeMode: 'point',
-          name: 'Lorem ipsum',
+          verticalText: isVertical || undefined,
+          name: isVertical ? 'Teks Vertikal' : 'Lorem ipsum',
           x: drag.startX,
           y: drag.startY,
           text: 'Lorem ipsum',
-          fontSize: 28,
-          fontFamily: 'Plus Jakarta Sans',
-          fontWeight: '600',
+          fontSize: activeFontSize || 28,
+          fontFamily: activeFontFamily,
+          fontWeight: activeFontWeight,
+          fontStyle: activeFontStyle,
+          textAlign: activeTextAlign,
           fill: resolveNewTextFill(activeFill),
           stroke: null,
           strokeWidth: 0,
@@ -3394,19 +3937,21 @@ export const ArtboardCanvas: React.FC<ArtboardCanvasProps> = ({
           id: newAreaId,
           type: 'text',
           typeMode: 'area',
-          name: 'Area Teks',
+          verticalText: isVertical || undefined,
+          name: isVertical ? 'Area Teks Vertikal' : 'Area Teks',
           x,
           y,
           boxWidth,
           boxHeight,
           text: defaultParagraph,
-          fontSize: 18,
-          fontFamily: 'Plus Jakarta Sans',
-          fontWeight: '400',
+          fontSize: activeFontSize || 18,
+          fontFamily: activeFontFamily,
+          fontWeight: activeFontWeight || '400',
+          fontStyle: activeFontStyle,
           lineHeight: 1.35,
           paragraphSpacing: 8,
           firstLineIndent: 0,
-          textAlign: 'left',
+          textAlign: activeTextAlign,
           fill: resolveNewTextFill(activeFill),
           stroke: null,
           strokeWidth: 0,
@@ -3444,13 +3989,14 @@ export const ArtboardCanvas: React.FC<ArtboardCanvasProps> = ({
         boxWidth,
         boxHeight,
         text: defaultParagraph,
-        fontSize: 18,
-        fontFamily: 'Plus Jakarta Sans',
-        fontWeight: '400',
+        fontSize: activeFontSize || 18,
+        fontFamily: activeFontFamily,
+        fontWeight: activeFontWeight || '400',
+        fontStyle: activeFontStyle,
         lineHeight: 1.35,
         paragraphSpacing: 8,
         firstLineIndent: 0,
-        textAlign: 'left',
+        textAlign: activeTextAlign,
         fill: resolveNewTextFill(activeFill),
         stroke: null,
         strokeWidth: 0,
@@ -3560,6 +4106,14 @@ export const ArtboardCanvas: React.FC<ArtboardCanvasProps> = ({
             locked: false,
             layerId: activeLayerId,
           };
+        } else if (drag.tool === 'arc') {
+          const arcPaint = resolveStrokePaint(activeStroke, activeFill, activeStrokeWidth);
+          newObj = generateArcPath(drag.startX, drag.startY, drag.currX, drag.currY, {
+            concave: drag.altKey,
+            layerId: activeLayerId,
+            stroke: arcPaint.stroke,
+            strokeWidth: arcPaint.strokeWidth,
+          });
         } else if (drag.tool === 'spiral') {
           const spiralPaint = resolveStrokePaint(activeStroke, activeFill, activeStrokeWidth);
           const radius = Math.hypot(drag.currX - drag.startX, drag.currY - drag.startY);
@@ -3572,6 +4126,32 @@ export const ArtboardCanvas: React.FC<ArtboardCanvasProps> = ({
             spiralPaint.stroke,
             spiralPaint.strokeWidth
           );
+        } else if (drag.tool === 'rectGrid') {
+          const gridPaint = resolveStrokePaint(activeStroke, activeFill, activeStrokeWidth);
+          const gridParts = generateRectGridPaths(x, y, Math.max(12, w), Math.max(12, h), {
+            rows: drag.sides ?? 4,
+            cols: drag.sides ?? 4,
+            layerId: activeLayerId,
+            stroke: gridPaint.stroke,
+            strokeWidth: gridPaint.strokeWidth,
+          });
+          onCommitObjects([...objects, ...gridParts], gridParts.map((p) => p.id));
+        } else if (drag.tool === 'polarGrid') {
+          const gridPaint = resolveStrokePaint(activeStroke, activeFill, activeStrokeWidth);
+          const gridParts = generatePolarGridPaths(
+            x + w / 2,
+            y + h / 2,
+            Math.max(12, w / 2),
+            Math.max(12, h / 2),
+            {
+              rings: 4,
+              radials: drag.sides ?? 8,
+              layerId: activeLayerId,
+              stroke: gridPaint.stroke,
+              strokeWidth: gridPaint.strokeWidth,
+            }
+          );
+          onCommitObjects([...objects, ...gridParts], gridParts.map((p) => p.id));
         }
 
         if (newObj) {
@@ -3582,10 +4162,19 @@ export const ArtboardCanvas: React.FC<ArtboardCanvasProps> = ({
           tool: drag.tool,
           x: round2(drag.startX),
           y: round2(drag.startY),
-          width: 100,
-          height: 100,
+          width: 120,
+          height: 120,
           radius: 60,
-          sides: drag.tool === 'star' ? 5 : 6,
+          sides:
+            drag.tool === 'star'
+              ? 5
+              : drag.tool === 'polygon'
+              ? 6
+              : drag.tool === 'rectGrid'
+              ? 4
+              : drag.tool === 'polarGrid'
+              ? 8
+              : 6,
           length: 120,
           angleDeg: 0,
         });
@@ -3664,6 +4253,54 @@ export const ArtboardCanvas: React.FC<ArtboardCanvasProps> = ({
         }
       } else if (JSON.stringify(drag.initialObjects) !== JSON.stringify(objects)) {
         onCommitObjects(objects);
+      }
+      setDrag({ type: 'none' });
+      return;
+    }
+
+    if (drag.type === 'pivotTransformPending') {
+      onChangeRotatePivot?.(drag.startPt);
+      if (drag.tool === 'reflect' && drag.altKey) {
+        onFlipSelected('horizontal');
+      } else {
+        onNotify?.(
+          `Titik pivot ${
+            drag.tool === 'reflect' ? 'Reflect' : drag.tool === 'scaleTool' ? 'Scale' : 'Shear'
+          } ditempatkan di (${round2(drag.startPt.x)}, ${round2(drag.startPt.y)}). Seret untuk transformasi.`
+        );
+      }
+      setDrag({ type: 'none' });
+      return;
+    }
+
+    if (drag.type === 'pivotTransform') {
+      setPivotGuide(null);
+      if (drag.altCopy && drag.clonedIds && drag.clonedIds.length > 0) {
+        onCommitObjects(objects, drag.clonedIds);
+      } else if (JSON.stringify(drag.initialObjects) !== JSON.stringify(objects)) {
+        onCommitObjects(objects);
+      }
+      setDrag({ type: 'none' });
+      return;
+    }
+
+    if (drag.type === 'anchorConvert') {
+      if (drag.mode === 'anchor' && !drag.didDrag) {
+        const next = drag.initialObjects.map((o) => {
+          if (o.id !== drag.objectId || o.type !== 'path') return o;
+          return {
+            ...o,
+            points: o.points.map((p, idx) =>
+              idx === drag.pointIdx
+                ? { ...p, smooth: false, handleIn: undefined, handleOut: undefined }
+                : p
+            ),
+          };
+        });
+        onCommitObjects(next, [drag.objectId]);
+        onNotify?.('Titik anchor diubah menjadi sudut tajam (Corner).');
+      } else if (JSON.stringify(drag.initialObjects) !== JSON.stringify(objects)) {
+        onCommitObjects(objects, [drag.objectId]);
       }
       setDrag({ type: 'none' });
       return;
@@ -3812,7 +4449,7 @@ export const ArtboardCanvas: React.FC<ArtboardCanvasProps> = ({
         : 'cursor-zoom-in'
       : activeTool === 'eraser' || activeTool === 'liquify'
       ? 'cursor-none'
-      : activeTool === 'text' || activeTool === 'areaType'
+      : activeTool === 'text' || activeTool === 'areaType' || activeTool === 'verticalType'
       ? 'cursor-text'
       : 'cursor-default';
 
@@ -3990,10 +4627,7 @@ export const ArtboardCanvas: React.FC<ArtboardCanvasProps> = ({
         if (!selectedIds.includes(obj.id)) {
           onSelectIds([obj.id]);
         }
-        const rect = containerRef.current?.getBoundingClientRect();
-        if (rect) {
-          setContextMenu({ x: e.clientX - rect.left, y: e.clientY - rect.top });
-        }
+        openContextMenuAt(e.clientX, e.clientY, 'object');
       },
       onDoubleClick: (e: React.MouseEvent) => {
         e.stopPropagation();
@@ -4025,7 +4659,9 @@ export const ArtboardCanvas: React.FC<ArtboardCanvasProps> = ({
       },
       style: {
         cursor:
-          isEditingThis || (obj.type === 'text' && (activeTool === 'text' || activeTool === 'areaType'))
+          isEditingThis ||
+          (obj.type === 'text' &&
+            (activeTool === 'text' || activeTool === 'areaType' || activeTool === 'verticalType'))
             ? 'text'
             : activeTool === 'select'
             ? TOOL_CURSORS.selectHover
@@ -4997,19 +5633,39 @@ export const ArtboardCanvas: React.FC<ArtboardCanvasProps> = ({
     );
   };
 
+  const rulerStep = useMemo(() => {
+    if (zoom < 0.15) return 1000;
+    if (zoom < 0.35) return 500;
+    if (zoom < 0.7) return 200;
+    if (zoom < 1.5) return 100;
+    if (zoom < 3) return 50;
+    if (zoom < 6) return 25;
+    return 10;
+  }, [zoom]);
+
   const rulerTicksX = useMemo(() => {
     const ticks: number[] = [];
-    const step = zoom < 0.2 ? 500 : zoom < 0.5 ? 200 : zoom >= 4 ? 25 : 100;
-    for (let v = 0; v <= Math.max(activeAb.width, 1600); v += step) ticks.push(v);
+    const safeZoom = Math.max(0.05, zoom);
+    const minV = Math.floor((-pan.x) / safeZoom / rulerStep) * rulerStep - rulerStep;
+    const maxV = Math.ceil((Math.max(containerSize.width, 1600) - pan.x) / safeZoom / rulerStep) * rulerStep + rulerStep;
+    const countLimit = 220;
+    for (let v = minV; v <= maxV && ticks.length < countLimit; v += rulerStep) {
+      ticks.push(v);
+    }
     return ticks;
-  }, [activeAb.width, zoom]);
+  }, [pan.x, zoom, rulerStep, containerSize.width]);
 
   const rulerTicksY = useMemo(() => {
     const ticks: number[] = [];
-    const step = zoom < 0.2 ? 500 : zoom < 0.5 ? 200 : zoom >= 4 ? 25 : 100;
-    for (let v = 0; v <= Math.max(activeAb.height, 1200); v += step) ticks.push(v);
+    const safeZoom = Math.max(0.05, zoom);
+    const minV = Math.floor((-pan.y) / safeZoom / rulerStep) * rulerStep - rulerStep;
+    const maxV = Math.ceil((Math.max(containerSize.height, 1200) - pan.y) / safeZoom / rulerStep) * rulerStep + rulerStep;
+    const countLimit = 220;
+    for (let v = minV; v <= maxV && ticks.length < countLimit; v += rulerStep) {
+      ticks.push(v);
+    }
     return ticks;
-  }, [activeAb.height, zoom]);
+  }, [pan.y, zoom, rulerStep, containerSize.height]);
 
   const singleSelected = selectedObjects.length === 1 ? selectedObjects[0] : null;
   const gradObjects = useMemo(
@@ -5118,9 +5774,16 @@ export const ArtboardCanvas: React.FC<ArtboardCanvasProps> = ({
       }}
       onMouseMove={handleMouseMove}
       onMouseUp={handleMouseUp}
-      onMouseLeave={handleMouseUp}
+      onMouseLeave={() => {
+        if (topRulerCursorRef.current) topRulerCursorRef.current.style.opacity = '0';
+        if (leftRulerCursorRef.current) leftRulerCursorRef.current.style.opacity = '0';
+        handleMouseUp();
+      }}
       onWheel={handleWheel}
-      onContextMenu={(e) => e.preventDefault()}
+      onContextMenu={(e) => {
+        e.preventDefault();
+        openContextMenuAt(e.clientX, e.clientY, 'canvas');
+      }}
       onDragOver={(e) => {
         if (e.dataTransfer.types.includes('Files')) {
           e.preventDefault();
@@ -5149,17 +5812,42 @@ export const ArtboardCanvas: React.FC<ArtboardCanvasProps> = ({
               const pt = toArtboardCoords(e.clientX, e.clientY, false);
               setDrag({ type: 'rulerGuide', guideId: null, orientation: 'horizontal', pos: pt.y });
             }}
-            className="absolute top-0 left-5 right-0 h-5 bg-[#1C1D21] border-b border-[#32353D] z-20 cursor-ns-resize overflow-hidden"
+            className="studio-ruler absolute top-0 left-5 right-0 h-5 bg-[#202020] border-b border-[#454545] z-20 cursor-ns-resize overflow-hidden"
           >
-            {rulerTicksX.map((v) => (
-              <div
-                key={v}
-                style={{ left: pan.x + v * zoom - 20 }}
-                className="absolute top-0 h-full border-l border-[#4B5563] pl-1 text-[9px] font-mono-num text-[#9CA3AF] pointer-events-none"
-              >
-                {formatUnitValue(v, printSettings.unit)}
-              </div>
-            ))}
+            {/* Active Artboard Span Highlight */}
+            <div
+              className="ruler-artboard-band absolute top-0 bottom-0 bg-[#2E2E2E] pointer-events-none"
+              style={{
+                left: pan.x + activeAb.x * zoom - 20,
+                width: Math.max(2, activeAb.width * zoom),
+              }}
+            />
+            {rulerTicksX.map((v) => {
+              const leftPx = pan.x + v * zoom - 20;
+              const subPx = (rulerStep * zoom) / 4;
+              return (
+                <React.Fragment key={v}>
+                  <div
+                    style={{ left: leftPx }}
+                    className="ruler-tick absolute top-0 h-full border-l border-[#606060] pl-1 pt-[1px] text-[9px] leading-none font-mono-num text-[#B5B5B5] pointer-events-none"
+                  >
+                    {formatUnitValue(v, printSettings.unit)}
+                  </div>
+                  {subPx >= 7 && (
+                    <>
+                      <div style={{ left: leftPx + subPx }} className="ruler-subtick absolute bottom-0 h-1.5 border-l border-[#525252] pointer-events-none" />
+                      <div style={{ left: leftPx + subPx * 2 }} className="ruler-subtick absolute bottom-0 h-2.5 border-l border-[#5B5B5B] pointer-events-none" />
+                      <div style={{ left: leftPx + subPx * 3 }} className="ruler-subtick absolute bottom-0 h-1.5 border-l border-[#525252] pointer-events-none" />
+                    </>
+                  )}
+                </React.Fragment>
+              );
+            })}
+            <div
+              ref={topRulerCursorRef}
+              style={{ opacity: 0 }}
+              className="absolute top-0 bottom-0 left-0 w-px bg-[#FF9A00] pointer-events-none z-10 transition-opacity duration-75"
+            />
           </div>
           <div
             data-testid="left-ruler"
@@ -5169,19 +5857,46 @@ export const ArtboardCanvas: React.FC<ArtboardCanvasProps> = ({
               const pt = toArtboardCoords(e.clientX, e.clientY, false);
               setDrag({ type: 'rulerGuide', guideId: null, orientation: 'vertical', pos: pt.x });
             }}
-            className="absolute top-5 left-0 bottom-0 w-5 bg-[#1C1D21] border-r border-[#32353D] z-20 cursor-ew-resize overflow-hidden"
+            className="studio-ruler absolute top-5 left-0 bottom-0 w-5 bg-[#202020] border-r border-[#454545] z-20 cursor-ew-resize overflow-hidden"
           >
-            {rulerTicksY.map((v) => (
-              <div
-                key={v}
-                style={{ top: pan.y + v * zoom - 20 }}
-                className="absolute left-0 w-full border-t border-[#4B5563] pt-0.5 text-[8px] font-mono-num text-[#9CA3AF] leading-none pointer-events-none"
-              >
-                {formatUnitValue(v, printSettings.unit)}
-              </div>
-            ))}
+            {/* Active Artboard Span Highlight */}
+            <div
+              className="ruler-artboard-band absolute left-0 right-0 bg-[#2E2E2E] pointer-events-none"
+              style={{
+                top: pan.y + activeAb.y * zoom - 20,
+                height: Math.max(2, activeAb.height * zoom),
+              }}
+            />
+            {rulerTicksY.map((v) => {
+              const topPx = pan.y + v * zoom - 20;
+              const subPx = (rulerStep * zoom) / 4;
+              return (
+                <React.Fragment key={v}>
+                  <div
+                    style={{ top: topPx }}
+                    className="ruler-tick absolute left-0 w-full border-t border-[#606060] pt-[2px] pl-[1px] text-[8px] font-mono-num text-[#B5B5B5] leading-none pointer-events-none"
+                  >
+                    <span className="ruler-tick-vertical inline-block whitespace-nowrap">
+                      {formatUnitValue(v, printSettings.unit)}
+                    </span>
+                  </div>
+                  {subPx >= 7 && (
+                    <>
+                      <div style={{ top: topPx + subPx }} className="ruler-subtick absolute right-0 w-1.5 border-t border-[#525252] pointer-events-none" />
+                      <div style={{ top: topPx + subPx * 2 }} className="ruler-subtick absolute right-0 w-2.5 border-t border-[#5B5B5B] pointer-events-none" />
+                      <div style={{ top: topPx + subPx * 3 }} className="ruler-subtick absolute right-0 w-1.5 border-t border-[#525252] pointer-events-none" />
+                    </>
+                  )}
+                </React.Fragment>
+              );
+            })}
+            <div
+              ref={leftRulerCursorRef}
+              style={{ opacity: 0 }}
+              className="absolute left-0 right-0 top-0 h-px bg-[#FF9A00] pointer-events-none z-10 transition-opacity duration-75"
+            />
           </div>
-          <div className="absolute top-0 left-0 w-5 h-5 bg-[#1C1D21] border-r border-b border-[#32353D] z-20 pointer-events-none flex items-center justify-center text-[7px] font-mono-num text-[#9CA3AF]">
+          <div className="studio-ruler-corner absolute top-0 left-0 w-5 h-5 bg-[#202020] border-r border-b border-[#454545] z-20 pointer-events-none flex items-center justify-center text-[7px] font-mono-num text-[#A0A0A0]">
             {UNIT_LABELS[printSettings.unit]}
           </div>
         </>
@@ -5642,6 +6357,20 @@ export const ArtboardCanvas: React.FC<ArtboardCanvasProps> = ({
             />
           )}
 
+          {/* Live Smooth Tool Stroke Preview */}
+          {drag.type === 'smooth' && drag.points.length > 1 && (
+            <polyline
+              points={drag.points.map((p) => `${p.x},${p.y}`).join(' ')}
+              fill="none"
+              stroke="#10B981"
+              strokeWidth={2 / zoom}
+              strokeDasharray={`${4 / zoom} ${3 / zoom}`}
+              strokeLinecap="round"
+              strokeLinejoin="round"
+              className="pointer-events-none"
+            />
+          )}
+
           {/* Live Brush / Blob Brush Stroke Preview */}
           {(drag.type === 'brush' || drag.type === 'blobBrush') && drag.points.length > 1 && (
             <polyline
@@ -5725,6 +6454,19 @@ export const ArtboardCanvas: React.FC<ArtboardCanvasProps> = ({
                     strokeWidth={2 / zoom}
                   />
                 )}
+                {drag.tool === 'arc' && (
+                  <path
+                    d={pointsToSvgPath(
+                      generateArcPath(drag.startX, drag.startY, drag.currX, drag.currY, {
+                        concave: drag.altKey,
+                      }).points,
+                      false
+                    )}
+                    fill="none"
+                    stroke="#2F80ED"
+                    strokeWidth={1.75 / zoom}
+                  />
+                )}
                 {drag.tool === 'spiral' && (
                   <path
                     d={pointsToSvgPath(
@@ -5740,6 +6482,64 @@ export const ArtboardCanvas: React.FC<ArtboardCanvasProps> = ({
                     strokeWidth={1.5 / zoom}
                   />
                 )}
+                {drag.tool === 'rectGrid' && (() => {
+                  const n = Math.max(1, drag.sides ?? 4);
+                  return (
+                    <g stroke="#2F80ED" strokeWidth={1.25 / zoom} fill="none">
+                      <rect x={px} y={py} width={pw} height={ph} />
+                      {Array.from({ length: n - 1 }, (_, idx) => (
+                        <line
+                          key={`rg_r_${idx}`}
+                          x1={px}
+                          y1={py + ((idx + 1) * ph) / n}
+                          x2={px + pw}
+                          y2={py + ((idx + 1) * ph) / n}
+                        />
+                      ))}
+                      {Array.from({ length: n - 1 }, (_, idx) => (
+                        <line
+                          key={`rg_c_${idx}`}
+                          x1={px + ((idx + 1) * pw) / n}
+                          y1={py}
+                          x2={px + ((idx + 1) * pw) / n}
+                          y2={py + ph}
+                        />
+                      ))}
+                    </g>
+                  );
+                })()}
+                {drag.tool === 'polarGrid' && (() => {
+                  const gcx = px + pw / 2;
+                  const gcy = py + ph / 2;
+                  const grx = Math.max(4, pw / 2);
+                  const gry = Math.max(4, ph / 2);
+                  const radials = Math.max(0, drag.sides ?? 8);
+                  return (
+                    <g stroke="#2F80ED" strokeWidth={1.25 / zoom} fill="none">
+                      {[1, 2, 3, 4].map((ring) => (
+                        <ellipse
+                          key={`pg_ring_${ring}`}
+                          cx={gcx}
+                          cy={gcy}
+                          rx={(grx * ring) / 4}
+                          ry={(gry * ring) / 4}
+                        />
+                      ))}
+                      {Array.from({ length: radials }, (_, j) => {
+                        const ang = (j * Math.PI * 2) / radials;
+                        return (
+                          <line
+                            key={`pg_sp_${j}`}
+                            x1={gcx}
+                            y1={gcy}
+                            x2={gcx + Math.cos(ang) * grx}
+                            y2={gcy + Math.sin(ang) * gry}
+                          />
+                        );
+                      })}
+                    </g>
+                  );
+                })()}
               </g>
             );
           })()}
@@ -5758,7 +6558,7 @@ export const ArtboardCanvas: React.FC<ArtboardCanvasProps> = ({
                 <path
                   d={pointsToSvgPath(penPoints, false)}
                   fill="none"
-                  stroke="#2F80ED"
+                  stroke="#2680EB"
                   strokeWidth={1.6 / zoom}
                 />
                 {rubberBandD && (
@@ -5789,7 +6589,7 @@ export const ArtboardCanvas: React.FC<ArtboardCanvasProps> = ({
                           y1={pt.y}
                           x2={pt.x + pt.handleIn.dx}
                           y2={pt.y + pt.handleIn.dy}
-                          stroke="#2F80ED"
+                          stroke="#2680EB"
                           strokeWidth={1 / zoom}
                         />
                         <circle
@@ -5797,7 +6597,7 @@ export const ArtboardCanvas: React.FC<ArtboardCanvasProps> = ({
                           cy={pt.y + pt.handleIn.dy}
                           r={3.2 / zoom}
                           fill="#FFFFFF"
-                          stroke="#2F80ED"
+                          stroke="#2680EB"
                           strokeWidth={1.2 / zoom}
                         />
                       </>
@@ -5809,14 +6609,14 @@ export const ArtboardCanvas: React.FC<ArtboardCanvasProps> = ({
                           y1={pt.y}
                           x2={pt.x + pt.handleOut.dx}
                           y2={pt.y + pt.handleOut.dy}
-                          stroke="#2F80ED"
+                          stroke="#2680EB"
                           strokeWidth={1 / zoom}
                         />
                         <circle
                           cx={pt.x + pt.handleOut.dx}
                           cy={pt.y + pt.handleOut.dy}
                           r={3.2 / zoom}
-                          fill="#2F80ED"
+                          fill="#2680EB"
                           stroke="#FFFFFF"
                           strokeWidth={1 / zoom}
                         />
@@ -5832,10 +6632,10 @@ export const ArtboardCanvas: React.FC<ArtboardCanvasProps> = ({
                         idx === 0
                           ? '#FF9A00'
                           : idx === penPoints.length - 1
-                          ? '#2F80ED'
+                          ? '#2680EB'
                           : '#FFFFFF'
                       }
-                      stroke={idx === penPoints.length - 1 ? '#FFFFFF' : '#2F80ED'}
+                      stroke={idx === penPoints.length - 1 ? '#FFFFFF' : '#2680EB'}
                       strokeWidth={1.5 / zoom}
                     />
                   </g>
@@ -5851,8 +6651,8 @@ export const ArtboardCanvas: React.FC<ArtboardCanvasProps> = ({
               y={Math.min(drag.startY, drag.currY)}
               width={Math.abs(drag.currX - drag.startX)}
               height={Math.abs(drag.currY - drag.startY)}
-              fill="rgba(47, 128, 237, 0.12)"
-              stroke="#2F80ED"
+              fill="rgba(38, 128, 235, 0.12)"
+              stroke="#2680EB"
               strokeWidth={1 / zoom}
               strokeDasharray={`${4 / zoom} ${3 / zoom}`}
               className="pointer-events-none"
@@ -6167,8 +6967,14 @@ export const ArtboardCanvas: React.FC<ArtboardCanvasProps> = ({
             );
           })()}
 
-          {/* Dedicated Rotate Tool (R) Pivot Target & Active Lever Overlay */}
-          {activeTool === 'rotate' && selectionBox && selectionPivot && (() => {
+          {/* Dedicated Rotate / Reflect / Scale / Shear Tool Pivot Target & Active Lever Overlay */}
+          {(activeTool === 'rotate' ||
+            activeTool === 'reflect' ||
+            activeTool === 'scaleTool' ||
+            activeTool === 'shear') &&
+            selectionBox &&
+            selectionPivot &&
+            (() => {
             const boxCx = selectionBox.x + selectionBox.width / 2;
             const boxCy = selectionBox.y + selectionBox.height / 2;
             const rotTransform = selectionBoxRotation
@@ -6206,6 +7012,42 @@ export const ArtboardCanvas: React.FC<ArtboardCanvasProps> = ({
                       strokeWidth={1.3 / zoom}
                       strokeDasharray={`${4 / zoom} ${3 / zoom}`}
                     />
+                  </>
+                )}
+                {pivotGuide && (
+                  <>
+                    {pivotGuide.kind === 'reflect' ? (
+                      <line
+                        x1={pivotGuide.p1.x}
+                        y1={pivotGuide.p1.y}
+                        x2={pivotGuide.p2.x}
+                        y2={pivotGuide.p2.y}
+                        stroke="#00D2FF"
+                        strokeWidth={1.6 / zoom}
+                        strokeDasharray={`${5 / zoom} ${3 / zoom}`}
+                      />
+                    ) : (
+                      <>
+                        <line
+                          x1={pivotGuide.cx}
+                          y1={pivotGuide.cy}
+                          x2={pivotGuide.p1.x}
+                          y2={pivotGuide.p1.y}
+                          stroke="#A0A0A0"
+                          strokeWidth={1 / zoom}
+                          strokeDasharray={`${4 / zoom} ${3 / zoom}`}
+                        />
+                        <line
+                          x1={pivotGuide.cx}
+                          y1={pivotGuide.cy}
+                          x2={pivotGuide.p2.x}
+                          y2={pivotGuide.p2.y}
+                          stroke="#FF9A00"
+                          strokeWidth={1.3 / zoom}
+                          strokeDasharray={`${4 / zoom} ${3 / zoom}`}
+                        />
+                      </>
+                    )}
                   </>
                 )}
                 {/* Adobe Illustrator style Cyan/Blue Crosshair Pivot Target */}
@@ -6474,6 +7316,217 @@ export const ArtboardCanvas: React.FC<ArtboardCanvasProps> = ({
                   </g>
                 );
               })}
+            </g>
+          )}
+
+          {/* Add Anchor Point Tool (+) Interactive Segment Targets */}
+          {activeTool === 'addAnchor' &&
+            (selectedObjects.some((o) => o.type === 'path' && !isObjectLocked(o))
+              ? selectedObjects.filter((o): o is VectorPath => o.type === 'path' && !isObjectLocked(o))
+              : visibleObjects.filter((o): o is VectorPath => o.type === 'path' && !isObjectLocked(o))
+            ).map((pathObj) => (
+              <g key={`add_anc_${pathObj.id}`}>
+                <path
+                  d={pointsToSvgPath(pathObj.points, pathObj.closed)}
+                  fill="none"
+                  stroke="#2680EB"
+                  strokeWidth={1 / zoom}
+                  className="pointer-events-none"
+                />
+                {pathObj.points.map((pt, idx) => {
+                  const nextIdx = (idx + 1) % pathObj.points.length;
+                  if (!pathObj.closed && nextIdx === 0) return null;
+                  const nextPt = pathObj.points[nextIdx];
+                  const segD = pointsToSvgPath([pt, nextPt], false);
+                  return (
+                    <path
+                      key={`addseg_${pathObj.id}_${idx}`}
+                      d={segD}
+                      fill="none"
+                      stroke="transparent"
+                      strokeWidth={12 / zoom}
+                      style={{ cursor: 'copy' }}
+                      onMouseDown={(e) => {
+                        e.stopPropagation();
+                        const updated = insertAnchorPoint(pathObj, idx);
+                        onCommitObjects(
+                          objects.map((o) => (o.id === pathObj.id ? updated : o)),
+                          [pathObj.id]
+                        );
+                        onSelectAnchor({ objectId: pathObj.id, pointIdx: idx + 1 });
+                        onNotify?.('Titik anchor baru ditambahkan pada segmen path.');
+                      }}
+                    />
+                  );
+                })}
+                {pathObj.points.map((pt, idx) => (
+                  <rect
+                    key={`addpt_${pathObj.id}_${idx}`}
+                    x={pt.x - 3 / zoom}
+                    y={pt.y - 3 / zoom}
+                    width={6 / zoom}
+                    height={6 / zoom}
+                    fill="#FFFFFF"
+                    stroke="#2680EB"
+                    strokeWidth={1.2 / zoom}
+                    className="pointer-events-none"
+                  />
+                ))}
+              </g>
+            ))}
+
+          {/* Delete Anchor Point Tool (-) Interactive Anchor Targets */}
+          {activeTool === 'deleteAnchor' &&
+            (selectedObjects.some((o) => o.type === 'path' && !isObjectLocked(o))
+              ? selectedObjects.filter((o): o is VectorPath => o.type === 'path' && !isObjectLocked(o))
+              : visibleObjects.filter((o): o is VectorPath => o.type === 'path' && !isObjectLocked(o))
+            ).map((pathObj) => (
+              <g key={`del_anc_${pathObj.id}`}>
+                <path
+                  d={pointsToSvgPath(pathObj.points, pathObj.closed)}
+                  fill="none"
+                  stroke="#F59E0B"
+                  strokeWidth={1 / zoom}
+                  className="pointer-events-none"
+                />
+                {pathObj.points.map((pt, idx) => (
+                  <rect
+                    key={`delpt_${pathObj.id}_${idx}`}
+                    x={pt.x - 4.5 / zoom}
+                    y={pt.y - 4.5 / zoom}
+                    width={9 / zoom}
+                    height={9 / zoom}
+                    fill="#FFFFFF"
+                    stroke="#EF4444"
+                    strokeWidth={1.5 / zoom}
+                    style={{ cursor: 'pointer' }}
+                    onMouseDown={(e) => {
+                      e.stopPropagation();
+                      if (pathObj.points.length <= 2) {
+                        onNotify?.('Path minimal harus memiliki 2 titik anchor.');
+                        return;
+                      }
+                      const updated = deleteAnchorPoint(pathObj, idx);
+                      onCommitObjects(
+                        objects.map((o) => (o.id === pathObj.id ? updated : o)),
+                        [pathObj.id]
+                      );
+                      onSelectAnchor(null);
+                      onNotify?.('Titik anchor dihapus.');
+                    }}
+                  />
+                ))}
+              </g>
+            ))}
+
+          {/* Anchor Point Tool (Shift+C) Convert Corner/Smooth & Break Handle Overlay */}
+          {activeTool === 'anchorPoint' && singleSelected && singleSelected.type === 'path' && (
+            <g>
+              <path
+                d={pointsToSvgPath(singleSelected.points, singleSelected.closed)}
+                fill="none"
+                stroke="#FF9A00"
+                strokeWidth={1 / zoom}
+                className="pointer-events-none"
+              />
+              {singleSelected.points.map((pt, idx) => (
+                <g key={`conv_${idx}`}>
+                  {pt.handleIn && (
+                    <>
+                      <line
+                        x1={pt.x}
+                        y1={pt.y}
+                        x2={pt.x + pt.handleIn.dx}
+                        y2={pt.y + pt.handleIn.dy}
+                        stroke="#F59E0B"
+                        strokeWidth={1 / zoom}
+                      />
+                      <circle
+                        cx={pt.x + pt.handleIn.dx}
+                        cy={pt.y + pt.handleIn.dy}
+                        r={3.5 / zoom}
+                        fill="#FF9A00"
+                        stroke="#FFFFFF"
+                        strokeWidth={1 / zoom}
+                        style={{ cursor: 'pointer' }}
+                        onMouseDown={(e) => {
+                          e.stopPropagation();
+                          onSelectAnchor({ objectId: singleSelected.id, pointIdx: idx });
+                          setDrag({
+                            type: 'anchorConvert',
+                            objectId: singleSelected.id,
+                            pointIdx: idx,
+                            mode: 'in',
+                            anchorX: pt.x,
+                            anchorY: pt.y,
+                            didDrag: false,
+                            initialObjects: objects,
+                          });
+                        }}
+                      />
+                    </>
+                  )}
+                  {pt.handleOut && (
+                    <>
+                      <line
+                        x1={pt.x}
+                        y1={pt.y}
+                        x2={pt.x + pt.handleOut.dx}
+                        y2={pt.y + pt.handleOut.dy}
+                        stroke="#F59E0B"
+                        strokeWidth={1 / zoom}
+                      />
+                      <circle
+                        cx={pt.x + pt.handleOut.dx}
+                        cy={pt.y + pt.handleOut.dy}
+                        r={3.5 / zoom}
+                        fill="#FF9A00"
+                        stroke="#FFFFFF"
+                        strokeWidth={1 / zoom}
+                        style={{ cursor: 'pointer' }}
+                        onMouseDown={(e) => {
+                          e.stopPropagation();
+                          onSelectAnchor({ objectId: singleSelected.id, pointIdx: idx });
+                          setDrag({
+                            type: 'anchorConvert',
+                            objectId: singleSelected.id,
+                            pointIdx: idx,
+                            mode: 'out',
+                            anchorX: pt.x,
+                            anchorY: pt.y,
+                            didDrag: false,
+                            initialObjects: objects,
+                          });
+                        }}
+                      />
+                    </>
+                  )}
+                  <rect
+                    x={pt.x - 4 / zoom}
+                    y={pt.y - 4 / zoom}
+                    width={8 / zoom}
+                    height={8 / zoom}
+                    fill={pt.handleIn || pt.handleOut ? '#FF9A00' : '#FFFFFF'}
+                    stroke="#FF9A00"
+                    strokeWidth={1.5 / zoom}
+                    style={{ cursor: 'pointer' }}
+                    onMouseDown={(e) => {
+                      e.stopPropagation();
+                      onSelectAnchor({ objectId: singleSelected.id, pointIdx: idx });
+                      setDrag({
+                        type: 'anchorConvert',
+                        objectId: singleSelected.id,
+                        pointIdx: idx,
+                        mode: 'anchor',
+                        anchorX: pt.x,
+                        anchorY: pt.y,
+                        didDrag: false,
+                        initialObjects: objects,
+                      });
+                    }}
+                  />
+                </g>
+              ))}
             </g>
           )}
 
@@ -7403,219 +8456,682 @@ export const ArtboardCanvas: React.FC<ArtboardCanvasProps> = ({
         );
       })()}
 
-      {/* Right-Click Context Menu */}
+      {/* Adobe Illustrator CC Contextual Task Bar below Active Selection */}
+      {!taskBarDismissed &&
+        selectedObjects.length > 0 &&
+        selectionBox &&
+        drag.type === 'none' &&
+        !editingTextId &&
+        Math.abs(viewRotationDeg % 360) < 0.1 &&
+        (() => {
+          const boxLeft = pan.x + selectionBox.x * zoom;
+          const boxTop = pan.y + selectionBox.y * zoom;
+          const boxRight = pan.x + (selectionBox.x + selectionBox.width) * zoom;
+          const boxBottom = pan.y + (selectionBox.y + selectionBox.height) * zoom;
+          const primaryObj = selectedObjects[0];
+          const isTextPrimary = primaryObj.type === 'text';
+          const barW = isTextPrimary ? 560 : 360;
+          const left = Math.max(12, Math.min(containerSize.width - barW - 12, (boxLeft + boxRight) / 2 - barW / 2));
+          const preferBelow = boxBottom + 56 <= containerSize.height;
+          const top = preferBelow
+            ? Math.max(32, Math.min(containerSize.height - 46, boxBottom + 12))
+            : Math.max(32, Math.min(containerSize.height - 46, boxTop - 44));
+          const opPct = Math.round((primaryObj.opacity ?? 1) * 100);
+          const hasGrp = selectedObjects.some((o) => Boolean(o.groupId));
+          return (
+            <div
+              data-testid="contextual-task-bar"
+              onMouseDown={(e) => e.stopPropagation()}
+              style={{ left, top }}
+              className="absolute z-30 h-9 px-2 bg-[#2B2B2B]/95 backdrop-blur-sm border border-[#454545] rounded-lg shadow-2xl flex items-center gap-1.5 text-[11px] text-[#F2F2F2]"
+            >
+              {isTextPrimary && onChangeTextCharacter && (
+                <>
+                  <FontFamilyPicker
+                    compact
+                    fonts={allFonts}
+                    recentFamilies={recentFontFamilies}
+                    value={primaryObj.fontFamily}
+                    onChange={(family) => onChangeTextCharacter({ fontFamily: family })}
+                    onOpenFontManager={onOpenFontManager}
+                    ariaLabel="Task Bar Keluarga Font"
+                  />
+                  <FontSizeCombo
+                    compact
+                    value={primaryObj.fontSize}
+                    onChange={(size) => onChangeTextCharacter({ fontSize: size })}
+                    ariaLabel="Task Bar Ukuran Font"
+                  />
+                  <div className="h-4 w-px bg-[#454545]" />
+                </>
+              )}
+              {onChangeSelectionFill && (
+                <label className="flex items-center gap-1 cursor-pointer" title="Fill Cepat">
+                  <input
+                    aria-label="Task Bar Warna Fill"
+                    type="color"
+                    value={(primaryObj.fill ?? '#FFFFFF').toLowerCase()}
+                    onChange={(e) => onChangeSelectionFill(e.target.value.toUpperCase())}
+                    className="w-5 h-5 rounded border border-[#454545] bg-[#1E1E1E] p-0 cursor-pointer"
+                  />
+                </label>
+              )}
+              {onChangeSelectionStroke && (
+                <label className="flex items-center gap-1 cursor-pointer" title="Stroke Cepat">
+                  <input
+                    aria-label="Task Bar Warna Stroke"
+                    type="color"
+                    value={(primaryObj.stroke ?? '#000000').toLowerCase()}
+                    onChange={(e) => onChangeSelectionStroke(e.target.value.toUpperCase())}
+                    className="w-5 h-5 rounded border border-[#454545] bg-[#1E1E1E] p-0 cursor-pointer"
+                  />
+                </label>
+              )}
+              {onChangeSelectionOpacity && (
+                <label className="flex items-center gap-0.5 text-[10px] text-[#A0A0A0]" title="Opasitas">
+                  <input
+                    aria-label="Task Bar Opasitas"
+                    type="number"
+                    min={0}
+                    max={100}
+                    value={opPct}
+                    onChange={(e) =>
+                      onChangeSelectionOpacity(Math.min(100, Math.max(0, Number(e.target.value) || 0)))
+                    }
+                    className="w-10 bg-[#1E1E1E] border border-[#454545] rounded px-1 py-0.5 text-[10px] font-mono-num text-[#F2F2F2] focus:border-[#2680EB] focus:outline-none"
+                  />
+                  <span>%</span>
+                </label>
+              )}
+              <div className="h-4 w-px bg-[#454545]" />
+              {selectedIds.length >= 2 && (
+                <button
+                  type="button"
+                  title="Group (Ctrl+G)"
+                  onClick={onGroupSelected}
+                  className="px-1.5 py-1 rounded hover:bg-[#323232] flex items-center gap-1 whitespace-nowrap"
+                >
+                  <Group className="w-3.5 h-3.5 text-[#60A5FA]" />
+                  <span>Group</span>
+                </button>
+              )}
+              {hasGrp && (
+                <button
+                  type="button"
+                  title="Ungroup (Ctrl+Shift+G)"
+                  onClick={onUngroupSelected}
+                  className="px-1.5 py-1 rounded hover:bg-[#323232] flex items-center gap-1 whitespace-nowrap"
+                >
+                  <Ungroup className="w-3.5 h-3.5 text-[#60A5FA]" />
+                  <span>Ungroup</span>
+                </button>
+              )}
+              {expandInfo.hasText && onCreateTextOutlines && (
+                <button
+                  type="button"
+                  title="Create Outlines (Ctrl+Shift+O)"
+                  onClick={onCreateTextOutlines}
+                  className="px-1.5 py-1 rounded hover:bg-[#323232] flex items-center gap-1 whitespace-nowrap"
+                >
+                  <Type className="w-3.5 h-3.5 text-[#FF9A00]" />
+                  <span>Outlines</span>
+                </button>
+              )}
+              {expandInfo.canExpand && onExpandObjects && (
+                <button
+                  type="button"
+                  title={expandInfo.primaryLabel}
+                  onClick={onExpandObjects}
+                  className="px-1.5 py-1 rounded hover:bg-[#323232] flex items-center gap-1 whitespace-nowrap"
+                >
+                  <Expand className="w-3.5 h-3.5 text-[#38BDF8]" />
+                  <span>Expand</span>
+                </button>
+              )}
+              {selectedIds.length === 1 && !expandInfo.hasText && !expandInfo.canExpand && (
+                <button
+                  type="button"
+                  title="Offset Path (+12 px)"
+                  onClick={() => onOffsetPath(12)}
+                  className="px-1.5 py-1 rounded hover:bg-[#323232] flex items-center gap-1 whitespace-nowrap"
+                >
+                  <Layers className="w-3.5 h-3.5 text-[#A78BFA]" />
+                  <span>Offset</span>
+                </button>
+              )}
+              <button
+                type="button"
+                aria-label="Duplikat Seleksi"
+                title="Duplikat (Ctrl+D)"
+                onClick={onDuplicateSelected}
+                className="p-1 rounded hover:bg-[#323232] text-[#D1D5DB] hover:text-white"
+              >
+                <Copy className="w-3.5 h-3.5" />
+              </button>
+              <button
+                type="button"
+                aria-label="Hapus Seleksi"
+                title="Hapus (Del)"
+                onClick={onDeleteSelected}
+                className="p-1 rounded hover:bg-red-600/80 text-red-300 hover:text-white"
+              >
+                <Trash2 className="w-3.5 h-3.5" />
+              </button>
+              <button
+                type="button"
+                aria-label="Sembunyikan Contextual Task Bar"
+                title="Sembunyikan bar cepat"
+                onClick={() => setTaskBarDismissed(true)}
+                className="p-0.5 rounded hover:bg-[#323232] text-[#A0A0A0] hover:text-white"
+              >
+                <X className="w-3 h-3" />
+              </button>
+            </div>
+          );
+        })()}
+
+      {/* Right-Click Context Menu (Object & Empty Canvas) */}
       {contextMenu && (
         <div
+          data-testid="canvas-context-menu"
           style={{ left: contextMenu.x, top: contextMenu.y }}
           onMouseDown={(e) => e.stopPropagation()}
-          className="absolute z-40 w-60 bg-[#23252B] border border-[#32353D] rounded-lg shadow-2xl py-1.5 text-xs text-[#E5E7EB]"
+          className="absolute z-40 w-60 bg-[#2B2B2B] border border-[#454545] rounded-lg shadow-2xl py-1.5 text-xs text-[#F2F2F2]"
         >
-          {expandInfo.hasText && onCreateTextOutlines && (
-            <button
-              type="button"
-              onClick={() => {
-                setContextMenu(null);
-                onCreateTextOutlines();
-              }}
-              className="w-full px-3 py-1.5 text-left hover:bg-[#2F80ED] hover:text-white font-medium text-[#FDBA74]"
-            >
-              Create Outlines (Ctrl+Shift+O)
-            </button>
-          )}
-          {expandInfo.canExpand && onExpandObjects && (
-            <button
-              type="button"
-              onClick={() => {
-                setContextMenu(null);
-                onExpandObjects();
-              }}
-              className="w-full px-3 py-1.5 text-left hover:bg-[#2F80ED] hover:text-white font-medium text-[#7DD3FC]"
-            >
-              {expandInfo.primaryLabel}
-            </button>
-          )}
-          {expandInfo.hasStrokeToOutline && onOutlineStroke && (
-            <button
-              type="button"
-              onClick={() => {
-                setContextMenu(null);
-                onOutlineStroke();
-              }}
-              className="w-full px-3 py-1.5 text-left hover:bg-[#2F80ED] hover:text-white"
-            >
-              Outline Stroke
-            </button>
-          )}
-          {singleSelected && singleSelected.type !== 'path' && singleSelected.type !== 'text' && onConvertToPath && (
-            <button
-              type="button"
-              onClick={() => {
-                setContextMenu(null);
-                onConvertToPath();
-              }}
-              className="w-full px-3 py-1.5 text-left hover:bg-[#2F80ED] hover:text-white"
-            >
-              Convert to Path
-            </button>
-          )}
-          {selectedObjects.some((o) => o.type === 'path' && !o.closed) && onJoinPaths && (
-            <button
-              type="button"
-              onClick={() => {
-                setContextMenu(null);
-                onJoinPaths();
-              }}
-              className="w-full px-3 py-1.5 text-left hover:bg-[#2F80ED] hover:text-white"
-            >
-              Join Paths (Ctrl+J)
-            </button>
-          )}
-          {(expandInfo.canExpand || expandInfo.hasText || (singleSelected && singleSelected.type !== 'path' && singleSelected.type !== 'text')) && (
-            <div className="my-1 border-t border-[#32353D]" />
-          )}
-          <button
-            type="button"
-            onClick={() => {
-              setContextMenu(null);
-              onDuplicateSelected();
-            }}
-            className="w-full px-3 py-1.5 text-left hover:bg-[#2F80ED] hover:text-white"
-          >
-            Duplikat (Ctrl+D)
-          </button>
-          {selectedIds.length >= 2 && (
+          {contextMenu.kind === 'canvas' ? (
             <>
               <button
                 type="button"
+                disabled={!canUndo}
                 onClick={() => {
                   setContextMenu(null);
-                  onGroupSelected();
+                  onUndo?.();
                 }}
-                className="w-full px-3 py-1.5 text-left hover:bg-[#2F80ED] hover:text-white"
+                className="w-full px-3 py-1.5 text-left hover:bg-[#2680EB] hover:text-white disabled:opacity-40 disabled:pointer-events-none flex items-center justify-between"
               >
-                Group (Ctrl+G)
+                <span>Undo</span>
+                <span className="text-[10px] text-[#A0A0A0]">Ctrl+Z</span>
+              </button>
+              <button
+                type="button"
+                disabled={!canRedo}
+                onClick={() => {
+                  setContextMenu(null);
+                  onRedo?.();
+                }}
+                className="w-full px-3 py-1.5 text-left hover:bg-[#2680EB] hover:text-white disabled:opacity-40 disabled:pointer-events-none flex items-center justify-between"
+              >
+                <span>Redo</span>
+                <span className="text-[10px] text-[#A0A0A0]">Ctrl+Shift+Z</span>
+              </button>
+              <div className="my-1 border-t border-[#454545]" />
+              <button
+                type="button"
+                disabled={!canPaste}
+                onClick={() => {
+                  setContextMenu(null);
+                  onPaste?.(false);
+                }}
+                className="w-full px-3 py-1.5 text-left hover:bg-[#2680EB] hover:text-white disabled:opacity-40 disabled:pointer-events-none flex items-center justify-between"
+              >
+                <span>Paste</span>
+                <span className="text-[10px] text-[#A0A0A0]">Ctrl+V</span>
+              </button>
+              <button
+                type="button"
+                disabled={!canPaste}
+                onClick={() => {
+                  setContextMenu(null);
+                  onPaste?.(true);
+                }}
+                className="w-full px-3 py-1.5 text-left hover:bg-[#2680EB] hover:text-white disabled:opacity-40 disabled:pointer-events-none flex items-center justify-between"
+              >
+                <span>Paste in Place</span>
+                <span className="text-[10px] text-[#A0A0A0]">Ctrl+Shift+V</span>
               </button>
               <button
                 type="button"
                 onClick={() => {
                   setContextMenu(null);
-                  onMakeClippingMask();
+                  onSelectAll?.();
                 }}
-                className="w-full px-3 py-1.5 text-left hover:bg-[#2F80ED] hover:text-white"
+                className="w-full px-3 py-1.5 text-left hover:bg-[#2680EB] hover:text-white flex items-center justify-between"
               >
-                Buat Clipping Mask (Ctrl+7)
+                <span>Select All</span>
+                <span className="text-[10px] text-[#A0A0A0]">Ctrl+A</span>
+              </button>
+              <div className="my-1 border-t border-[#454545]" />
+              <button
+                type="button"
+                onClick={() => {
+                  setContextMenu(null);
+                  onFitArtboard?.();
+                }}
+                className="w-full px-3 py-1.5 text-left hover:bg-[#2680EB] hover:text-white flex items-center justify-between"
+              >
+                <span>Fit Artboard in Window</span>
+                <span className="text-[10px] text-[#A0A0A0]">Ctrl+0</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setContextMenu(null);
+                  onZoomChange(Math.min(64, zoom * 1.25));
+                }}
+                className="w-full px-3 py-1.5 text-left hover:bg-[#2680EB] hover:text-white flex items-center justify-between"
+              >
+                <span>Zoom In</span>
+                <span className="text-[10px] text-[#A0A0A0]">Ctrl++</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setContextMenu(null);
+                  onZoomChange(Math.max(0.05, zoom / 1.25));
+                }}
+                className="w-full px-3 py-1.5 text-left hover:bg-[#2680EB] hover:text-white flex items-center justify-between"
+              >
+                <span>Zoom Out</span>
+                <span className="text-[10px] text-[#A0A0A0]">Ctrl+-</span>
+              </button>
+              <div className="my-1 border-t border-[#454545]" />
+              {onToggleRulers && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setContextMenu(null);
+                    onToggleRulers();
+                  }}
+                  className="w-full px-3 py-1.5 text-left hover:bg-[#2680EB] hover:text-white flex items-center justify-between"
+                >
+                  <span>{showRulers ? '✓ Sembunyikan Rulers' : 'Tampilkan Rulers'}</span>
+                  <span className="text-[10px] text-[#A0A0A0]">Ctrl+R</span>
+                </button>
+              )}
+              {onToggleGrid && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setContextMenu(null);
+                    onToggleGrid();
+                  }}
+                  className="w-full px-3 py-1.5 text-left hover:bg-[#2680EB] hover:text-white flex items-center justify-between"
+                >
+                  <span>{showGrid ? '✓ Sembunyikan Grid' : 'Tampilkan Grid'}</span>
+                  <span className="text-[10px] text-[#A0A0A0]">Ctrl+&apos;</span>
+                </button>
+              )}
+              {onToggleGuides && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setContextMenu(null);
+                    onToggleGuides();
+                  }}
+                  className="w-full px-3 py-1.5 text-left hover:bg-[#2680EB] hover:text-white flex items-center justify-between"
+                >
+                  <span>{showGuides ? '✓ Sembunyikan Guides' : 'Tampilkan Guides'}</span>
+                  <span className="text-[10px] text-[#A0A0A0]">Ctrl+;</span>
+                </button>
+              )}
+              {onToggleSmartGuides && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setContextMenu(null);
+                    onToggleSmartGuides();
+                  }}
+                  className="w-full px-3 py-1.5 text-left hover:bg-[#2680EB] hover:text-white flex items-center justify-between"
+                >
+                  <span>{smartGuidesEnabled ? '✓ Smart Guides Aktif' : 'Aktifkan Smart Guides'}</span>
+                  <span className="text-[10px] text-[#A0A0A0]">Ctrl+U</span>
+                </button>
+              )}
+              {onToggleOutline && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setContextMenu(null);
+                    onToggleOutline();
+                  }}
+                  className="w-full px-3 py-1.5 text-left hover:bg-[#2680EB] hover:text-white flex items-center justify-between"
+                >
+                  <span>{outlineMode ? '✓ GPU Preview' : 'Outline Mode'}</span>
+                  <span className="text-[10px] text-[#A0A0A0]">Ctrl+Y</span>
+                </button>
+              )}
+              {isolatedGroupId && (
+                <>
+                  <div className="my-1 border-t border-[#454545]" />
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setContextMenu(null);
+                      onIsolateGroup?.(null);
+                    }}
+                    className="w-full px-3 py-1.5 text-left hover:bg-[#2680EB] hover:text-white text-[#FF9A00] font-medium"
+                  >
+                    Keluar Mode Isolasi (Esc)
+                  </button>
+                </>
+              )}
+            </>
+          ) : (
+            <>
+              {expandInfo.hasText && onCreateTextOutlines && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setContextMenu(null);
+                    onCreateTextOutlines();
+                  }}
+                  className="w-full px-3 py-1.5 text-left hover:bg-[#2680EB] hover:text-white font-medium text-[#FDBA74]"
+                >
+                  Create Outlines (Ctrl+Shift+O)
+                </button>
+              )}
+              {expandInfo.canExpand && onExpandObjects && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setContextMenu(null);
+                    onExpandObjects();
+                  }}
+                  className="w-full px-3 py-1.5 text-left hover:bg-[#2680EB] hover:text-white font-medium text-[#7DD3FC]"
+                >
+                  {expandInfo.primaryLabel}
+                </button>
+              )}
+              {expandInfo.hasStrokeToOutline && onOutlineStroke && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setContextMenu(null);
+                    onOutlineStroke();
+                  }}
+                  className="w-full px-3 py-1.5 text-left hover:bg-[#2680EB] hover:text-white"
+                >
+                  Outline Stroke
+                </button>
+              )}
+              {singleSelected && singleSelected.type !== 'path' && singleSelected.type !== 'text' && onConvertToPath && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setContextMenu(null);
+                    onConvertToPath();
+                  }}
+                  className="w-full px-3 py-1.5 text-left hover:bg-[#2680EB] hover:text-white"
+                >
+                  Convert to Path
+                </button>
+              )}
+              {selectedObjects.some((o) => o.type === 'path' && !o.closed) && onJoinPaths && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setContextMenu(null);
+                    onJoinPaths();
+                  }}
+                  className="w-full px-3 py-1.5 text-left hover:bg-[#2680EB] hover:text-white"
+                >
+                  Join Paths (Ctrl+J)
+                </button>
+              )}
+              {selectedObjects.some((o) => o.type === 'path') && onSimplifyPath && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setContextMenu(null);
+                    onSimplifyPath();
+                  }}
+                  className="w-full px-3 py-1.5 text-left hover:bg-[#2680EB] hover:text-white"
+                >
+                  Simplify Path
+                </button>
+              )}
+              {selectedObjects.some((o) => o.type === 'path') && onReversePath && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setContextMenu(null);
+                    onReversePath();
+                  }}
+                  className="w-full px-3 py-1.5 text-left hover:bg-[#2680EB] hover:text-white"
+                >
+                  Reverse Path Direction
+                </button>
+              )}
+              {(expandInfo.canExpand ||
+                expandInfo.hasText ||
+                selectedObjects.some((o) => o.type === 'path') ||
+                (singleSelected && singleSelected.type !== 'path' && singleSelected.type !== 'text')) && (
+                <div className="my-1 border-t border-[#454545]" />
+              )}
+              <button
+                type="button"
+                onClick={() => {
+                  setContextMenu(null);
+                  onDuplicateSelected();
+                }}
+                className="w-full px-3 py-1.5 text-left hover:bg-[#2680EB] hover:text-white"
+              >
+                Duplikat (Ctrl+D)
+              </button>
+              {selectedIds.length >= 2 && (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setContextMenu(null);
+                      onGroupSelected();
+                    }}
+                    className="w-full px-3 py-1.5 text-left hover:bg-[#2680EB] hover:text-white"
+                  >
+                    Group (Ctrl+G)
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setContextMenu(null);
+                      onMakeClippingMask();
+                    }}
+                    className="w-full px-3 py-1.5 text-left hover:bg-[#2680EB] hover:text-white"
+                  >
+                    Buat Clipping Mask (Ctrl+7)
+                  </button>
+                </>
+              )}
+              {selectedObjects.some((o) => Boolean(o.groupId)) && (
+                <>
+                  {singleSelected?.groupId && isolatedGroupId !== singleSelected.groupId && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setContextMenu(null);
+                        onIsolateGroup?.(singleSelected.groupId!);
+                      }}
+                      className="w-full px-3 py-1.5 text-left hover:bg-[#2680EB] hover:text-white text-[#FF9A00]"
+                    >
+                      Isolasi Grup Terpilih
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setContextMenu(null);
+                      onUngroupSelected();
+                    }}
+                    className="w-full px-3 py-1.5 text-left hover:bg-[#2680EB] hover:text-white"
+                  >
+                    Ungroup (Ctrl+Shift+G)
+                  </button>
+                </>
+              )}
+              {isolatedGroupId && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setContextMenu(null);
+                    onIsolateGroup?.(null);
+                  }}
+                  className="w-full px-3 py-1.5 text-left hover:bg-[#2680EB] hover:text-white text-[#FF9A00]"
+                >
+                  Keluar Mode Isolasi (Esc)
+                </button>
+              )}
+              {selectedObjects.some((o) => Boolean(o.clipGroupId)) && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setContextMenu(null);
+                    onReleaseClippingMask();
+                  }}
+                  className="w-full px-3 py-1.5 text-left hover:bg-[#2680EB] hover:text-white"
+                >
+                  Lepas Clipping Mask (Ctrl+Alt+7)
+                </button>
+              )}
+              {selectedIds.length === 1 && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setContextMenu(null);
+                    onOffsetPath(12);
+                  }}
+                  className="w-full px-3 py-1.5 text-left hover:bg-[#2680EB] hover:text-white"
+                >
+                  Offset Path (+12 px)
+                </button>
+              )}
+              <div className="my-1 border-t border-[#454545]" />
+              {onOpenRotateDialog && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setContextMenu(null);
+                    onOpenRotateDialog(selectionPivot ?? undefined);
+                  }}
+                  className="w-full px-3 py-1.5 text-left hover:bg-[#2680EB] hover:text-white"
+                >
+                  Transform → Rotate...
+                </button>
+              )}
+              {onOpenTransformEach && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setContextMenu(null);
+                    onOpenTransformEach();
+                  }}
+                  className="w-full px-3 py-1.5 text-left hover:bg-[#2680EB] hover:text-white"
+                >
+                  Transform Each...
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => {
+                  setContextMenu(null);
+                  onFlipSelected('horizontal');
+                }}
+                className="w-full px-3 py-1.5 text-left hover:bg-[#2680EB] hover:text-white"
+              >
+                Balik Horizontal (Flip H)
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setContextMenu(null);
+                  onFlipSelected('vertical');
+                }}
+                className="w-full px-3 py-1.5 text-left hover:bg-[#2680EB] hover:text-white"
+              >
+                Balik Vertikal (Flip V)
+              </button>
+              {(onSelectSameFill || onSelectSameStroke) && (
+                <>
+                  <div className="my-1 border-t border-[#454545]" />
+                  {onSelectSameFill && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setContextMenu(null);
+                        onSelectSameFill();
+                      }}
+                      className="w-full px-3 py-1.5 text-left hover:bg-[#2680EB] hover:text-white"
+                    >
+                      Select → Same Fill Color
+                    </button>
+                  )}
+                  {onSelectSameStroke && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setContextMenu(null);
+                        onSelectSameStroke();
+                      }}
+                      className="w-full px-3 py-1.5 text-left hover:bg-[#2680EB] hover:text-white"
+                    >
+                      Select → Same Stroke Color
+                    </button>
+                  )}
+                </>
+              )}
+              <div className="my-1 border-t border-[#454545]" />
+              <button
+                type="button"
+                onClick={() => {
+                  setContextMenu(null);
+                  onArrange('front');
+                }}
+                className="w-full px-3 py-1.5 text-left hover:bg-[#2680EB] hover:text-white"
+              >
+                Paling Depan (Bring to Front)
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setContextMenu(null);
+                  onArrange('forward');
+                }}
+                className="w-full px-3 py-1.5 text-left hover:bg-[#2680EB] hover:text-white"
+              >
+                Majukan 1 Tingkat
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setContextMenu(null);
+                  onArrange('backward');
+                }}
+                className="w-full px-3 py-1.5 text-left hover:bg-[#2680EB] hover:text-white"
+              >
+                Mundurkan 1 Tingkat
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setContextMenu(null);
+                  onArrange('back');
+                }}
+                className="w-full px-3 py-1.5 text-left hover:bg-[#2680EB] hover:text-white"
+              >
+                Paling Belakang (Send to Back)
+              </button>
+              <div className="my-1 border-t border-[#454545]" />
+              <button
+                type="button"
+                onClick={() => {
+                  setContextMenu(null);
+                  onDeleteSelected();
+                }}
+                className="w-full px-3 py-1.5 text-left hover:bg-red-600 hover:text-white text-red-300"
+              >
+                Hapus Objek (Del)
               </button>
             </>
           )}
-          {selectedObjects.some((o) => Boolean(o.groupId)) && (
-            <button
-              type="button"
-              onClick={() => {
-                setContextMenu(null);
-                onUngroupSelected();
-              }}
-              className="w-full px-3 py-1.5 text-left hover:bg-[#2F80ED] hover:text-white"
-            >
-              Ungroup (Ctrl+Shift+G)
-            </button>
-          )}
-          {selectedObjects.some((o) => Boolean(o.clipGroupId)) && (
-            <button
-              type="button"
-              onClick={() => {
-                setContextMenu(null);
-                onReleaseClippingMask();
-              }}
-              className="w-full px-3 py-1.5 text-left hover:bg-[#2F80ED] hover:text-white"
-            >
-              Lepas Clipping Mask (Ctrl+Alt+7)
-            </button>
-          )}
-          {selectedIds.length === 1 && (
-            <button
-              type="button"
-              onClick={() => {
-                setContextMenu(null);
-                onOffsetPath(12);
-              }}
-              className="w-full px-3 py-1.5 text-left hover:bg-[#2F80ED] hover:text-white"
-            >
-              Offset Path (+12 px)
-            </button>
-          )}
-          <div className="my-1 border-t border-[#32353D]" />
-          <button
-            type="button"
-            onClick={() => {
-              setContextMenu(null);
-              onFlipSelected('horizontal');
-            }}
-            className="w-full px-3 py-1.5 text-left hover:bg-[#2F80ED] hover:text-white"
-          >
-            Balik Horizontal (Flip H)
-          </button>
-          <button
-            type="button"
-            onClick={() => {
-              setContextMenu(null);
-              onFlipSelected('vertical');
-            }}
-            className="w-full px-3 py-1.5 text-left hover:bg-[#2F80ED] hover:text-white"
-          >
-            Balik Vertikal (Flip V)
-          </button>
-          <div className="my-1 border-t border-[#32353D]" />
-          <button
-            type="button"
-            onClick={() => {
-              setContextMenu(null);
-              onArrange('front');
-            }}
-            className="w-full px-3 py-1.5 text-left hover:bg-[#2F80ED] hover:text-white"
-          >
-            Paling Depan (Bring to Front)
-          </button>
-          <button
-            type="button"
-            onClick={() => {
-              setContextMenu(null);
-              onArrange('forward');
-            }}
-            className="w-full px-3 py-1.5 text-left hover:bg-[#2F80ED] hover:text-white"
-          >
-            Majukan 1 Tingkat
-          </button>
-          <button
-            type="button"
-            onClick={() => {
-              setContextMenu(null);
-              onArrange('backward');
-            }}
-            className="w-full px-3 py-1.5 text-left hover:bg-[#2F80ED] hover:text-white"
-          >
-            Mundurkan 1 Tingkat
-          </button>
-          <button
-            type="button"
-            onClick={() => {
-              setContextMenu(null);
-              onArrange('back');
-            }}
-            className="w-full px-3 py-1.5 text-left hover:bg-[#2F80ED] hover:text-white"
-          >
-            Paling Belakang (Send to Back)
-          </button>
-          <div className="my-1 border-t border-[#32353D]" />
-          <button
-            type="button"
-            onClick={() => {
-              setContextMenu(null);
-              onDeleteSelected();
-            }}
-            className="w-full px-3 py-1.5 text-left hover:bg-red-600 hover:text-white text-red-300"
-          >
-            Hapus Objek (Del)
-          </button>
         </div>
       )}
 
@@ -7623,11 +9139,12 @@ export const ArtboardCanvas: React.FC<ArtboardCanvasProps> = ({
       {hudBadge && (() => {
         const rect = containerRef.current?.getBoundingClientRect();
         if (!rect) return null;
+        const minInset = showRulers ? 26 : 8;
         return (
           <div
             style={{
-              left: Math.min(rect.width - 140, Math.max(8, hudBadge.clientX - rect.left + 16)),
-              top: Math.min(rect.height - 32, Math.max(8, hudBadge.clientY - rect.top + 16)),
+              left: Math.min(rect.width - 140, Math.max(minInset, hudBadge.clientX - rect.left + 16)),
+              top: Math.min(rect.height - 32, Math.max(minInset, hudBadge.clientY - rect.top + 16)),
             }}
             className="absolute z-40 px-2 py-1 rounded bg-[#141518]/95 border border-[#3B3F4A] text-[10px] font-mono-num text-[#F3F4F6] shadow-lg pointer-events-none whitespace-nowrap"
           >
@@ -7697,7 +9214,7 @@ export const ArtboardCanvas: React.FC<ArtboardCanvasProps> = ({
       )}
 
       {(activeTool === 'pen' || activeTool === 'curvature') && penPoints.length > 0 && (
-        <div className="absolute bottom-4 left-1/2 -translate-x-1/2 bg-[#1C1D21]/95 border border-[#32353D] rounded-lg px-3 py-1.5 text-xs text-[#E5E7EB] shadow-lg pointer-events-none whitespace-nowrap">
+        <div className="absolute bottom-4 left-1/2 -translate-x-1/2 z-30 bg-[#1C1D21]/95 border border-[#32353D] rounded-lg px-3 py-1.5 text-xs text-[#E5E7EB] shadow-lg pointer-events-none whitespace-nowrap">
           {activeTool === 'curvature'
             ? 'Klik titik awal oranye untuk menutup kurva · Ctrl+Z/Backspace = undo titik · Enter = selesai · Esc = batal'
             : 'Klik = sudut · Seret = kurva · Alt+Seret = pecah handle · Klik titik terakhir = hapus handle · Ctrl+Z = undo titik · Enter = selesai'}
@@ -7848,6 +9365,19 @@ export const ArtboardCanvas: React.FC<ArtboardCanvasProps> = ({
                   locked: false,
                   layerId: activeLayerId,
                 };
+              } else if (shapePrompt.tool === 'arc') {
+                const arcPaint = resolveStrokePaint(activeStroke, activeFill, activeStrokeWidth);
+                newObj = generateArcPath(
+                  shapePrompt.x,
+                  shapePrompt.y,
+                  shapePrompt.x + Math.max(8, shapePrompt.width),
+                  shapePrompt.y + Math.max(8, shapePrompt.height),
+                  {
+                    layerId: activeLayerId,
+                    stroke: arcPaint.stroke,
+                    strokeWidth: arcPaint.strokeWidth,
+                  }
+                );
               } else if (shapePrompt.tool === 'spiral') {
                 const spiralPaint = resolveStrokePaint(activeStroke, activeFill, activeStrokeWidth);
                 newObj = generateSpiralPath(
@@ -7859,6 +9389,40 @@ export const ArtboardCanvas: React.FC<ArtboardCanvasProps> = ({
                   spiralPaint.stroke,
                   spiralPaint.strokeWidth
                 );
+              } else if (shapePrompt.tool === 'rectGrid') {
+                const gridPaint = resolveStrokePaint(activeStroke, activeFill, activeStrokeWidth);
+                const gridParts = generateRectGridPaths(
+                  shapePrompt.x,
+                  shapePrompt.y,
+                  Math.max(16, shapePrompt.width),
+                  Math.max(16, shapePrompt.height),
+                  {
+                    rows: Math.max(1, Math.min(20, shapePrompt.sides)),
+                    cols: Math.max(1, Math.min(20, shapePrompt.sides)),
+                    layerId: activeLayerId,
+                    stroke: gridPaint.stroke,
+                    strokeWidth: gridPaint.strokeWidth,
+                  }
+                );
+                onCommitObjects([...objects, ...gridParts], gridParts.map((p) => p.id));
+              } else if (shapePrompt.tool === 'polarGrid') {
+                const gridPaint = resolveStrokePaint(activeStroke, activeFill, activeStrokeWidth);
+                const rx = Math.max(12, shapePrompt.width / 2);
+                const ry = Math.max(12, shapePrompt.height / 2);
+                const gridParts = generatePolarGridPaths(
+                  shapePrompt.x + rx,
+                  shapePrompt.y + ry,
+                  rx,
+                  ry,
+                  {
+                    rings: 4,
+                    radials: Math.max(0, Math.min(36, shapePrompt.sides)),
+                    layerId: activeLayerId,
+                    stroke: gridPaint.stroke,
+                    strokeWidth: gridPaint.strokeWidth,
+                  }
+                );
+                onCommitObjects([...objects, ...gridParts], gridParts.map((p) => p.id));
               }
               if (newObj) {
                 onCommitObjects([...objects, newObj], [newObj.id]);
@@ -7886,43 +9450,73 @@ export const ArtboardCanvas: React.FC<ArtboardCanvasProps> = ({
                 ? 'Star Options'
                 : shapePrompt.tool === 'line'
                 ? 'Line Segment'
+                : shapePrompt.tool === 'arc'
+                ? 'Arc Segment'
+                : shapePrompt.tool === 'rectGrid'
+                ? 'Rectangular Grid'
+                : shapePrompt.tool === 'polarGrid'
+                ? 'Polar Grid'
                 : 'Spiral Options'}
             </div>
             {(shapePrompt.tool === 'rect' ||
               shapePrompt.tool === 'roundedRect' ||
-              shapePrompt.tool === 'ellipse') && (
-              <div className="grid grid-cols-2 gap-2">
-                <label className="space-y-1">
-                  <span className="text-[11px] text-[#9CA3AF]">Width (px)</span>
-                  <input
-                    autoFocus
-                    type="number"
-                    min={4}
-                    max={4000}
-                    value={shapePrompt.width}
-                    onChange={(e) =>
-                      setShapePrompt((p) =>
-                        p ? { ...p, width: Number(e.target.value) || 4 } : p
-                      )
-                    }
-                    className="w-full rounded bg-[#141518] border border-[#32353D] px-2 py-1 text-white font-mono-num"
-                  />
-                </label>
-                <label className="space-y-1">
-                  <span className="text-[11px] text-[#9CA3AF]">Height (px)</span>
-                  <input
-                    type="number"
-                    min={4}
-                    max={4000}
-                    value={shapePrompt.height}
-                    onChange={(e) =>
-                      setShapePrompt((p) =>
-                        p ? { ...p, height: Number(e.target.value) || 4 } : p
-                      )
-                    }
-                    className="w-full rounded bg-[#141518] border border-[#32353D] px-2 py-1 text-white font-mono-num"
-                  />
-                </label>
+              shapePrompt.tool === 'ellipse' ||
+              shapePrompt.tool === 'arc' ||
+              shapePrompt.tool === 'rectGrid' ||
+              shapePrompt.tool === 'polarGrid') && (
+              <div className="space-y-2">
+                <div className="grid grid-cols-2 gap-2">
+                  <label className="space-y-1">
+                    <span className="text-[11px] text-[#9CA3AF]">Width (px)</span>
+                    <input
+                      autoFocus
+                      type="number"
+                      min={4}
+                      max={4000}
+                      value={shapePrompt.width}
+                      onChange={(e) =>
+                        setShapePrompt((p) =>
+                          p ? { ...p, width: Number(e.target.value) || 4 } : p
+                        )
+                      }
+                      className="w-full rounded bg-[#141518] border border-[#32353D] px-2 py-1 text-white font-mono-num"
+                    />
+                  </label>
+                  <label className="space-y-1">
+                    <span className="text-[11px] text-[#9CA3AF]">Height (px)</span>
+                    <input
+                      type="number"
+                      min={4}
+                      max={4000}
+                      value={shapePrompt.height}
+                      onChange={(e) =>
+                        setShapePrompt((p) =>
+                          p ? { ...p, height: Number(e.target.value) || 4 } : p
+                        )
+                      }
+                      className="w-full rounded bg-[#141518] border border-[#32353D] px-2 py-1 text-white font-mono-num"
+                    />
+                  </label>
+                </div>
+                {(shapePrompt.tool === 'rectGrid' || shapePrompt.tool === 'polarGrid') && (
+                  <label className="block space-y-1">
+                    <span className="text-[11px] text-[#9CA3AF]">
+                      {shapePrompt.tool === 'rectGrid' ? 'Baris & Kolom Grid' : 'Jari-jari Radial (Spokes)'}
+                    </span>
+                    <input
+                      type="number"
+                      min={1}
+                      max={24}
+                      value={shapePrompt.sides}
+                      onChange={(e) =>
+                        setShapePrompt((p) =>
+                          p ? { ...p, sides: Math.max(1, Math.min(24, Number(e.target.value) || 4)) } : p
+                        )
+                      }
+                      className="w-full rounded bg-[#141518] border border-[#32353D] px-2 py-1 text-white font-mono-num"
+                    />
+                  </label>
+                )}
               </div>
             )}
             {(shapePrompt.tool === 'polygon' || shapePrompt.tool === 'star') && (

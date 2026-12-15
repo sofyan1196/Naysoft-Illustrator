@@ -1,6 +1,7 @@
-import React from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import {
-  ArrowUpDown,
+  AlignJustify,
   Blend,
   Brush,
   Circle,
@@ -12,6 +13,7 @@ import {
   Hexagon,
   Lasso,
   Layers2,
+  LayoutGrid,
   Minus,
   MoveHorizontal,
   PaintBucket,
@@ -31,7 +33,6 @@ import {
   Type,
   Wand2,
   Waves,
-  AlignJustify,
 } from 'lucide-react';
 import { ToolId } from '../vector/types';
 
@@ -95,6 +96,96 @@ const AiRotateViewIcon = () => (
   </svg>
 );
 
+const AiAddAnchorIcon = () => (
+  <svg viewBox="0 0 16 16" className="w-4 h-4" fill="none" stroke="currentColor" strokeWidth="1.3" strokeLinejoin="round" strokeLinecap="round" aria-hidden="true">
+    <path d="M6.5 1.5L10.3 6.6L8.9 10H4.1L2.7 6.6L6.5 1.5Z" />
+    <line x1="6.5" y1="1.5" x2="6.5" y2="6.6" />
+    <rect x="3.9" y="10" width="5.2" height="2.4" rx="0.5" />
+    <path d="M12.5 9.5V14.5M10 12H15" strokeWidth="1.5" />
+  </svg>
+);
+
+const AiDeleteAnchorIcon = () => (
+  <svg viewBox="0 0 16 16" className="w-4 h-4" fill="none" stroke="currentColor" strokeWidth="1.3" strokeLinejoin="round" strokeLinecap="round" aria-hidden="true">
+    <path d="M6.5 1.5L10.3 6.6L8.9 10H4.1L2.7 6.6L6.5 1.5Z" />
+    <line x1="6.5" y1="1.5" x2="6.5" y2="6.6" />
+    <rect x="3.9" y="10" width="5.2" height="2.4" rx="0.5" />
+    <path d="M10 12H15" strokeWidth="1.5" />
+  </svg>
+);
+
+const AiAnchorPointIcon = () => (
+  <svg viewBox="0 0 16 16" className="w-4 h-4" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+    <polyline points="2.5,12.5 8,3.5 13.5,12.5" />
+  </svg>
+);
+
+const AiSmoothIcon = () => (
+  <svg viewBox="0 0 16 16" className="w-4 h-4" fill="none" stroke="currentColor" strokeWidth="1.35" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+    <path d="M3 13L11.5 2.5L14 5L5.5 15L2 15.5L3 13Z" />
+    <path d="M9.5 13.5C11 11.5 12.8 11.5 14.2 13.5" />
+  </svg>
+);
+
+const AiArcIcon = () => (
+  <svg viewBox="0 0 16 16" className="w-4 h-4" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" aria-hidden="true">
+    <path d="M3 13C3 7.2 7.2 3 13 3" />
+    <rect x="2" y="12" width="2.2" height="2.2" fill="currentColor" stroke="none" />
+    <rect x="12" y="2" width="2.2" height="2.2" fill="currentColor" stroke="none" />
+  </svg>
+);
+
+const AiRectGridIcon = () => (
+  <svg viewBox="0 0 16 16" className="w-4 h-4" fill="none" stroke="currentColor" strokeWidth="1.2" aria-hidden="true">
+    <rect x="2.2" y="2.2" width="11.6" height="11.6" rx="0.5" />
+    <line x1="6.1" y1="2.2" x2="6.1" y2="13.8" />
+    <line x1="9.9" y1="2.2" x2="9.9" y2="13.8" />
+    <line x1="2.2" y1="6.1" x2="13.8" y2="6.1" />
+    <line x1="2.2" y1="9.9" x2="13.8" y2="9.9" />
+  </svg>
+);
+
+const AiPolarGridIcon = () => (
+  <svg viewBox="0 0 16 16" className="w-4 h-4" fill="none" stroke="currentColor" strokeWidth="1.15" aria-hidden="true">
+    <circle cx="8" cy="8" r="6" />
+    <circle cx="8" cy="8" r="3.4" />
+    <line x1="8" y1="2" x2="8" y2="14" />
+    <line x1="2" y1="8" x2="14" y2="8" />
+    <line x1="3.8" y1="3.8" x2="12.2" y2="12.2" />
+    <line x1="12.2" y1="3.8" x2="3.8" y2="12.2" />
+  </svg>
+);
+
+const AiVerticalTypeIcon = () => (
+  <svg viewBox="0 0 16 16" className="w-4 h-4" fill="none" stroke="currentColor" strokeWidth="1.35" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+    <path d="M5 3.5H11M8 3.5V10.5" />
+    <path d="M12.5 3.5V13.5M10.5 11.5L12.5 13.8L14.5 11.5" />
+  </svg>
+);
+
+const AiReflectIcon = () => (
+  <svg viewBox="0 0 16 16" className="w-4 h-4" fill="none" stroke="currentColor" strokeWidth="1.3" strokeLinejoin="round" aria-hidden="true">
+    <line x1="8" y1="2" x2="8" y2="14" strokeDasharray="2 1.5" />
+    <polygon points="6.2,4.2 6.2,11.8 2,11.8" fill="currentColor" stroke="none" />
+    <polygon points="9.8,4.2 9.8,11.8 14,11.8" />
+  </svg>
+);
+
+const AiScaleIcon = () => (
+  <svg viewBox="0 0 16 16" className="w-4 h-4" fill="none" stroke="currentColor" strokeWidth="1.3" strokeLinejoin="round" strokeLinecap="round" aria-hidden="true">
+    <rect x="2.2" y="8.2" width="5.5" height="5.5" fill="currentColor" fillOpacity="0.25" />
+    <rect x="2.2" y="2.3" width="11.5" height="11.5" />
+    <path d="M8.5 7.5L12 4M9.5 4H12V6.5" />
+  </svg>
+);
+
+const AiShearIcon = () => (
+  <svg viewBox="0 0 16 16" className="w-4 h-4" fill="none" stroke="currentColor" strokeWidth="1.3" strokeLinejoin="round" strokeLinecap="round" aria-hidden="true">
+    <polygon points="5,3.5 13.5,3.5 11,11.5 2.5,11.5" />
+    <path d="M5 13.8H12.5M10.8 12.2L12.8 13.8L10.8 15" />
+  </svg>
+);
+
 interface ToolRailProps {
   activeTool: ToolId;
   onSelectTool: (tool: ToolId) => void;
@@ -109,80 +200,488 @@ interface ToolRailProps {
   onDoubleClickTool?: (tool: ToolId) => void;
 }
 
-const TOOL_GROUPS: Array<{
-  title: string;
-  items: Array<{ id: ToolId; label: string; icon: React.ReactNode }>;
-}> = [
-  {
-    title: 'Seleksi',
-    items: [
-      { id: 'select', label: 'Selection Tool (V)', icon: <AiSelectIcon /> },
-      { id: 'direct', label: 'Direct Selection Tool (A)', icon: <AiDirectSelectIcon /> },
-      { id: 'groupSelect', label: 'Group Selection Tool (Shift+A)', icon: <AiGroupSelectIcon /> },
-      { id: 'lasso', label: 'Lasso Tool Seleksi Bebas (Q)', icon: <Lasso className="w-4 h-4" /> },
-      { id: 'magicWand', label: 'Magic Wand Seleksi Warna (Y)', icon: <Wand2 className="w-4 h-4" /> },
-    ],
+interface ToolDef {
+  id: ToolId;
+  label: string;
+  shortName: string;
+  shortcut?: string;
+  hint: string;
+  icon: React.ReactNode;
+}
+
+const TOOL_DEFS: Record<ToolId, ToolDef> = {
+  select: {
+    id: 'select',
+    label: 'Selection Tool (V)',
+    shortName: 'Selection Tool',
+    shortcut: 'V',
+    hint: 'Pilih, geser, ubah ukuran, dan putar objek.',
+    icon: <AiSelectIcon />,
   },
+  direct: {
+    id: 'direct',
+    label: 'Direct Selection Tool (A)',
+    shortName: 'Direct Selection Tool',
+    shortcut: 'A',
+    hint: 'Pilih dan geser titik anchor maupun handle kurva Bezier.',
+    icon: <AiDirectSelectIcon />,
+  },
+  groupSelect: {
+    id: 'groupSelect',
+    label: 'Group Selection Tool (Shift+A)',
+    shortName: 'Group Selection Tool',
+    shortcut: 'Shift+A',
+    hint: 'Pilih objek di dalam grup bertingkat tanpa ungroup.',
+    icon: <AiGroupSelectIcon />,
+  },
+  magicWand: {
+    id: 'magicWand',
+    label: 'Magic Wand Seleksi Warna (Y)',
+    shortName: 'Magic Wand Tool',
+    shortcut: 'Y',
+    hint: 'Pilih semua objek dengan warna fill atau stroke serupa.',
+    icon: <Wand2 className="w-4 h-4" />,
+  },
+  lasso: {
+    id: 'lasso',
+    label: 'Lasso Tool Seleksi Bebas (Q)',
+    shortName: 'Lasso Tool',
+    shortcut: 'Q',
+    hint: 'Gambar area seleksi bebas untuk memilih objek atau anchor.',
+    icon: <Lasso className="w-4 h-4" />,
+  },
+  pen: {
+    id: 'pen',
+    label: 'Pen Tool Bezier (P)',
+    shortName: 'Pen Tool',
+    shortcut: 'P',
+    hint: 'Klik untuk sudut tajam, seret untuk kurva Bezier presisi.',
+    icon: <AiPenNibIcon />,
+  },
+  addAnchor: {
+    id: 'addAnchor',
+    label: 'Add Anchor Point Tool (+)',
+    shortName: 'Add Anchor Point',
+    shortcut: '+',
+    hint: 'Klik tepat pada segmen path untuk menyisipkan titik anchor baru.',
+    icon: <AiAddAnchorIcon />,
+  },
+  deleteAnchor: {
+    id: 'deleteAnchor',
+    label: 'Delete Anchor Point Tool (-)',
+    shortName: 'Delete Anchor Point',
+    shortcut: '-',
+    hint: 'Klik titik anchor pada path untuk menghapusnya tanpa memutus path.',
+    icon: <AiDeleteAnchorIcon />,
+  },
+  anchorPoint: {
+    id: 'anchorPoint',
+    label: 'Anchor Point Tool (Shift+C)',
+    shortName: 'Anchor Point Tool',
+    shortcut: 'Shift+C',
+    hint: 'Klik anchor halus jadi sudut; seret sudut untuk handle kurva; seret handle untuk sudut cusp.',
+    icon: <AiAnchorPointIcon />,
+  },
+  curvature: {
+    id: 'curvature',
+    label: 'Curvature Tool (Shift+~)',
+    shortName: 'Curvature Tool',
+    shortcut: 'Shift+~',
+    hint: 'Gambar kurva halus otomatis hanya dengan menempatkan titik.',
+    icon: <AiCurvaturePenIcon />,
+  },
+  pencil: {
+    id: 'pencil',
+    label: 'Pencil Smooth Tool (N)',
+    shortName: 'Pencil Tool',
+    shortcut: 'N',
+    hint: 'Gambar sketsa path bebas dengan perataan otomatis.',
+    icon: <Pencil className="w-4 h-4" />,
+  },
+  smooth: {
+    id: 'smooth',
+    label: 'Smooth Tool Haluskan Path',
+    shortName: 'Smooth Tool',
+    shortcut: 'Shift+V',
+    hint: 'Seret melintasi path terseleksi untuk mengurangi titik berlebih & memperhalus kurva.',
+    icon: <AiSmoothIcon />,
+  },
+  brush: {
+    id: 'brush',
+    label: 'Brush Tool (B)',
+    shortName: 'Paintbrush Tool',
+    shortcut: 'B',
+    hint: 'Goresan kuas artistik atau kaligrafi sepanjang path.',
+    icon: <Paintbrush className="w-4 h-4" />,
+  },
+  blobBrush: {
+    id: 'blobBrush',
+    label: 'Blob Brush Fill Stroke (Shift+B)',
+    shortName: 'Blob Brush Tool',
+    shortcut: 'Shift+B',
+    hint: 'Lukis bentuk fill tertutup yang langsung menyatu.',
+    icon: <Brush className="w-4 h-4" />,
+  },
+  line: {
+    id: 'line',
+    label: 'Line Segment Tool (\\)',
+    shortName: 'Line Segment Tool',
+    shortcut: '\\',
+    hint: 'Buat segmen garis lurus; tahan Shift untuk kelipatan 45°.',
+    icon: <Minus className="w-4 h-4 -rotate-45" />,
+  },
+  arc: {
+    id: 'arc',
+    label: 'Arc Tool Kurva Busur',
+    shortName: 'Arc Tool',
+    shortcut: 'Shift+J',
+    hint: 'Seret untuk kurva busur seperempat elips; tahan Alt untuk membalik arah lengkungan.',
+    icon: <AiArcIcon />,
+  },
+  rect: {
+    id: 'rect',
+    label: 'Rectangle Tool (M)',
+    shortName: 'Rectangle Tool',
+    shortcut: 'M',
+    hint: 'Seret untuk kotak; tahan Shift untuk persegi simetris.',
+    icon: <Square className="w-4 h-4" />,
+  },
+  roundedRect: {
+    id: 'roundedRect',
+    label: 'Rounded Rectangle Tool (Shift+N)',
+    shortName: 'Rounded Rectangle',
+    shortcut: 'Shift+N',
+    hint: 'Buat persegi dengan sudut membulat yang dapat diatur.',
+    icon: <SquareRoundCorner className="w-4 h-4" />,
+  },
+  ellipse: {
+    id: 'ellipse',
+    label: 'Ellipse Tool (L)',
+    shortName: 'Ellipse Tool',
+    shortcut: 'L',
+    hint: 'Seret untuk elips; tahan Shift untuk lingkaran sempurna.',
+    icon: <Circle className="w-4 h-4" />,
+  },
+  polygon: {
+    id: 'polygon',
+    label: 'Polygon Tool (G)',
+    shortName: 'Polygon Tool',
+    shortcut: 'G',
+    hint: 'Buat segi banyak; tekan Panah Atas/Bawah untuk jumlah sisi.',
+    icon: <Hexagon className="w-4 h-4" />,
+  },
+  star: {
+    id: 'star',
+    label: 'Star Tool (S)',
+    shortName: 'Star Tool',
+    shortcut: 'S',
+    hint: 'Buat bentuk bintang; tekan Panah Atas/Bawah untuk titik.',
+    icon: <Star className="w-4 h-4" />,
+  },
+  spiral: {
+    id: 'spiral',
+    label: 'Spiral Tool (Shift+P)',
+    shortName: 'Spiral Tool',
+    shortcut: 'Shift+P',
+    hint: 'Buat kurva spiral logaritmik dengan putaran mulus.',
+    icon: <AiSpiralIcon />,
+  },
+  rectGrid: {
+    id: 'rectGrid',
+    label: 'Rectangular Grid Tool',
+    shortName: 'Rectangular Grid',
+    shortcut: 'Shift+G',
+    hint: 'Seret untuk membuat tabel grid baris dan kolom vektor.',
+    icon: <AiRectGridIcon />,
+  },
+  polarGrid: {
+    id: 'polarGrid',
+    label: 'Polar Grid Tool',
+    shortName: 'Polar Grid Tool',
+    shortcut: 'Shift+Y',
+    hint: 'Seret untuk membuat lingkaran konsentris dan garis radial polar.',
+    icon: <AiPolarGridIcon />,
+  },
+  scissors: {
+    id: 'scissors',
+    label: 'Scissors Tool Potong Path (C)',
+    shortName: 'Scissors Tool',
+    shortcut: 'C',
+    hint: 'Klik tepat pada segmen path untuk membelahnya di titik itu.',
+    icon: <Scissors className="w-4 h-4" />,
+  },
+  knife: {
+    id: 'knife',
+    label: 'Knife Tool Potong Bebas (K)',
+    shortName: 'Knife Tool',
+    shortcut: 'K',
+    hint: 'Iris bentuk vektor secara bebas menjadi beberapa bagian.',
+    icon: <Slice className="w-4 h-4" />,
+  },
+  eraser: {
+    id: 'eraser',
+    label: 'Eraser Tool Penghapus (Shift+E)',
+    shortName: 'Eraser Tool',
+    shortcut: 'Shift+E',
+    hint: 'Hapus area objek vektor dengan goresan kuas presisi.',
+    icon: <Eraser className="w-4 h-4" />,
+  },
+  shapeBuilder: {
+    id: 'shapeBuilder',
+    label: 'Shape Builder Tool (Shift+M)',
+    shortName: 'Shape Builder Tool',
+    shortcut: 'Shift+M',
+    hint: 'Seret untuk gabung bidang; tahan Alt+Klik untuk memotong.',
+    icon: <Combine className="w-4 h-4" />,
+  },
+  livePaint: {
+    id: 'livePaint',
+    label: 'Live Paint Tool (Shift+L)',
+    shortName: 'Live Paint Bucket',
+    shortcut: 'Shift+L',
+    hint: 'Warnai tiap ruang tertutup antar path secara interaktif.',
+    icon: <PaintBucket className="w-4 h-4" />,
+  },
+  width: {
+    id: 'width',
+    label: 'Width Tool Ketebalan Variabel (Shift+W)',
+    shortName: 'Width Tool',
+    shortcut: 'Shift+W',
+    hint: 'Tarik titik di sepanjang stroke untuk menebal-tipiskan garis.',
+    icon: <MoveHorizontal className="w-4 h-4" />,
+  },
+  blend: {
+    id: 'blend',
+    label: 'Blend Tool Transisi Objek (W)',
+    shortName: 'Blend Tool',
+    shortcut: 'W',
+    hint: 'Buat transisi bentuk dan warna otomatis di antara dua objek.',
+    icon: <Layers2 className="w-4 h-4" />,
+  },
+  rotate: {
+    id: 'rotate',
+    label: 'Rotate Tool — Putar & Atur Pivot (R) · Klik 2× Dialog',
+    shortName: 'Rotate Tool',
+    shortcut: 'R',
+    hint: 'Klik untuk pindah pivot, seret untuk memutar. Klik 2× untuk dialog.',
+    icon: <AiRotateIcon />,
+  },
+  reflect: {
+    id: 'reflect',
+    label: 'Reflect Tool — Cermin & Atur Pivot (O)',
+    shortName: 'Reflect Tool',
+    shortcut: 'O',
+    hint: 'Klik untuk atur sumbu pivot, seret garis cermin untuk membalik objek (Alt+Seret salin).',
+    icon: <AiReflectIcon />,
+  },
+  scaleTool: {
+    id: 'scaleTool',
+    label: 'Scale Tool — Skala dari Pivot (Shift+K)',
+    shortName: 'Scale Tool',
+    shortcut: 'Shift+K',
+    hint: 'Klik untuk atur pivot, seret untuk ubah skala objek (Shift proporsional, Alt salin).',
+    icon: <AiScaleIcon />,
+  },
+  shear: {
+    id: 'shear',
+    label: 'Shear Tool — Miringkan dari Pivot',
+    shortName: 'Shear Tool',
+    shortcut: 'Shift+Q',
+    hint: 'Klik untuk atur pivot, seret untuk memiringkan/skew objek secara interaktif.',
+    icon: <AiShearIcon />,
+  },
+  freeTransform: {
+    id: 'freeTransform',
+    label: 'Free Transform & Distort Tool (E)',
+    shortName: 'Free Transform Tool',
+    shortcut: 'E',
+    hint: 'Skala, miringkan, atau distorsi perspektif objek terseleksi.',
+    icon: <Scaling className="w-4 h-4" />,
+  },
+  liquify: {
+    id: 'liquify',
+    label: 'Liquify Tools: Warp/Twirl/Bloat (Shift+R)',
+    shortName: 'Liquify / Warp Tool',
+    shortcut: 'Shift+R',
+    hint: 'Bentuk ulang kontur vektor dengan dorongan kuas Warp/Twirl.',
+    icon: <Waves className="w-4 h-4" />,
+  },
+  text: {
+    id: 'text',
+    label: 'Type Tool (T)',
+    shortName: 'Type Tool',
+    shortcut: 'T',
+    hint: 'Klik untuk Point Type, atau seret untuk bingkai teks.',
+    icon: <Type className="w-4 h-4" />,
+  },
+  areaType: {
+    id: 'areaType',
+    label: 'Area Type Tool (Paragraf)',
+    shortName: 'Area Type Tool',
+    hint: 'Alirkan teks paragraf multi-baris di dalam kotak teks.',
+    icon: <AlignJustify className="w-4 h-4" />,
+  },
+  typeOnPath: {
+    id: 'typeOnPath',
+    label: 'Type on Path Tool (Shift+T)',
+    shortName: 'Type on Path Tool',
+    shortcut: 'Shift+T',
+    hint: 'Tempelkan aliran huruf mengikuti kontur kurva path.',
+    icon: <Spline className="w-4 h-4 rotate-90" />,
+  },
+  verticalType: {
+    id: 'verticalType',
+    label: 'Vertical Type Tool',
+    shortName: 'Vertical Type Tool',
+    shortcut: 'Shift+I',
+    hint: 'Klik pada kanvas untuk menulis teks vektor tersusun vertikal ke bawah.',
+    icon: <AiVerticalTypeIcon />,
+  },
+  symbolSprayer: {
+    id: 'symbolSprayer',
+    label: 'Symbol Sprayer Tool (Shift+S)',
+    shortName: 'Symbol Sprayer Tool',
+    shortcut: 'Shift+S',
+    hint: 'Sebarkan instance simbol pustaka ke kanvas secara cepat.',
+    icon: <Stamp className="w-4 h-4" />,
+  },
+  gradient: {
+    id: 'gradient',
+    label: 'Gradient Tool (U)',
+    shortName: 'Gradient Tool',
+    shortcut: 'U',
+    hint: 'Tarik garis di atas objek untuk mengatur arah & sudut gradasi.',
+    icon: <Blend className="w-4 h-4" />,
+  },
+  gradientMesh: {
+    id: 'gradientMesh',
+    label: 'Gradient Mesh Tool (Shift+U)',
+    shortName: 'Gradient Mesh Tool',
+    shortcut: 'Shift+U',
+    hint: 'Tambahkan grid warna multi-titik untuk shading realistis.',
+    icon: <Grid3X3 className="w-4 h-4" />,
+  },
+  eyedropper: {
+    id: 'eyedropper',
+    label: 'Eyedropper Tool (I)',
+    shortName: 'Eyedropper Tool',
+    shortcut: 'I',
+    hint: 'Ambil sampel warna fill, stroke, dan gaya dari objek lain.',
+    icon: <Pipette className="w-4 h-4" />,
+  },
+  measure: {
+    id: 'measure',
+    label: 'Measure & Dimension Tool (Shift+D)',
+    shortName: 'Measure Tool',
+    shortcut: 'Shift+D',
+    hint: 'Ukur jarak, sudut, serta buat garis dimensi teknis.',
+    icon: <Ruler className="w-4 h-4" />,
+  },
+  artboard: {
+    id: 'artboard',
+    label: 'Artboard Tool (Shift+O)',
+    shortName: 'Artboard Tool',
+    shortcut: 'Shift+O',
+    hint: 'Tambah, geser, atau ubah ukuran artboard di kanvas.',
+    icon: <Crop className="w-4 h-4" />,
+  },
+  hand: {
+    id: 'hand',
+    label: 'Hand Tool Pan (H)',
+    shortName: 'Hand Tool',
+    shortcut: 'H',
+    hint: 'Geser tampilan kanvas (atau tahan Spasi kapan saja).',
+    icon: <Hand className="w-4 h-4" />,
+  },
+  rotateView: {
+    id: 'rotateView',
+    label: 'Rotate View Kanvas (Shift+H)',
+    shortName: 'Rotate View Tool',
+    shortcut: 'Shift+H',
+    hint: 'Putar sudut pandang kanvas tanpa memutar objek asli.',
+    icon: <AiRotateViewIcon />,
+  },
+  zoom: {
+    id: 'zoom',
+    label: 'Zoom Tool (Z)',
+    shortName: 'Zoom Tool',
+    shortcut: 'Z',
+    hint: 'Klik perbesar, Alt+Klik perkecil, atau seret Zoom Wilayah.',
+    icon: <Search className="w-4 h-4" />,
+  },
+};
+
+// Classic Adobe Illustrator Essentials Classic 2-column flyout slot arrangement
+const ILLUSTRATOR_SLOTS: Array<{
+  sectionBreak?: boolean;
+  slotId: string;
+  tools: ToolId[];
+}> = [
+  { slotId: 'select', tools: ['select'] },
+  { slotId: 'direct', tools: ['direct', 'groupSelect'] },
+  { slotId: 'magicWand', tools: ['magicWand'] },
+  { slotId: 'lasso', tools: ['lasso'] },
+
+  { sectionBreak: true, slotId: 'pen', tools: ['pen', 'addAnchor', 'deleteAnchor', 'anchorPoint'] },
+  { slotId: 'curvature', tools: ['curvature'] },
+  { slotId: 'text', tools: ['text', 'areaType', 'typeOnPath', 'verticalType'] },
+  { slotId: 'line', tools: ['line', 'arc', 'spiral', 'rectGrid', 'polarGrid'] },
+  { slotId: 'shape', tools: ['rect', 'roundedRect', 'ellipse', 'polygon', 'star'] },
+  { slotId: 'brush', tools: ['brush'] },
+  { slotId: 'blobBrush', tools: ['blobBrush'] },
+  { slotId: 'pencil', tools: ['pencil', 'smooth'] },
+
+  { sectionBreak: true, slotId: 'eraser', tools: ['eraser', 'scissors', 'knife'] },
+  { slotId: 'rotate', tools: ['rotate', 'reflect'] },
+  { slotId: 'scaleTool', tools: ['scaleTool', 'shear'] },
+  { slotId: 'freeTransform', tools: ['freeTransform', 'liquify'] },
+  { slotId: 'width', tools: ['width'] },
+  { slotId: 'shapeBuilder', tools: ['shapeBuilder', 'livePaint'] },
+
+  { sectionBreak: true, slotId: 'gradient', tools: ['gradient', 'gradientMesh'] },
+  { slotId: 'eyedropper', tools: ['eyedropper', 'measure'] },
+  { slotId: 'blend', tools: ['blend'] },
+  { slotId: 'symbolSprayer', tools: ['symbolSprayer'] },
+
+  { sectionBreak: true, slotId: 'artboard', tools: ['artboard'] },
+  { slotId: 'hand', tools: ['hand', 'rotateView'] },
+  { slotId: 'zoom', tools: ['zoom'] },
+];
+
+// Full Expanded Groups (all-visible mode)
+const EXPANDED_GROUPS: Array<{ title: string; tools: ToolId[] }> = [
+  { title: 'Seleksi', tools: ['select', 'direct', 'groupSelect', 'lasso', 'magicWand'] },
   {
     title: 'Gambar',
-    items: [
-      { id: 'pen', label: 'Pen Tool Bezier (P)', icon: <AiPenNibIcon /> },
-      { id: 'curvature', label: 'Curvature Tool (Shift+C / Shift+~)', icon: <AiCurvaturePenIcon /> },
-      { id: 'pencil', label: 'Pencil Smooth Tool (N)', icon: <Pencil className="w-4 h-4" /> },
-      { id: 'brush', label: 'Brush Tool (B)', icon: <Paintbrush className="w-4 h-4" /> },
-      { id: 'blobBrush', label: 'Blob Brush Fill Stroke (Shift+B)', icon: <Brush className="w-4 h-4" /> },
-    ],
+    tools: ['pen', 'addAnchor', 'deleteAnchor', 'anchorPoint', 'curvature', 'pencil', 'smooth', 'brush', 'blobBrush'],
   },
   {
     title: 'Bentuk',
-    items: [
-      { id: 'line', label: 'Line Segment Tool (\\)', icon: <Minus className="w-4 h-4 -rotate-45" /> },
-      { id: 'rect', label: 'Rectangle Tool (M)', icon: <Square className="w-4 h-4" /> },
-      { id: 'roundedRect', label: 'Rounded Rectangle Tool (Shift+N)', icon: <SquareRoundCorner className="w-4 h-4" /> },
-      { id: 'ellipse', label: 'Ellipse Tool (L)', icon: <Circle className="w-4 h-4" /> },
-      { id: 'polygon', label: 'Polygon Tool (G)', icon: <Hexagon className="w-4 h-4" /> },
-      { id: 'star', label: 'Star Tool (S)', icon: <Star className="w-4 h-4" /> },
-      { id: 'spiral', label: 'Spiral Tool (Shift+P)', icon: <AiSpiralIcon /> },
-    ],
+    tools: ['line', 'arc', 'spiral', 'rectGrid', 'polarGrid', 'rect', 'roundedRect', 'ellipse', 'polygon', 'star'],
   },
   {
     title: 'Edit',
-    items: [
-      { id: 'scissors', label: 'Scissors Tool Potong Path (C)', icon: <Scissors className="w-4 h-4" /> },
-      { id: 'knife', label: 'Knife Tool Potong Bebas (K)', icon: <Slice className="w-4 h-4" /> },
-      { id: 'eraser', label: 'Eraser Tool Penghapus (Shift+E)', icon: <Eraser className="w-4 h-4" /> },
-      { id: 'shapeBuilder', label: 'Shape Builder Tool (Shift+M)', icon: <Combine className="w-4 h-4" /> },
-      { id: 'livePaint', label: 'Live Paint Tool (Shift+L)', icon: <PaintBucket className="w-4 h-4" /> },
-      { id: 'width', label: 'Width Tool Ketebalan Variabel (Shift+W)', icon: <MoveHorizontal className="w-4 h-4" /> },
-      { id: 'blend', label: 'Blend Tool Transisi Objek (W)', icon: <Layers2 className="w-4 h-4" /> },
-      { id: 'rotate', label: 'Rotate Tool — Putar & Atur Pivot (R) · Klik 2× Dialog', icon: <AiRotateIcon /> },
-      { id: 'freeTransform', label: 'Free Transform & Distort Tool (E)', icon: <Scaling className="w-4 h-4" /> },
-      { id: 'liquify', label: 'Liquify Tools: Warp/Twirl/Bloat (Shift+R)', icon: <Waves className="w-4 h-4" /> },
+    tools: [
+      'scissors',
+      'knife',
+      'eraser',
+      'shapeBuilder',
+      'livePaint',
+      'width',
+      'blend',
+      'rotate',
+      'reflect',
+      'scaleTool',
+      'shear',
+      'freeTransform',
+      'liquify',
     ],
   },
-  {
-    title: 'Teks',
-    items: [
-      { id: 'text', label: 'Type Tool (T)', icon: <Type className="w-4 h-4" /> },
-      { id: 'areaType', label: 'Area Type Tool (Paragraf)', icon: <AlignJustify className="w-4 h-4" /> },
-      { id: 'typeOnPath', label: 'Type on Path Tool (Shift+T)', icon: <Spline className="w-4 h-4 rotate-90" /> },
-      { id: 'symbolSprayer', label: 'Symbol Sprayer Tool (Shift+S)', icon: <Stamp className="w-4 h-4" /> },
-    ],
-  },
-  {
-    title: 'Warna',
-    items: [
-      { id: 'gradient', label: 'Gradient Tool (U)', icon: <Blend className="w-4 h-4" /> },
-      { id: 'gradientMesh', label: 'Gradient Mesh Tool (Shift+U)', icon: <Grid3X3 className="w-4 h-4" /> },
-      { id: 'eyedropper', label: 'Eyedropper Tool (I)', icon: <Pipette className="w-4 h-4" /> },
-      { id: 'measure', label: 'Measure & Dimension Tool (Shift+D)', icon: <Ruler className="w-4 h-4" /> },
-      { id: 'artboard', label: 'Artboard Tool (Shift+O)', icon: <Crop className="w-4 h-4" /> },
-      { id: 'hand', label: 'Hand Tool Pan (H)', icon: <Hand className="w-4 h-4" /> },
-      { id: 'rotateView', label: 'Rotate View Kanvas (Shift+H)', icon: <AiRotateViewIcon /> },
-      { id: 'zoom', label: 'Zoom Tool (Z)', icon: <Search className="w-4 h-4" /> },
-    ],
-  },
+  { title: 'Teks', tools: ['text', 'areaType', 'typeOnPath', 'verticalType', 'symbolSprayer'] },
+  { title: 'Warna', tools: ['gradient', 'gradientMesh', 'eyedropper', 'measure', 'artboard', 'hand', 'rotateView', 'zoom'] },
 ];
+
+const TOOLBAR_MODE_KEY = 'vektorai_toolrail_mode';
 
 export const ToolRail: React.FC<ToolRailProps> = ({
   activeTool,
@@ -197,88 +696,335 @@ export const ToolRail: React.FC<ToolRailProps> = ({
   hiddenTools = [],
   onDoubleClickTool,
 }) => {
-  const hiddenSet = new Set(hiddenTools);
+  const hiddenSet = useMemo(() => new Set(hiddenTools), [hiddenTools]);
+  const [layoutMode, setLayoutMode] = useState<'grouped' | 'all'>(() => {
+    try {
+      const saved = localStorage.getItem(TOOLBAR_MODE_KEY);
+      return saved === 'all' ? 'all' : 'grouped';
+    } catch {
+      return 'grouped';
+    }
+  });
+
+  // Track last active tool per flyout slot
+  const [slotActiveTool, setSlotActiveTool] = useState<Record<string, ToolId>>(() => {
+    const map: Record<string, ToolId> = {};
+    for (const s of ILLUSTRATOR_SLOTS) {
+      map[s.slotId] = s.tools[0];
+    }
+    return map;
+  });
+
+  // Sync slotActiveTool whenever activeTool changes externally (shortcut / menu)
+  useEffect(() => {
+    const slot = ILLUSTRATOR_SLOTS.find((s) => s.tools.includes(activeTool));
+    if (slot) {
+      setSlotActiveTool((prev) => (prev[slot.slotId] === activeTool ? prev : { ...prev, [slot.slotId]: activeTool }));
+    }
+  }, [activeTool]);
+
+  const [flyout, setFlyout] = useState<{
+    slotId: string;
+    tools: ToolId[];
+    top: number;
+    left: number;
+  } | null>(null);
+
+  const [hoverCard, setHoverCard] = useState<{
+    tool: ToolDef;
+    top: number;
+    left: number;
+  } | null>(null);
+
+  const hoverTimerRef = useRef<number | null>(null);
+  const longPressTimerRef = useRef<number | null>(null);
+  const flyoutRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(TOOLBAR_MODE_KEY, layoutMode);
+    } catch {
+      // ignore storage errors
+    }
+  }, [layoutMode]);
+
+  useEffect(() => {
+    if (!flyout) return;
+    const onPointerDown = (e: PointerEvent) => {
+      if (flyoutRef.current && !flyoutRef.current.contains(e.target as Node)) {
+        setFlyout(null);
+      }
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setFlyout(null);
+    };
+    window.addEventListener('pointerdown', onPointerDown);
+    window.addEventListener('keydown', onKeyDown);
+    return () => {
+      window.removeEventListener('pointerdown', onPointerDown);
+      window.removeEventListener('keydown', onKeyDown);
+    };
+  }, [flyout]);
+
+  useEffect(() => {
+    return () => {
+      if (hoverTimerRef.current) window.clearTimeout(hoverTimerRef.current);
+      if (longPressTimerRef.current) window.clearTimeout(longPressTimerRef.current);
+    };
+  }, []);
+
+  const openFlyoutForElement = (slotId: string, tools: ToolId[], el: HTMLElement) => {
+    if (tools.length <= 1) return;
+    const rect = el.getBoundingClientRect();
+    const estimatedHeight = tools.length * 32 + 16;
+    const top = Math.max(36, Math.min(rect.top, window.innerHeight - estimatedHeight - 12));
+    setHoverCard(null);
+    setFlyout({
+      slotId,
+      tools,
+      top,
+      left: rect.right + 6,
+    });
+  };
+
+  const scheduleHoverCard = (tool: ToolDef, el: HTMLElement) => {
+    if (hoverTimerRef.current) window.clearTimeout(hoverTimerRef.current);
+    const rect = el.getBoundingClientRect();
+    hoverTimerRef.current = window.setTimeout(() => {
+      if (flyout) return;
+      const top = Math.max(36, Math.min(rect.top, window.innerHeight - 92));
+      setHoverCard({ tool, top, left: rect.right + 8 });
+    }, 320);
+  };
+
+  const clearHoverCard = () => {
+    if (hoverTimerRef.current) {
+      window.clearTimeout(hoverTimerRef.current);
+      hoverTimerRef.current = null;
+    }
+    setHoverCard(null);
+  };
+
+  // Group slots into sections split on sectionBreak
+  const groupedSections = useMemo(() => {
+    const sections: Array<Array<{ slotId: string; tools: ToolId[]; primary: ToolId }>> = [];
+    let current: Array<{ slotId: string; tools: ToolId[]; primary: ToolId }> = [];
+    for (const slot of ILLUSTRATOR_SLOTS) {
+      const visible = slot.tools.filter((id) => !hiddenSet.has(id) || id === activeTool);
+      if (visible.length === 0) continue;
+      if (slot.sectionBreak && current.length > 0) {
+        sections.push(current);
+        current = [];
+      }
+      const preferred = slotActiveTool[slot.slotId];
+      const primary = visible.includes(activeTool)
+        ? activeTool
+        : preferred && visible.includes(preferred)
+        ? preferred
+        : visible[0];
+      current.push({ slotId: slot.slotId, tools: visible, primary });
+    }
+    if (current.length > 0) sections.push(current);
+    return sections;
+  }, [activeTool, hiddenSet, slotActiveTool]);
+
   return (
     <aside
       data-tour="toolrail"
       aria-label="Alat Menggambar Vektor"
-      className="w-12 sm:w-[70px] bg-[#1C1D21] border-r border-[#32353D] flex flex-col items-center py-2 justify-between shrink-0 select-none z-20 overflow-y-auto"
+      className="w-12 sm:w-[70px] bg-[#1C1D21] border-r border-[#32353D] flex flex-col items-center shrink-0 select-none z-30 h-full overflow-hidden"
     >
-      <div className="w-full px-1.5 space-y-2">
-        {TOOL_GROUPS.map((grp, gIdx) => {
-          const visibleItems = grp.items.filter((t) => !hiddenSet.has(t.id) || t.id === activeTool);
-          if (visibleItems.length === 0) return null;
-          return (
-            <div key={grp.title} className={gIdx > 0 ? 'pt-1.5 border-t border-[#2A2D34]' : ''}>
-              <div className="hidden sm:block text-[8px] uppercase tracking-wider text-[#6B7280] text-center mb-1 truncate">
-                {grp.title}
-              </div>
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-1">
-                {visibleItems.map((tool) => {
-                  const isActive = activeTool === tool.id;
-                  return (
-                    <button
-                      key={tool.id}
-                      type="button"
-                      aria-label={tool.label}
-                      title={tool.label}
-                      aria-pressed={isActive}
-                      onClick={() => onSelectTool(tool.id)}
-                      onDoubleClick={() => onDoubleClickTool?.(tool.id)}
-                      className={`h-7 rounded flex items-center justify-center transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2680EB] ${
-                        isActive
-                          ? 'bg-[#FF9A00] text-[#1E1E1E] shadow-sm'
-                          : 'text-[#A0A0A0] hover:bg-[#323232] hover:text-[#F2F2F2]'
-                      }`}
-                    >
-                      {tool.icon}
-                    </button>
-                  );
-                })}
-              </div>
-            </div>
-          );
-        })}
+      {/* Top Toolbar Header: Mode Toggle (Ai Grouped vs All) */}
+      <div className="w-full px-1.5 pt-1.5 pb-1 border-b border-[#2A2D34] flex items-center justify-center shrink-0">
+        <button
+          type="button"
+          onClick={() => {
+            setFlyout(null);
+            setLayoutMode((prev) => (prev === 'grouped' ? 'all' : 'grouped'));
+          }}
+          title={
+            layoutMode === 'grouped'
+              ? 'Mode Toolbar Grup Ai (Klik untuk lihat semua 50 ikon sekaligus)'
+              : 'Mode Semua Alat (Klik untuk kembali ke Grup Flyout Ai)'
+          }
+          className="w-full h-5 rounded text-[9px] font-medium tracking-wide uppercase flex items-center justify-center gap-1 text-[#A0A0A0] hover:text-[#F2F2F2] hover:bg-[#323232] transition-colors"
+        >
+          <LayoutGrid className="w-2.5 h-2.5 shrink-0" />
+          <span className="hidden sm:inline">{layoutMode === 'grouped' ? 'Grup Ai' : 'Semua'}</span>
+        </button>
       </div>
 
-      {/* Classic Illustrator Fill / Stroke Box + None */}
-      <div className="flex flex-col items-center gap-2 pt-3 border-t border-[#32353D] w-full px-1.5 mt-2">
+      {/* Scrollable Tool Grid */}
+      <div className="w-full flex-1 min-h-0 overflow-y-auto px-1.5 py-2 space-y-2">
+        {layoutMode === 'grouped'
+          ? groupedSections.map((section, sIdx) => (
+              <div key={`sec-${sIdx}`} className={sIdx > 0 ? 'pt-1.5 border-t border-[#2A2D34]' : ''}>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-1">
+                  {section.map((slot) => {
+                    const tool = TOOL_DEFS[slot.primary];
+                    const isActive = slot.tools.includes(activeTool);
+                    const hasFlyout = slot.tools.length > 1;
+                    return (
+                      <div key={slot.slotId} className="relative">
+                        <button
+                          type="button"
+                          aria-label={tool.label}
+                          title={hasFlyout ? `${tool.label} · Klik kanan untuk sub-alat` : tool.label}
+                          aria-pressed={isActive}
+                          aria-haspopup={hasFlyout ? 'menu' : undefined}
+                          onClick={() => {
+                            setFlyout(null);
+                            onSelectTool(tool.id);
+                          }}
+                          onDoubleClick={() => onDoubleClickTool?.(tool.id)}
+                          onContextMenu={(e) => {
+                            if (!hasFlyout) return;
+                            e.preventDefault();
+                            openFlyoutForElement(slot.slotId, slot.tools, e.currentTarget);
+                          }}
+                          onPointerDown={(e) => {
+                            if (!hasFlyout) return;
+                            const targetEl = e.currentTarget;
+                            longPressTimerRef.current = window.setTimeout(() => {
+                              openFlyoutForElement(slot.slotId, slot.tools, targetEl);
+                            }, 360);
+                          }}
+                          onPointerUp={() => {
+                            if (longPressTimerRef.current) {
+                              window.clearTimeout(longPressTimerRef.current);
+                              longPressTimerRef.current = null;
+                            }
+                          }}
+                          onPointerLeave={() => {
+                            if (longPressTimerRef.current) {
+                              window.clearTimeout(longPressTimerRef.current);
+                              longPressTimerRef.current = null;
+                            }
+                            clearHoverCard();
+                          }}
+                          onMouseEnter={(e) => scheduleHoverCard(tool, e.currentTarget)}
+                          className={`w-full h-7 rounded flex items-center justify-center relative transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2680EB] ${
+                            isActive
+                              ? 'bg-[#FF9A00] text-[#1E1E1E] shadow-sm'
+                              : 'text-[#A0A0A0] hover:bg-[#323232] hover:text-[#F2F2F2]'
+                          }`}
+                        >
+                          {tool.icon}
+                          {hasFlyout && (
+                            <span
+                              role="button"
+                              tabIndex={-1}
+                              aria-label={`Buka sub-alat ${tool.shortName}`}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                const parentBtn = e.currentTarget.parentElement;
+                                if (parentBtn) {
+                                  if (flyout?.slotId === slot.slotId) {
+                                    setFlyout(null);
+                                  } else {
+                                    openFlyoutForElement(slot.slotId, slot.tools, parentBtn);
+                                  }
+                                }
+                              }}
+                              className="absolute bottom-0.5 right-0.5 w-2 h-2 flex items-end justify-end opacity-80 hover:opacity-100"
+                            >
+                              <svg viewBox="0 0 6 6" className="w-1.5 h-1.5 fill-current" aria-hidden="true">
+                                <polygon points="6,1 6,6 1,6" />
+                              </svg>
+                            </span>
+                          )}
+                        </button>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            ))
+          : EXPANDED_GROUPS.map((grp, gIdx) => {
+              const visibleItems = grp.tools
+                .filter((id) => !hiddenSet.has(id) || id === activeTool)
+                .map((id) => TOOL_DEFS[id]);
+              if (visibleItems.length === 0) return null;
+              return (
+                <div key={grp.title} className={gIdx > 0 ? 'pt-1.5 border-t border-[#2A2D34]' : ''}>
+                  <div className="hidden sm:block text-[8px] uppercase tracking-wider text-[#6B7280] text-center mb-1 truncate">
+                    {grp.title}
+                  </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-1">
+                    {visibleItems.map((tool) => {
+                      const isActive = activeTool === tool.id;
+                      return (
+                        <button
+                          key={tool.id}
+                          type="button"
+                          aria-label={tool.label}
+                          title={tool.label}
+                          aria-pressed={isActive}
+                          onClick={() => onSelectTool(tool.id)}
+                          onDoubleClick={() => onDoubleClickTool?.(tool.id)}
+                          onMouseEnter={(e) => scheduleHoverCard(tool, e.currentTarget)}
+                          onMouseLeave={clearHoverCard}
+                          className={`h-7 rounded flex items-center justify-center transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2680EB] ${
+                            isActive
+                              ? 'bg-[#FF9A00] text-[#1E1E1E] shadow-sm'
+                              : 'text-[#A0A0A0] hover:bg-[#323232] hover:text-[#F2F2F2]'
+                          }`}
+                        >
+                          {tool.icon}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              );
+            })}
+      </div>
+
+      {/* Pinned Classic Illustrator Fill / Stroke Box + Swap / Default / None */}
+      <div className="toolrail-color-footer flex flex-col items-center gap-2 py-2.5 border-t border-[#454545] w-full px-1.5 shrink-0 bg-[#202020]">
         <div className="relative w-9 h-9">
+          {/* Stroke Square (Hollow Frame like Adobe Illustrator) */}
           <button
             type="button"
             aria-label="Pilih Warna Stroke"
             title="Warna Stroke (X)"
             onClick={() => onSetColorTarget('stroke')}
-            className={`absolute bottom-0 right-0 w-5 h-5 rounded-sm border-2 transition-transform ${
+            className={`absolute bottom-0 right-0 w-5 h-5 rounded-[2px] flex items-center justify-center overflow-hidden transition-transform ${
               activeColorTarget === 'stroke'
-                ? 'border-[#2F80ED] z-10 scale-105'
-                : 'border-[#6B7280] z-0'
+                ? 'ring-2 ring-[#2680EB] z-10 scale-105'
+                : 'ring-1 ring-[#707070] z-0 hover:ring-[#A0A0A0]'
             }`}
             style={{
-              backgroundColor: activeStroke ?? 'transparent',
+              backgroundColor: activeStroke ?? '#FFFFFF',
             }}
           >
             {!activeStroke && (
-              <span className="block w-full h-[2px] bg-red-500 rotate-45 translate-y-[7px]" />
+              <svg viewBox="0 0 20 20" className="absolute inset-0 w-full h-full pointer-events-none" aria-hidden="true">
+                <line x1="2" y1="18" x2="18" y2="2" stroke="#EF4444" strokeWidth="2.2" />
+              </svg>
             )}
+            <span className="toolrail-stroke-cutout relative w-2.5 h-2.5 rounded-[1px] bg-[#202020] ring-1 ring-[#454545]/70 pointer-events-none" />
           </button>
 
+          {/* Fill Square (Solid Foreground Swatch) */}
           <button
             type="button"
             aria-label="Pilih Warna Fill"
             title="Warna Fill (X)"
             onClick={() => onSetColorTarget('fill')}
-            className={`absolute top-0 left-0 w-5 h-5 rounded-sm border-2 transition-transform ${
+            className={`absolute top-0 left-0 w-5 h-5 rounded-[2px] overflow-hidden transition-transform ${
               activeColorTarget === 'fill'
-                ? 'border-[#2F80ED] z-10 scale-105'
-                : 'border-[#9CA3AF] z-0'
+                ? 'ring-2 ring-[#2680EB] z-10 scale-105'
+                : 'ring-1 ring-[#A0A0A0] z-0 hover:ring-[#F2F2F2]'
             }`}
             style={{
-              backgroundColor: activeFill ?? 'transparent',
+              backgroundColor: activeFill ?? '#FFFFFF',
             }}
           >
             {!activeFill && (
-              <span className="block w-full h-[2px] bg-red-500 rotate-45 translate-y-[7px]" />
+              <svg viewBox="0 0 20 20" className="w-full h-full pointer-events-none" aria-hidden="true">
+                <line x1="2" y1="18" x2="18" y2="2" stroke="#EF4444" strokeWidth="2.2" />
+              </svg>
             )}
           </button>
         </div>
@@ -289,30 +1035,115 @@ export const ToolRail: React.FC<ToolRailProps> = ({
             aria-label="Tukar Fill dan Stroke"
             title="Tukar Fill & Stroke (Shift+X)"
             onClick={onSwapFillStroke}
-            className="p-1 rounded text-[#9CA3AF] hover:text-white hover:bg-[#2A2D34]"
+            className="p-0.5 rounded text-[#A0A0A0] hover:text-[#F2F2F2] hover:bg-[#323232] transition-colors"
           >
-            <ArrowUpDown className="w-3 h-3" />
+            <svg viewBox="0 0 14 14" className="w-3.5 h-3.5" fill="none" stroke="currentColor" strokeWidth="1.35" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+              <path d="M4.2 3.2H9.6C10.5 3.2 11 3.7 11 4.6V9.8" />
+              <polyline points="5.9,1.6 3.8,3.2 5.9,4.8" />
+              <polyline points="9.4,8.1 11,10.2 12.6,8.1" />
+            </svg>
           </button>
           <button
             type="button"
             aria-label="Reset Warna Default"
             title="Default Fill Putih & Stroke Hitam (D)"
             onClick={onResetColors}
-            className="w-4 h-4 rounded-sm border border-[#6B7280] flex items-center justify-center hover:border-white"
+            className="w-4 h-4 rounded-[2px] flex items-center justify-center hover:bg-[#323232] transition-colors"
           >
-            <span className="w-2 h-2 bg-white block rounded-[1px]" />
+            <svg viewBox="0 0 16 16" className="w-3.5 h-3.5" aria-hidden="true">
+              <rect x="6" y="6" width="8" height="8" rx="0.8" fill="none" stroke="#111111" strokeWidth="2.2" />
+              <rect x="6" y="6" width="8" height="8" rx="0.8" fill="none" stroke="#A0A0A0" strokeWidth="0.7" />
+              <rect x="2" y="2" width="8" height="8" rx="0.8" fill="#FFFFFF" stroke="#525252" strokeWidth="1" />
+            </svg>
           </button>
           <button
             type="button"
             aria-label="Hapus Warna Aktif (None)"
             title="Tanpa Warna / None (/)"
             onClick={onClearActiveColor}
-            className="w-4 h-4 rounded-sm border border-[#6B7280] bg-[#141518] flex items-center justify-center hover:border-white overflow-hidden"
+            className="w-4 h-4 rounded-[2px] border border-[#707070] bg-white flex items-center justify-center hover:border-[#F2F2F2] overflow-hidden"
           >
-            <span className="w-4 h-[1.5px] bg-red-500 -rotate-45 block" />
+            <svg viewBox="0 0 16 16" className="w-full h-full" aria-hidden="true">
+              <line x1="2" y1="14" x2="14" y2="2" stroke="#EF4444" strokeWidth="2.1" />
+            </svg>
           </button>
         </div>
       </div>
+
+      {/* Floating Flyout Sub-Tool Drawer (Portaled above Rulers & Canvas HUDs) */}
+      {flyout &&
+        typeof document !== 'undefined' &&
+        createPortal(
+          <div
+            ref={flyoutRef}
+            role="menu"
+            aria-label="Sub-alat Toolbar"
+            style={{ top: flyout.top, left: flyout.left }}
+            className="nv-tool-portal-flyout fixed z-[9999] min-w-[215px] bg-[#2B2B2B] border border-[#454545] rounded-md shadow-2xl p-1 space-y-0.5 select-none"
+          >
+            {flyout.tools.map((tid) => {
+              const def = TOOL_DEFS[tid];
+              const selected = activeTool === tid;
+              return (
+                <button
+                  key={tid}
+                  type="button"
+                  role="menuitem"
+                  aria-label={def.label}
+                  onClick={() => {
+                    setSlotActiveTool((prev) => ({ ...prev, [flyout.slotId]: tid }));
+                    onSelectTool(tid);
+                    setFlyout(null);
+                  }}
+                  onDoubleClick={() => {
+                    onDoubleClickTool?.(tid);
+                    setFlyout(null);
+                  }}
+                  className={`w-full px-2.5 py-1.5 rounded text-xs flex items-center justify-between gap-3 transition-colors ${
+                    selected
+                      ? 'bg-[#FF9A00] text-[#1E1E1E] font-medium'
+                      : 'text-[#F2F2F2] hover:bg-[#2680EB] hover:text-white'
+                  }`}
+                >
+                  <span className="flex items-center gap-2">
+                    <span className="w-4 h-4 flex items-center justify-center shrink-0">{def.icon}</span>
+                    <span>{def.shortName}</span>
+                  </span>
+                  {def.shortcut && (
+                    <span className={`text-[10px] font-mono ${selected ? 'text-[#1E1E1E]/80' : 'text-[#A0A0A0]'}`}>
+                      {def.shortcut}
+                    </span>
+                  )}
+                </button>
+              );
+            })}
+          </div>,
+          document.body
+        )}
+
+      {/* Non-blocking Adobe Illustrator Hover Tool Card (Portaled above Rulers & Canvas) */}
+      {hoverCard &&
+        !flyout &&
+        typeof document !== 'undefined' &&
+        createPortal(
+          <div
+            style={{ top: hoverCard.top, left: hoverCard.left }}
+            className="nv-tool-portal-card fixed z-[9999] w-56 pointer-events-none bg-[#252525]/95 backdrop-blur-sm border border-[#454545] rounded-md shadow-xl p-2.5 text-left select-none"
+          >
+            <div className="flex items-center justify-between gap-2 mb-1">
+              <span className="nv-tool-card-title text-[11px] font-semibold text-[#F2F2F2] truncate">
+                {hoverCard.tool.shortName}
+              </span>
+              {hoverCard.tool.shortcut && (
+                <span className="nv-tool-card-kbd text-[10px] font-mono px-1.5 py-0.5 rounded bg-[#1E1E1E] border border-[#454545] text-[#FF9A00] shrink-0">
+                  {hoverCard.tool.shortcut}
+                </span>
+              )}
+            </div>
+            <p className="nv-tool-card-hint text-[10px] text-[#A0A0A0] leading-snug">{hoverCard.tool.hint}</p>
+          </div>,
+          document.body
+        )}
     </aside>
   );
 };

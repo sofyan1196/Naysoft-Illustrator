@@ -69,17 +69,24 @@ export type ShortcutActionId =
   | 'tool_lasso'
   | 'tool_magicWand'
   | 'tool_pen'
+  | 'tool_addAnchor'
+  | 'tool_deleteAnchor'
+  | 'tool_anchorPoint'
   | 'tool_curvature'
   | 'tool_pencil'
+  | 'tool_smooth'
   | 'tool_brush'
   | 'tool_blobBrush'
   | 'tool_line'
+  | 'tool_arc'
   | 'tool_rect'
   | 'tool_roundedRect'
   | 'tool_ellipse'
   | 'tool_polygon'
   | 'tool_star'
   | 'tool_spiral'
+  | 'tool_rectGrid'
+  | 'tool_polarGrid'
   | 'tool_scissors'
   | 'tool_knife'
   | 'tool_eraser'
@@ -88,10 +95,14 @@ export type ShortcutActionId =
   | 'tool_blend'
   | 'tool_freeTransform'
   | 'tool_rotate'
+  | 'tool_reflect'
+  | 'tool_scaleTool'
+  | 'tool_shear'
   | 'tool_liquify'
   | 'tool_livePaint'
   | 'tool_text'
   | 'tool_typeOnPath'
+  | 'tool_verticalType'
   | 'tool_gradient'
   | 'tool_gradientMesh'
   | 'tool_eyedropper'
@@ -114,17 +125,24 @@ export const DEFAULT_SHORTCUTS: ShortcutEntry[] = [
   { id: 'tool_lasso', label: 'Lasso Tool', combo: 'Q' },
   { id: 'tool_magicWand', label: 'Magic Wand Tool', combo: 'Y' },
   { id: 'tool_pen', label: 'Pen Tool Bezier', combo: 'P' },
-  { id: 'tool_curvature', label: 'Curvature Tool', combo: 'Shift+C' },
+  { id: 'tool_addAnchor', label: 'Add Anchor Point Tool (+)', combo: '=' },
+  { id: 'tool_deleteAnchor', label: 'Delete Anchor Point Tool (-)', combo: '-' },
+  { id: 'tool_anchorPoint', label: 'Anchor Point / Convert Tool', combo: 'Shift+C' },
+  { id: 'tool_curvature', label: 'Curvature Tool', combo: 'Shift+~' },
   { id: 'tool_pencil', label: 'Pencil Smooth Tool', combo: 'N' },
+  { id: 'tool_smooth', label: 'Smooth Tool', combo: 'Shift+V' },
   { id: 'tool_brush', label: 'Brush Tool', combo: 'B' },
   { id: 'tool_blobBrush', label: 'Blob Brush Tool', combo: 'Shift+B' },
   { id: 'tool_line', label: 'Line Segment Tool', combo: '\\' },
+  { id: 'tool_arc', label: 'Arc Tool', combo: 'Shift+J' },
   { id: 'tool_rect', label: 'Rectangle Tool', combo: 'M' },
   { id: 'tool_roundedRect', label: 'Rounded Rectangle Tool', combo: 'Shift+N' },
   { id: 'tool_ellipse', label: 'Ellipse Tool', combo: 'L' },
   { id: 'tool_polygon', label: 'Polygon Tool', combo: 'G' },
   { id: 'tool_star', label: 'Star Tool', combo: 'S' },
   { id: 'tool_spiral', label: 'Spiral Tool', combo: 'Shift+P' },
+  { id: 'tool_rectGrid', label: 'Rectangular Grid Tool', combo: 'Shift+G' },
+  { id: 'tool_polarGrid', label: 'Polar Grid Tool', combo: 'Shift+Y' },
   { id: 'tool_scissors', label: 'Scissors Tool', combo: 'C' },
   { id: 'tool_knife', label: 'Knife Tool', combo: 'K' },
   { id: 'tool_eraser', label: 'Eraser Tool', combo: 'Shift+E' },
@@ -133,10 +151,14 @@ export const DEFAULT_SHORTCUTS: ShortcutEntry[] = [
   { id: 'tool_blend', label: 'Blend Tool', combo: 'W' },
   { id: 'tool_freeTransform', label: 'Free Transform Tool', combo: 'E' },
   { id: 'tool_rotate', label: 'Rotate Tool (Putar & Pivot)', combo: 'R' },
+  { id: 'tool_reflect', label: 'Reflect Tool (Cermin & Pivot)', combo: 'O' },
+  { id: 'tool_scaleTool', label: 'Scale Tool (Skala & Pivot)', combo: 'Shift+K' },
+  { id: 'tool_shear', label: 'Shear Tool (Miringkan)', combo: 'Shift+Q' },
   { id: 'tool_liquify', label: 'Liquify Warp Tool', combo: 'Shift+R' },
   { id: 'tool_livePaint', label: 'Live Paint Tool', combo: 'Shift+L' },
   { id: 'tool_text', label: 'Type Tool', combo: 'T' },
   { id: 'tool_typeOnPath', label: 'Type on Path Tool', combo: 'Shift+T' },
+  { id: 'tool_verticalType', label: 'Vertical Type Tool', combo: 'Shift+I' },
   { id: 'tool_gradient', label: 'Gradient Tool', combo: 'U' },
   { id: 'tool_gradientMesh', label: 'Gradient Mesh Tool', combo: 'Shift+U' },
   { id: 'tool_eyedropper', label: 'Eyedropper Tool', combo: 'I' },
@@ -573,17 +595,24 @@ export const CUSTOMIZABLE_TOOLBAR_ITEMS: Array<{ id: ToolId; label: string; grou
   { id: 'lasso', label: 'Lasso Tool (Q)', group: 'Seleksi' },
   { id: 'magicWand', label: 'Magic Wand Tool (Y)', group: 'Seleksi' },
   { id: 'pen', label: 'Pen Tool Bezier (P)', group: 'Menggambar' },
-  { id: 'curvature', label: 'Curvature Tool (Shift+C)', group: 'Menggambar' },
+  { id: 'addAnchor', label: 'Add Anchor Point Tool (+)', group: 'Menggambar' },
+  { id: 'deleteAnchor', label: 'Delete Anchor Point Tool (-)', group: 'Menggambar' },
+  { id: 'anchorPoint', label: 'Anchor Point Tool (Shift+C)', group: 'Menggambar' },
+  { id: 'curvature', label: 'Curvature Tool (Shift+~)', group: 'Menggambar' },
   { id: 'pencil', label: 'Pencil Smooth Tool (N)', group: 'Menggambar' },
+  { id: 'smooth', label: 'Smooth Tool', group: 'Menggambar' },
   { id: 'brush', label: 'Brush Tool (B)', group: 'Menggambar' },
   { id: 'blobBrush', label: 'Blob Brush Tool (Shift+B)', group: 'Menggambar' },
   { id: 'line', label: 'Line Segment Tool (\\)', group: 'Bentuk' },
+  { id: 'arc', label: 'Arc Tool', group: 'Bentuk' },
+  { id: 'spiral', label: 'Spiral Tool (Shift+P)', group: 'Bentuk' },
+  { id: 'rectGrid', label: 'Rectangular Grid Tool', group: 'Bentuk' },
+  { id: 'polarGrid', label: 'Polar Grid Tool', group: 'Bentuk' },
   { id: 'rect', label: 'Rectangle Tool (M)', group: 'Bentuk' },
   { id: 'roundedRect', label: 'Rounded Rectangle Tool (Shift+N)', group: 'Bentuk' },
   { id: 'ellipse', label: 'Ellipse Tool (L)', group: 'Bentuk' },
   { id: 'polygon', label: 'Polygon Tool (G)', group: 'Bentuk' },
   { id: 'star', label: 'Star Tool (S)', group: 'Bentuk' },
-  { id: 'spiral', label: 'Spiral Tool (Shift+P)', group: 'Bentuk' },
   { id: 'scissors', label: 'Scissors Tool (C)', group: 'Edit Path & Transform' },
   { id: 'knife', label: 'Knife Tool (K)', group: 'Edit Path & Transform' },
   { id: 'eraser', label: 'Eraser Tool (Shift+E)', group: 'Edit Path & Transform' },
@@ -591,12 +620,16 @@ export const CUSTOMIZABLE_TOOLBAR_ITEMS: Array<{ id: ToolId; label: string; grou
   { id: 'livePaint', label: 'Live Paint Tool (Shift+L)', group: 'Edit Path & Transform' },
   { id: 'width', label: 'Width Tool (Shift+W)', group: 'Edit Path & Transform' },
   { id: 'blend', label: 'Blend Tool (W)', group: 'Edit Path & Transform' },
-  { id: 'freeTransform', label: 'Free Transform Tool (E)', group: 'Edit Path & Transform' },
   { id: 'rotate', label: 'Rotate Tool (R)', group: 'Edit Path & Transform' },
+  { id: 'reflect', label: 'Reflect Tool (O)', group: 'Edit Path & Transform' },
+  { id: 'scaleTool', label: 'Scale Tool (Shift+K)', group: 'Edit Path & Transform' },
+  { id: 'shear', label: 'Shear Tool', group: 'Edit Path & Transform' },
+  { id: 'freeTransform', label: 'Free Transform Tool (E)', group: 'Edit Path & Transform' },
   { id: 'liquify', label: 'Liquify Tool (Shift+R)', group: 'Edit Path & Transform' },
   { id: 'text', label: 'Type Tool (T)', group: 'Teks & Simbol' },
   { id: 'areaType', label: 'Area Type Tool', group: 'Teks & Simbol' },
   { id: 'typeOnPath', label: 'Type on Path Tool (Shift+T)', group: 'Teks & Simbol' },
+  { id: 'verticalType', label: 'Vertical Type Tool', group: 'Teks & Simbol' },
   { id: 'symbolSprayer', label: 'Symbol Sprayer Tool (Shift+S)', group: 'Teks & Simbol' },
   { id: 'gradient', label: 'Gradient Tool (U)', group: 'Warna & Navigasi' },
   { id: 'gradientMesh', label: 'Gradient Mesh Tool (Shift+U)', group: 'Warna & Navigasi' },
@@ -604,6 +637,7 @@ export const CUSTOMIZABLE_TOOLBAR_ITEMS: Array<{ id: ToolId; label: string; grou
   { id: 'measure', label: 'Measure & Dimension Tool (Shift+D)', group: 'Warna & Navigasi' },
   { id: 'artboard', label: 'Artboard Tool (Shift+O)', group: 'Warna & Navigasi' },
   { id: 'hand', label: 'Hand Tool (H)', group: 'Warna & Navigasi' },
+  { id: 'rotateView', label: 'Rotate View Kanvas (Shift+H)', group: 'Warna & Navigasi' },
   { id: 'zoom', label: 'Zoom Tool (Z)', group: 'Warna & Navigasi' },
 ];
 

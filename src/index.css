@@ -261,6 +261,34 @@ html.theme-illustrator div.fixed.inset-0 textarea {
   color: var(--nv-text-primary) !important;
 }
 
+/* ToolRail color widget & rulers in Charcoal theme */
+html.theme-illustrator .toolrail-color-footer,
+html.theme-illustrator .toolrail-stroke-cutout,
+html.theme-illustrator .studio-ruler,
+html.theme-illustrator .studio-ruler-corner {
+  background-color: var(--nv-toolbar) !important;
+  border-color: var(--nv-border) !important;
+}
+
+html.theme-illustrator .ruler-artboard-band {
+  background-color: #2E2E2E !important;
+}
+
+html.theme-illustrator .footer-zoom-menu,
+html.theme-illustrator .nv-tool-portal-flyout,
+html.theme-illustrator .nv-tool-portal-card,
+html.theme-illustrator .nv-font-picker-popover,
+html.theme-illustrator header [class*="bg-[#2B2B2B]"] {
+  background-color: var(--nv-elevated) !important;
+  border-color: var(--nv-border) !important;
+  color: var(--nv-text-primary) !important;
+}
+
+.ruler-tick-vertical {
+  writing-mode: vertical-rl;
+  transform: rotate(180deg);
+}
+
 /* =========================================================================
    LIGHT STUDIO MODE (html.theme-light)
    Background: #F2F2F2, Panel: #FFFFFF, Text: #252525
@@ -280,6 +308,12 @@ html.theme-light [role="dialog"] > div {
   background-color: var(--nv-light-panel) !important;
   border-color: #D4D4D4 !important;
   color: var(--nv-light-text) !important;
+}
+
+html.theme-light .toolrail-color-footer,
+html.theme-light .toolrail-stroke-cutout {
+  background-color: var(--nv-light-panel) !important;
+  border-color: #D4D4D4 !important;
 }
 
 html.theme-light .controlbar-tabs {
@@ -303,30 +337,105 @@ html.theme-light header button,
 html.theme-light aside button,
 html.theme-light aside label,
 html.theme-light footer,
+html.theme-light footer button,
 html.theme-light [role="dialog"] label,
 html.theme-light [role="dialog"] h2,
 html.theme-light [role="dialog"] p {
   color: var(--nv-light-text);
 }
 
+/* Menus, flyouts, hover cards, contextual task bar & canvas context menu in Light mode */
 html.theme-light header .bg-\[\#23252B\],
+html.theme-light header .bg-\[\#2B2B2B\],
 html.theme-light aside .bg-\[\#23252B\],
-html.theme-light [role="dialog"] .bg-\[\#23252B\] {
+html.theme-light aside .bg-\[\#2B2B2B\],
+html.theme-light aside .bg-\[\#252525\]\/95,
+html.theme-light .nv-tool-portal-flyout,
+html.theme-light .nv-tool-portal-card,
+html.theme-light .nv-font-picker-popover,
+html.theme-light footer .footer-zoom-menu,
+html.theme-light [data-testid="contextual-task-bar"],
+html.theme-light [data-testid="canvas-context-menu"],
+html.theme-light [role="menu"],
+html.theme-light [role="dialog"] .bg-\[\#23252B\],
+html.theme-light [role="dialog"] .bg-\[\#2B2B2B\] {
   background-color: var(--nv-light-panel) !important;
-  border-color: #D4D4D4 !important;
+  border-color: #CCCCCC !important;
   color: var(--nv-light-text) !important;
+}
+
+html.theme-light .nv-font-picker-popover .nv-font-search {
+  background-color: #F5F5F5 !important;
+  border-color: #CCCCCC !important;
+  color: var(--nv-light-text) !important;
+}
+
+html.theme-light .nv-font-picker-popover .nv-font-cat {
+  background-color: #EBEBEB !important;
+  color: #555555 !important;
+}
+
+html.theme-light .nv-font-picker-popover .nv-font-sample {
+  color: #444444 !important;
+}
+
+html.theme-light .nv-font-picker-popover .nv-font-row {
+  color: var(--nv-light-text) !important;
+}
+
+html.theme-light .nv-font-picker-popover .nv-font-row:hover {
+  background-color: rgba(38, 128, 235, 0.14) !important;
+}
+
+html.theme-light .nv-font-picker-popover .nv-font-row-active {
+  background-color: rgba(38, 128, 235, 0.2) !important;
+  color: #1E1E1E !important;
+}
+
+html.theme-light .nv-tool-portal-card .nv-tool-card-title {
+  color: var(--nv-light-text) !important;
+}
+
+html.theme-light .nv-tool-portal-card .nv-tool-card-kbd {
+  background-color: #F2F2F2 !important;
+  border-color: #D4D4D4 !important;
+  color: #B45309 !important;
+}
+
+html.theme-light .nv-tool-portal-card .nv-tool-card-hint {
+  color: #555555 !important;
+}
+
+html.theme-light .nv-tool-portal-flyout button {
+  color: var(--nv-light-text);
+}
+
+html.theme-light .nv-tool-portal-flyout button.bg-\[\#FF9A00\] {
+  color: #1E1E1E !important;
+}
+
+html.theme-light header [class*="bg-[#2B2B2B]"] button:hover,
+html.theme-light header [class*="bg-[#23252B]"] button:hover,
+html.theme-light .nv-tool-portal-flyout button:hover,
+html.theme-light [role="menu"] button:hover,
+html.theme-light [data-testid="canvas-context-menu"] button:hover {
+  background-color: var(--nv-selection) !important;
+  color: #FFFFFF !important;
 }
 
 html.theme-light header .bg-\[\#141518\],
 html.theme-light aside .bg-\[\#141518\],
 html.theme-light footer .bg-\[\#141518\],
+html.theme-light footer .bg-\[\#1E1E1E\],
 html.theme-light .controlbar-shell .bg-\[\#141518\],
+html.theme-light .controlbar-shell .bg-\[\#1E1E1E\],
 html.theme-light [role="dialog"] .bg-\[\#141518\],
 html.theme-light aside input:not([type="color"]):not([type="range"]):not([type="checkbox"]),
 html.theme-light aside select,
 html.theme-light footer select,
 html.theme-light .controlbar-shell input:not([type="color"]),
 html.theme-light .controlbar-shell select,
+html.theme-light [data-testid="contextual-task-bar"] input:not([type="color"]),
 html.theme-light [role="dialog"] input:not([type="color"]):not([type="range"]):not([type="checkbox"]),
 html.theme-light [role="dialog"] select {
   background-color: var(--nv-light-panel) !important;
@@ -337,7 +446,8 @@ html.theme-light [role="dialog"] select {
 html.theme-light header .bg-\[\#25272C\],
 html.theme-light .controlbar-shell .bg-\[\#25272C\],
 html.theme-light aside .bg-\[\#25272C\],
-html.theme-light aside .bg-\[\#2A2D34\] {
+html.theme-light aside .bg-\[\#2A2D34\],
+html.theme-light aside .bg-\[\#323232\] {
   background-color: var(--nv-light-bg) !important;
   border-color: #D4D4D4 !important;
   color: var(--nv-light-text) !important;
@@ -371,4 +481,25 @@ html.theme-light main {
 
 html.theme-light main .bg-\[\#141518\] {
   background-color: #D6D6D6 !important;
+}
+
+/* Light mode Rulers */
+html.theme-light .studio-ruler,
+html.theme-light .studio-ruler-corner {
+  background-color: #EBEBEB !important;
+  border-color: #C8C8C8 !important;
+  color: #555555 !important;
+}
+
+html.theme-light .ruler-artboard-band {
+  background-color: #FFFFFF !important;
+}
+
+html.theme-light .ruler-tick {
+  border-color: #9A9A9A !important;
+  color: #444444 !important;
+}
+
+html.theme-light .ruler-subtick {
+  border-color: #B8B8B8 !important;
 }

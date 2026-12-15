@@ -10,6 +10,7 @@ import { getGlyphAdvanceRatio, getGlyphDefinition } from './glyphOutlines';
 import {
   AnchorPoint,
   FontEntry,
+  ToolId,
   VectorObject,
   VectorPath,
   VectorText,
@@ -216,24 +217,133 @@ function parseSvgPathDataToContours(d: string): AnchorPoint[][] {
   return contours.filter((c) => c.length >= 3);
 }
 
+export const ILLUSTRATOR_FONT_SIZE_PRESETS = [
+  6, 7, 8, 9, 10, 11, 12, 14, 18, 21, 24, 28, 36, 48, 60, 72,
+] as const;
+
+export const FONT_WEIGHT_OPTIONS: Array<{ value: string; label: string }> = [
+  { value: '400', label: 'Regular' },
+  { value: '500', label: 'Medium' },
+  { value: '600', label: 'SemiBold' },
+  { value: '700', label: 'Bold' },
+  { value: '800', label: 'ExtraBold' },
+];
+
+export interface TextCharacterPatch {
+  fontFamily?: string;
+  fontWeight?: string;
+  fontStyle?: 'normal' | 'italic';
+  fontSize?: number;
+  textAlign?: 'left' | 'center' | 'right' | 'justify';
+}
+
+export function isTypeTool(tool: ToolId): boolean {
+  return (
+    tool === 'text' ||
+    tool === 'areaType' ||
+    tool === 'typeOnPath' ||
+    tool === 'verticalType'
+  );
+}
+
 export const DEFAULT_FONT_LIBRARY: FontEntry[] = [
   {
     id: 'font_jakarta',
     family: 'Plus Jakarta Sans',
     category: 'Sans',
-    googleUrl: 'https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:ital,wght@0,400;0,600;0,700;0,800;1,400;1,700&display=swap',
+    googleUrl: 'https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:ital,wght@0,400;0,500;0,600;0,700;0,800;1,400;1,700&display=swap',
   },
   {
     id: 'font_inter',
     family: 'Inter',
     category: 'Sans',
-    googleUrl: 'https://fonts.googleapis.com/css2?family=Inter:ital,wght@0,400;0,600;0,700;0,800;1,400&display=swap',
+    googleUrl: 'https://fonts.googleapis.com/css2?family=Inter:ital,wght@0,400;0,500;0,600;0,700;0,800;1,400;1,700&display=swap',
+  },
+  {
+    id: 'font_roboto',
+    family: 'Roboto',
+    category: 'Sans',
+    googleUrl: 'https://fonts.googleapis.com/css2?family=Roboto:ital,wght@0,400;0,500;0,700;1,400;1,700&display=swap',
+  },
+  {
+    id: 'font_open_sans',
+    family: 'Open Sans',
+    category: 'Sans',
+    googleUrl: 'https://fonts.googleapis.com/css2?family=Open+Sans:ital,wght@0,400;0,500;0,600;0,700;0,800;1,400;1,700&display=swap',
+  },
+  {
+    id: 'font_lato',
+    family: 'Lato',
+    category: 'Sans',
+    googleUrl: 'https://fonts.googleapis.com/css2?family=Lato:ital,wght@0,400;0,700;0,900;1,400;1,700&display=swap',
+  },
+  {
+    id: 'font_poppins',
+    family: 'Poppins',
+    category: 'Sans',
+    googleUrl: 'https://fonts.googleapis.com/css2?family=Poppins:ital,wght@0,400;0,500;0,600;0,700;0,800;1,400;1,700&display=swap',
+  },
+  {
+    id: 'font_montserrat',
+    family: 'Montserrat',
+    category: 'Sans',
+    googleUrl: 'https://fonts.googleapis.com/css2?family=Montserrat:ital,wght@0,400;0,500;0,600;0,700;0,800;1,400;1,700&display=swap',
+  },
+  {
+    id: 'font_dm_sans',
+    family: 'DM Sans',
+    category: 'Sans',
+    googleUrl: 'https://fonts.googleapis.com/css2?family=DM+Sans:ital,wght@0,400;0,500;0,600;0,700;1,400;1,700&display=swap',
+  },
+  {
+    id: 'font_source_sans_3',
+    family: 'Source Sans 3',
+    category: 'Sans',
+    googleUrl: 'https://fonts.googleapis.com/css2?family=Source+Sans+3:ital,wght@0,400;0,500;0,600;0,700;0,800;1,400;1,700&display=swap',
+  },
+  {
+    id: 'font_arial',
+    family: 'Arial',
+    category: 'Sans',
+  },
+  {
+    id: 'font_trebuchet',
+    family: 'Trebuchet MS',
+    category: 'Sans',
   },
   {
     id: 'font_playfair',
     family: 'Playfair Display',
     category: 'Serif',
-    googleUrl: 'https://fonts.googleapis.com/css2?family=Playfair+Display:ital,wght@0,400;0,600;0,700;0,800;1,400&display=swap',
+    googleUrl: 'https://fonts.googleapis.com/css2?family=Playfair+Display:ital,wght@0,400;0,500;0,600;0,700;0,800;1,400;1,700&display=swap',
+  },
+  {
+    id: 'font_merriweather',
+    family: 'Merriweather',
+    category: 'Serif',
+    googleUrl: 'https://fonts.googleapis.com/css2?family=Merriweather:ital,wght@0,400;0,700;1,400;1,700&display=swap',
+  },
+  {
+    id: 'font_lora',
+    family: 'Lora',
+    category: 'Serif',
+    googleUrl: 'https://fonts.googleapis.com/css2?family=Lora:ital,wght@0,400;0,500;0,600;0,700;1,400;1,700&display=swap',
+  },
+  {
+    id: 'font_pt_serif',
+    family: 'PT Serif',
+    category: 'Serif',
+    googleUrl: 'https://fonts.googleapis.com/css2?family=PT+Serif:ital,wght@0,400;0,700;1,400;1,700&display=swap',
+  },
+  {
+    id: 'font_georgia',
+    family: 'Georgia',
+    category: 'Serif',
+  },
+  {
+    id: 'font_times',
+    family: 'Times New Roman',
+    category: 'Serif',
   },
   {
     id: 'font_bebas',
@@ -242,20 +352,22 @@ export const DEFAULT_FONT_LIBRARY: FontEntry[] = [
     googleUrl: 'https://fonts.googleapis.com/css2?family=Bebas+Neue&display=swap',
   },
   {
-    id: 'font_montserrat',
-    family: 'Montserrat',
-    category: 'Sans',
-    googleUrl: 'https://fonts.googleapis.com/css2?family=Montserrat:ital,wght@0,400;0,600;0,700;0,800;1,400&display=swap',
+    id: 'font_oswald',
+    family: 'Oswald',
+    category: 'Display',
+    googleUrl: 'https://fonts.googleapis.com/css2?family=Oswald:wght@400;500;600;700&display=swap',
   },
   {
-    id: 'font_georgia',
-    family: 'Georgia',
-    category: 'Serif',
+    id: 'font_space_grotesk',
+    family: 'Space Grotesk',
+    category: 'Display',
+    googleUrl: 'https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@400;500;600;700&display=swap',
   },
   {
-    id: 'font_courier',
-    family: 'Courier New',
-    category: 'Mono',
+    id: 'font_pacifico',
+    family: 'Pacifico',
+    category: 'Display',
+    googleUrl: 'https://fonts.googleapis.com/css2?family=Pacifico&display=swap',
   },
   {
     id: 'font_impact',
@@ -263,9 +375,21 @@ export const DEFAULT_FONT_LIBRARY: FontEntry[] = [
     category: 'Display',
   },
   {
-    id: 'font_trebuchet',
-    family: 'Trebuchet MS',
-    category: 'Sans',
+    id: 'font_jetbrains_mono',
+    family: 'JetBrains Mono',
+    category: 'Mono',
+    googleUrl: 'https://fonts.googleapis.com/css2?family=JetBrains+Mono:ital,wght@0,400;0,500;0,600;0,700;1,400&display=swap',
+  },
+  {
+    id: 'font_fira_code',
+    family: 'Fira Code',
+    category: 'Mono',
+    googleUrl: 'https://fonts.googleapis.com/css2?family=Fira+Code:wght@400;500;600;700&display=swap',
+  },
+  {
+    id: 'font_courier',
+    family: 'Courier New',
+    category: 'Mono',
   },
 ];
 
@@ -587,7 +711,14 @@ function rotatePtAround(x: number, y: number, cx: number, cy: number, deg: numbe
 export function createTextOnPathFromObject(
   sourceObj: VectorObject,
   initialText = 'Teks Mengikuti Kurva Path',
-  style?: { fill?: string | null; fontFamily?: string; fontSize?: number }
+  style?: {
+    fill?: string | null;
+    fontFamily?: string;
+    fontSize?: number;
+    fontWeight?: string;
+    fontStyle?: 'normal' | 'italic';
+    textAlign?: VectorText['textAlign'];
+  }
 ): VectorText | null {
   if (sourceObj.type === 'text') return null;
   const pathObj = convertObjectToPath(sourceObj);
@@ -622,11 +753,11 @@ export function createTextOnPathFromObject(
     text: initialText,
     fontSize: style?.fontSize ?? 22,
     fontFamily: style?.fontFamily ?? 'Plus Jakarta Sans',
-    fontWeight: '600',
-    fontStyle: 'normal',
+    fontWeight: style?.fontWeight ?? '600',
+    fontStyle: style?.fontStyle ?? 'normal',
     letterSpacing: 1,
     lineHeight: 1.25,
-    textAlign: 'left',
+    textAlign: style?.textAlign ?? 'left',
     textDecoration: 'none',
     openTypeCase: 'normal',
     scaleX: 100,

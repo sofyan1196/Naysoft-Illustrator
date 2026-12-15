@@ -142,6 +142,9 @@ import {
 } from './workspaceStorage';
 import { executeWorkerRequest } from './workerHandler';
 import {
+  DEFAULT_FONT_LIBRARY,
+  FONT_WEIGHT_OPTIONS,
+  ILLUSTRATOR_FONT_SIZE_PRESETS,
   applyOpenTypeCase,
   computePathTextGlyphPlacements,
   computeTextEditOverlayGeometry,
@@ -152,6 +155,7 @@ import {
   findAndReplaceInObjects,
   getThreadedTextDisplayText,
   hitTestTextCharIndex,
+  isTypeTool,
   parseFontBufferInfo,
   wrapAreaTextLines,
 } from './typography';
@@ -277,12 +281,19 @@ import {
   describeSelectionExpandability,
   expandSelectionObjects,
   findNearestSegmentIndexOnPath,
+  generateArcPath,
+  generatePolarGridPaths,
+  generateRectGridPaths,
   ILLUSTRATOR_DEFAULT_FILL,
   ILLUSTRATOR_DEFAULT_STROKE,
   ILLUSTRATOR_DEFAULT_STROKE_WIDTH,
   ILLUSTRATOR_DEFAULT_TEXT_FILL,
+  reflectObjectsAcrossAxis,
   resolveNewTextFill,
   resolveStrokePaint,
+  scaleObjectsAroundPivot,
+  shearObjectsAroundPivot,
+  smoothVectorPath,
 } from './illustratorTools';
 import { DEFAULT_PATTERN_LIBRARY } from './assets';
 
@@ -4091,10 +4102,166 @@ test('Adobe Illustrator defaults, text color resolution, Expand / Create Outline
   assert.equal(clampShapeSides(7), 7);
 });
 
+test('Arc, Rectangular/Polar Grids, Smooth, Reflect, Scale, and Shear Adobe Illustrator tools', () => {
+  // 1. Arc tool generates curved cubic Bezier arc (convex vs concave)
+  const convexArc = generateArcPath(0, 0, 100, 80, { concave: false });
+  const concaveArc = generateArcPath(0, 0, 100, 80, { concave: true });
+  assert.equal(convexArc.type, 'path');
+  assert.equal(convexArc.points.length, 2);
+  assert.ok(convexArc.points[0].handleOut);
+  assert.ok(convexArc.points[1].handleIn);
+  assert.notDeepEqual(convexArc.points[0].handleOut, concaveArc.points[0].handleOut);
 
+  // 2. Rectangular Grid (outer frame + rows-1 + cols-1 dividers)
+  const rectGrid = generateRectGridPaths(10, 20, 200, 120, { rows: 3, cols: 4 });
+  assert.equal(rectGrid.length, 1 + 2 + 3);
+  assert.equal(rectGrid[0].closed, true);
 
+  // 3. Polar Grid (concentric ellipses + radial spokes)
+  const polarGrid = generatePolarGridPaths(200, 200, 100, 80, { rings: 3, radials: 6 });
+  assert.equal(polarGrid.length, 3 + 6);
+  assert.equal(polarGrid.filter((o) => o.type === 'ellipse').length, 3);
+  assert.equal(polarGrid.filter((o) => o.type === 'path').length, 6);
 
+  // 4. Smooth tool simplifies & refits noisy polyline path
+  const noisyPath = {
+    id: 'noisy_1',
+    type: 'path' as const,
+    name: 'Noisy',
+    points: [
+      { x: 0, y: 0 },
+      { x: 25, y: 1 },
+      { x: 50, y: -1 },
+      { x: 75, y: 1 },
+      { x: 100, y: 0 },
+    ],
+    closed: false,
+    fill: null,
+    stroke: '#000000',
+    strokeWidth: 2,
+    opacity: 1,
+    rotation: 0,
+    visible: true,
+    locked: false,
+    layerId: 'l1',
+  };
+  const smoothed = smoothVectorPath(noisyPath, 4);
+  assert.equal(smoothed.type, 'path');
+  if (smoothed.type === 'path') {
+    assert.ok(smoothed.points.length <= noisyPath.points.length);
+  }
 
+  // 5. Reflect across vertical axis (90 deg) through pivot (100, 0)
+  const tri = {
+    id: 'tr_tri',
+    type: 'path' as const,
+    name: 'Triangle',
+    points: [
+      { x: 120, y: 10 },
+      { x: 140, y: 10 },
+      { x: 130, y: 40 },
+    ],
+    closed: true,
+    fill: '#FFFFFF',
+    stroke: '#000000',
+    strokeWidth: 1,
+    opacity: 1,
+    rotation: 0,
+    visible: true,
+    locked: false,
+    layerId: 'l1',
+  };
+  const reflected = reflectObjectsAcrossAxis([tri], ['tr_tri'], { x: 100, y: 0 }, 90);
+  const r0 = reflected[0];
+  assert.equal(r0.type, 'path');
+  if (r0.type === 'path') {
+    assert.equal(r0.points[0].x, 80);
+    assert.equal(r0.points[0].y, 10);
+    assert.equal(r0.points[1].x, 60);
+  }
 
+  // 6. Scale around pivot
+  const scaled = scaleObjectsAroundPivot([tri], ['tr_tri'], 2, 0.5, { x: 100, y: 10 });
+  const s0 = scaled[0];
+  if (s0.type === 'path') {
+    assert.equal(s0.points[0].x, 140);
+    assert.equal(s0.points[2].y, 25);
+  }
 
+  // 7. Shear around pivot
+  const sheared = shearObjectsAroundPivot([tri], ['tr_tri'], 0.5, 0, { x: 100, y: 10 });
+  const sh0 = sheared[0];
+  if (sh0.type === 'path') {
+    assert.equal(sh0.points[2].x, 145);
+    assert.equal(sh0.points[2].y, 40);
+  }
 
+  // 8. All newly added tools resolve valid canvas cursors
+  for (const t of [
+    'addAnchor',
+    'deleteAnchor',
+    'anchorPoint',
+    'verticalType',
+    'arc',
+    'rectGrid',
+    'polarGrid',
+    'smooth',
+    'reflect',
+    'scaleTool',
+    'shear',
+  ] as const) {
+    assert.ok(resolveCanvasToolCursor(t, { spacePressed: false }));
+  }
+});
+
+test('typography: curated font library covers all categories, Illustrator presets, and active style forwarding', () => {
+  assert.ok(DEFAULT_FONT_LIBRARY.length >= 20, 'Curated font library should include rich Illustrator-class choices');
+  const categories = new Set(DEFAULT_FONT_LIBRARY.map((f) => f.category));
+  assert.ok(categories.has('Sans'));
+  assert.ok(categories.has('Serif'));
+  assert.ok(categories.has('Display'));
+  assert.ok(categories.has('Mono'));
+
+  assert.ok(ILLUSTRATOR_FONT_SIZE_PRESETS.includes(12));
+  assert.ok(ILLUSTRATOR_FONT_SIZE_PRESETS.includes(24));
+  assert.ok(ILLUSTRATOR_FONT_SIZE_PRESETS.includes(72));
+  assert.ok(FONT_WEIGHT_OPTIONS.some((w) => w.value === '500' && w.label === 'Medium'));
+
+  assert.equal(isTypeTool('text'), true);
+  assert.equal(isTypeTool('areaType'), true);
+  assert.equal(isTypeTool('typeOnPath'), true);
+  assert.equal(isTypeTool('verticalType'), true);
+  assert.equal(isTypeTool('select'), false);
+
+  const srcRect = {
+    id: 'tp_src',
+    type: 'rect' as const,
+    name: 'Box',
+    x: 20,
+    y: 20,
+    width: 200,
+    height: 100,
+    rx: 0,
+    fill: '#FFFFFF',
+    stroke: '#111827',
+    strokeWidth: 1,
+    opacity: 1,
+    rotation: 0,
+    visible: true,
+    locked: false,
+    layerId: 'l1',
+  };
+  const pathTxt = createTextOnPathFromObject(srcRect, 'Sample Path', {
+    fontFamily: 'Playfair Display',
+    fontSize: 36,
+    fontWeight: '700',
+    fontStyle: 'italic',
+    textAlign: 'center',
+  });
+  assert.ok(pathTxt);
+  assert.equal(pathTxt.fontFamily, 'Playfair Display');
+  assert.equal(pathTxt.fontSize, 36);
+  assert.equal(pathTxt.fontWeight, '700');
+  assert.equal(pathTxt.fontStyle, 'italic');
+  assert.equal(pathTxt.textAlign, 'center');
+});

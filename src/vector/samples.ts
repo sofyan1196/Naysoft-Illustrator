@@ -350,7 +350,7 @@ export const SHOWCASE_ARTWORKS: ShowcaseArtwork[] = [
     id: 'showcase_poster_nusantara',
     title: 'Poster Senja Archipelago',
     category: 'Ilustrasi',
-    author: 'Tim Desain VektorAI',
+    author: 'Tim Desain NAYSOFT VECTA',
     techniques: 'Kurva Bezier · Gradien Linear · Tipografi Poster',
     description:
       'Ilustrasi lanskap senja tropis berlapis dengan siluet pegunungan Bezier, matahari gradien, perahu layar, dan tata letak poster editorial.',
@@ -677,7 +677,7 @@ export const SHOWCASE_ARTWORKS: ShowcaseArtwork[] = [
     id: 'showcase_brand_kopi',
     title: 'Logo & Emblem Kopi Sangrai',
     category: 'Logo & Merek',
-    author: 'Tim Desain VektorAI',
+    author: 'Tim Desain NAYSOFT VECTA',
     techniques: 'Emblem Simetris · Kurva Daun · Tipografi Merek',
     description:
       'Identitas merek roastery bergaya lencana klasik dengan cincin ganda, ikon cangkir & uap kurva Bezier halus, serta tata huruf merek siap cetak.',
@@ -940,7 +940,7 @@ export const SHOWCASE_ARTWORKS: ShowcaseArtwork[] = [
     id: 'showcase_packaging_sticker',
     title: 'Label Kemasan & Stiker CutContour',
     category: 'Kemasan & Cetak',
-    author: 'Tim Prepress VektorAI',
+    author: 'Tim Prepress NAYSOFT VECTA',
     techniques: 'CutContour Spot · Grid Kemasan · Siap Ekspor PDF/X',
     description:
       'Tata letak label kemasan botol minuman botani lengkap dengan garis potong CutContour magenta, segel keamanan, dan komposisi warna siap cetak.',
@@ -1199,7 +1199,7 @@ export const SHOWCASE_ARTWORKS: ShowcaseArtwork[] = [
     id: 'showcase_robot_mascot',
     title: 'Maskot Karakter Robot Studio',
     category: 'Ilustrasi',
-    author: 'Tim Ilustrasi VektorAI',
+    author: 'Tim Ilustrasi NAYSOFT VECTA',
     techniques: 'Geometri Berlapis · Gradien Logam · Drop Shadow',
     description:
       'Ilustrasi karakter maskot vektor dengan kepala visor bercahaya, antena sinyal, badan artikulasi, dan efek bayangan lembut.',
@@ -1527,7 +1527,7 @@ export const SHOWCASE_ARTWORKS: ShowcaseArtwork[] = [
     id: 'showcase_ui_infographic',
     title: 'Infografis & Kartu Metrik UI',
     category: 'UI & Ornamen',
-    author: 'Tim Produk VektorAI',
+    author: 'Tim Produk NAYSOFT VECTA',
     techniques: 'Grid Presisi · Grafik Batang · Kurva Area',
     description:
       'Komponen UI vektor dan kartu infografis analitik dengan grafik batang, kurva tren Bezier, serta tipografi angka tabular.',
@@ -1884,7 +1884,7 @@ export const SHOWCASE_ARTWORKS: ShowcaseArtwork[] = [
     id: 'showcase_batik_ornamen',
     title: 'Mandala & Ornamen Kawung Emas',
     category: 'UI & Ornamen',
-    author: 'Tim Ornamen VektorAI',
+    author: 'Tim Ornamen NAYSOFT VECTA',
     techniques: 'Simetri Radial · Poligon & Bintang · Emas Indigo',
     description:
       'Ornamen geometris simetris terinspirasi motif kawung Nusantara dengan susunan kelopak Bezier, bintang 8-sudut, dan cincin emas.',

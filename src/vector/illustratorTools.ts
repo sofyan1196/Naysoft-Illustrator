@@ -1,10 +1,19 @@
 import { expandPatternFillToObjects, expandSymbolInstance } from './assets';
 import { expandAppearance } from './boolean';
-import { convertObjectToPath, round2 } from './geometry';
 import {
+  convertObjectToPath,
+  getObjectBounds,
+  round2,
+  simplifyPath,
+  translateObject,
+  uid,
+} from './geometry';
+import {
+  AnchorPoint,
   BoundingBox,
   PatternSwatch,
   SymbolDefinition,
+  VectorEllipse,
   VectorObject,
   VectorPath,
 } from './types';
@@ -457,3 +466,508 @@ export function findNearestSegmentIndexOnPath(
 export function clampShapeSides(sides: number): number {
   return Math.max(3, Math.min(24, Math.round(sides)));
 }
+
+export type ReferencePoint9 =
+  | 'nw'
+  | 'n'
+  | 'ne'
+  | 'w'
+  | 'c'
+  | 'e'
+  | 'sw'
+  | 's'
+  | 'se';
+
+export const REFERENCE_POINT_FACTORS: Record<ReferencePoint9, { fx: number; fy: number; label: string }> = {
+  nw: { fx: 0, fy: 0, label: 'Kiri Atas' },
+  n: { fx: 0.5, fy: 0, label: 'Tengah Atas' },
+  ne: { fx: 1, fy: 0, label: 'Kanan Atas' },
+  w: { fx: 0, fy: 0.5, label: 'Kiri Tengah' },
+  c: { fx: 0.5, fy: 0.5, label: 'Pusat (Center)' },
+  e: { fx: 1, fy: 0.5, label: 'Kanan Tengah' },
+  sw: { fx: 0, fy: 1, label: 'Kiri Bawah' },
+  s: { fx: 0.5, fy: 1, label: 'Tengah Bawah' },
+  se: { fx: 1, fy: 1, label: 'Kanan Bawah' },
+};
+
+/**
+ * Returns the `(x, y)` coordinate of the selected 9-point Reference Point on `bounds`.
+ */
+export function getReferencePointCoords(
+  bounds: BoundingBox,
+  ref: ReferencePoint9
+): { x: number; y: number } {
+  const { fx, fy } = REFERENCE_POINT_FACTORS[ref];
+  return {
+    x: round2(bounds.x + bounds.width * fx),
+    y: round2(bounds.y + bounds.height * fy),
+  };
+}
+
+/**
+ * Computes new top-left `BoundingBox` when X, Y, W, or H is edited in the Control Bar
+ * relative to a 9-point Adobe Illustrator Reference Point.
+ * - Changing `x` / `y` moves the box so its reference point sits at `(x, y)`.
+ * - Changing `width` / `height` keeps the reference point pinned in place.
+ */
+export function computeBoundsFromReferenceEdit(
+  current: BoundingBox,
+  ref: ReferencePoint9,
+  patch: { x?: number; y?: number; width?: number; height?: number }
+): BoundingBox {
+  const { fx, fy } = REFERENCE_POINT_FACTORS[ref];
+  const nextW = patch.width !== undefined ? Math.max(2, round2(patch.width)) : current.width;
+  const nextH = patch.height !== undefined ? Math.max(2, round2(patch.height)) : current.height;
+  const anchorX = patch.x !== undefined ? patch.x : current.x + current.width * fx;
+  const anchorY = patch.y !== undefined ? patch.y : current.y + current.height * fy;
+  return {
+    x: round2(anchorX - nextW * fx),
+    y: round2(anchorY - nextH * fy),
+    width: nextW,
+    height: nextH,
+  };
+}
+
+/**
+ * Generates an Adobe Illustrator quadrant Arc cubic Bezier path between (x1, y1) and (x2, y2).
+ */
+export function generateArcPath(
+  x1: number,
+  y1: number,
+  x2: number,
+  y2: number,
+  opts?: {
+    concave?: boolean;
+    layerId?: string;
+    stroke?: string | null;
+    strokeWidth?: number;
+  }
+): VectorPath {
+  const kappa = 0.5522847498;
+  const dx = x2 - x1;
+  const dy = y2 - y1;
+  const concave = Boolean(opts?.concave);
+
+  const p0: AnchorPoint = concave
+    ? {
+        x: round2(x1),
+        y: round2(y1),
+        smooth: false,
+        handleOut: { dx: 0, dy: round2(kappa * dy) },
+      }
+    : {
+        x: round2(x1),
+        y: round2(y1),
+        smooth: false,
+        handleOut: { dx: round2(kappa * dx), dy: 0 },
+      };
+
+  const p1: AnchorPoint = concave
+    ? {
+        x: round2(x2),
+        y: round2(y2),
+        smooth: false,
+        handleIn: { dx: round2(-kappa * dx), dy: 0 },
+      }
+    : {
+        x: round2(x2),
+        y: round2(y2),
+        smooth: false,
+        handleIn: { dx: 0, dy: round2(-kappa * dy) },
+      };
+
+  return {
+    id: uid('arc'),
+    type: 'path',
+    name: 'Arc',
+    points: [p0, p1],
+    closed: false,
+    fill: null,
+    stroke: opts?.stroke ?? ILLUSTRATOR_DEFAULT_STROKE,
+    strokeWidth: Math.max(ILLUSTRATOR_DEFAULT_STROKE_WIDTH, opts?.strokeWidth ?? 1.5),
+    strokeCap: 'round',
+    strokeJoin: 'round',
+    opacity: 1,
+    rotation: 0,
+    visible: true,
+    locked: false,
+    layerId: opts?.layerId ?? 'layer_1',
+  };
+}
+
+/**
+ * Generates an Adobe Illustrator Rectangular Grid (outer frame + internal horizontal/vertical dividers).
+ */
+export function generateRectGridPaths(
+  x: number,
+  y: number,
+  width: number,
+  height: number,
+  opts?: {
+    rows?: number;
+    cols?: number;
+    layerId?: string;
+    stroke?: string | null;
+    strokeWidth?: number;
+  }
+): VectorPath[] {
+  const w = Math.max(8, width);
+  const h = Math.max(8, height);
+  const rows = Math.max(1, Math.min(24, Math.round(opts?.rows ?? 4)));
+  const cols = Math.max(1, Math.min(24, Math.round(opts?.cols ?? 4)));
+  const stroke = opts?.stroke ?? ILLUSTRATOR_DEFAULT_STROKE;
+  const strokeWidth = Math.max(ILLUSTRATOR_DEFAULT_STROKE_WIDTH, opts?.strokeWidth ?? 1);
+  const layerId = opts?.layerId ?? 'layer_1';
+
+  const makeLine = (name: string, x1: number, y1: number, x2: number, y2: number, closed = false): VectorPath => ({
+    id: uid('rgrid'),
+    type: 'path',
+    name,
+    points: [
+      { x: round2(x1), y: round2(y1), smooth: false },
+      { x: round2(x2), y: round2(y2), smooth: false },
+    ],
+    closed,
+    fill: null,
+    stroke,
+    strokeWidth,
+    opacity: 1,
+    rotation: 0,
+    visible: true,
+    locked: false,
+    layerId,
+  });
+
+  const outer: VectorPath = {
+    id: uid('rgrid'),
+    type: 'path',
+    name: 'Rectangular Grid Frame',
+    points: [
+      { x: round2(x), y: round2(y), smooth: false },
+      { x: round2(x + w), y: round2(y), smooth: false },
+      { x: round2(x + w), y: round2(y + h), smooth: false },
+      { x: round2(x), y: round2(y + h), smooth: false },
+    ],
+    closed: true,
+    fill: null,
+    stroke,
+    strokeWidth,
+    opacity: 1,
+    rotation: 0,
+    visible: true,
+    locked: false,
+    layerId,
+  };
+
+  const parts: VectorPath[] = [outer];
+  for (let r = 1; r < rows; r++) {
+    const py = y + (h * r) / rows;
+    parts.push(makeLine(`Grid Row ${r}`, x, py, x + w, py));
+  }
+  for (let c = 1; c < cols; c++) {
+    const px = x + (w * c) / cols;
+    parts.push(makeLine(`Grid Col ${c}`, px, y, px, y + h));
+  }
+  return parts;
+}
+
+/**
+ * Generates an Adobe Illustrator Polar Grid (concentric ellipses + radial spokes).
+ */
+export function generatePolarGridPaths(
+  cx: number,
+  cy: number,
+  rx: number,
+  ry: number,
+  opts?: {
+    rings?: number;
+    radials?: number;
+    layerId?: string;
+    stroke?: string | null;
+    strokeWidth?: number;
+  }
+): Array<VectorEllipse | VectorPath> {
+  const safeRx = Math.max(8, rx);
+  const safeRy = Math.max(8, ry);
+  const rings = Math.max(1, Math.min(20, Math.round(opts?.rings ?? 4)));
+  const radials = Math.max(0, Math.min(36, Math.round(opts?.radials ?? 8)));
+  const stroke = opts?.stroke ?? ILLUSTRATOR_DEFAULT_STROKE;
+  const strokeWidth = Math.max(ILLUSTRATOR_DEFAULT_STROKE_WIDTH, opts?.strokeWidth ?? 1);
+  const layerId = opts?.layerId ?? 'layer_1';
+
+  const result: Array<VectorEllipse | VectorPath> = [];
+  for (let i = 1; i <= rings; i++) {
+    const t = i / rings;
+    result.push({
+      id: uid('pgrid'),
+      type: 'ellipse',
+      name: `Polar Ring ${i}`,
+      cx: round2(cx),
+      cy: round2(cy),
+      rx: round2(safeRx * t),
+      ry: round2(safeRy * t),
+      fill: null,
+      stroke,
+      strokeWidth,
+      opacity: 1,
+      rotation: 0,
+      visible: true,
+      locked: false,
+      layerId,
+    });
+  }
+  for (let j = 0; j < radials; j++) {
+    const ang = (j * Math.PI * 2) / radials;
+    result.push({
+      id: uid('pgrid'),
+      type: 'path',
+      name: `Polar Spoke ${j + 1}`,
+      points: [
+        { x: round2(cx), y: round2(cy), smooth: false },
+        { x: round2(cx + Math.cos(ang) * safeRx), y: round2(cy + Math.sin(ang) * safeRy), smooth: false },
+      ],
+      closed: false,
+      fill: null,
+      stroke,
+      strokeWidth,
+      opacity: 1,
+      rotation: 0,
+      visible: true,
+      locked: false,
+      layerId,
+    });
+  }
+  return result;
+}
+
+/**
+ * Smooths a path's anchor geometry using Ramer-Douglas-Peucker + cubic smooth tangent refitting (Smooth Tool).
+ */
+export function smoothVectorPath(obj: VectorObject, tolerance = 5): VectorObject {
+  if (obj.type === 'text' || obj.type === 'image' || obj.type === 'symbol') return obj;
+  const asPath = obj.type === 'path' ? obj : convertObjectToPath(obj);
+  return simplifyPath(asPath, tolerance);
+}
+
+/**
+ * Reflects objects across a line passing through `pivot` at `axisAngleDeg` (Reflect Tool `O`).
+ */
+export function reflectObjectsAcrossAxis(
+  objects: VectorObject[],
+  targetIds: string[],
+  pivot: { x: number; y: number },
+  axisAngleDeg: number,
+  isLockedFn?: (obj: VectorObject) => boolean
+): VectorObject[] {
+  const idSet = new Set(targetIds);
+  const rad2 = (2 * axisAngleDeg * Math.PI) / 180;
+  const cos2 = Math.cos(rad2);
+  const sin2 = Math.sin(rad2);
+
+  const mirrorPt = (x: number, y: number) => {
+    const dx = x - pivot.x;
+    const dy = y - pivot.y;
+    return {
+      x: round2(pivot.x + dx * cos2 + dy * sin2),
+      y: round2(pivot.y + dx * sin2 - dy * cos2),
+    };
+  };
+
+  const mirrorVec = (dx: number, dy: number) => ({
+    dx: round2(dx * cos2 + dy * sin2),
+    dy: round2(dx * sin2 - dy * cos2),
+  });
+
+  return objects.map((obj) => {
+    if (!idSet.has(obj.id) || (isLockedFn && isLockedFn(obj))) return obj;
+
+    if (obj.type === 'path') {
+      const mirrorRing = (pts: AnchorPoint[]) =>
+        pts.map((p) => {
+          const mp = mirrorPt(p.x, p.y);
+          return {
+            ...p,
+            x: mp.x,
+            y: mp.y,
+            handleIn: p.handleIn ? mirrorVec(p.handleIn.dx, p.handleIn.dy) : undefined,
+            handleOut: p.handleOut ? mirrorVec(p.handleOut.dx, p.handleOut.dy) : undefined,
+          };
+        });
+      const nextRot = obj.rotation ? round2((((2 * axisAngleDeg - obj.rotation) % 360) + 360) % 360) : 0;
+      return {
+        ...obj,
+        rotation: nextRot,
+        points: mirrorRing(obj.points),
+        holes: obj.holes?.map(mirrorRing),
+      };
+    }
+
+    const b = getObjectBounds(obj);
+    const ocx = b.x + b.width / 2;
+    const ocy = b.y + b.height / 2;
+    const nCenter = mirrorPt(ocx, ocy);
+    const moved = translateObject(obj, nCenter.x - ocx, nCenter.y - ocy);
+    const nextRot = round2((((2 * axisAngleDeg - (moved.rotation ?? 0)) % 360) + 360) % 360);
+    return {
+      ...moved,
+      rotation: nextRot,
+    };
+  });
+}
+
+/**
+ * Scales objects relative to an arbitrary `pivot` by factors `(sx, sy)` (Scale Tool).
+ */
+export function scaleObjectsAroundPivot(
+  objects: VectorObject[],
+  targetIds: string[],
+  sx: number,
+  sy: number,
+  pivot: { x: number; y: number },
+  isLockedFn?: (obj: VectorObject) => boolean
+): VectorObject[] {
+  const idSet = new Set(targetIds);
+  const absSx = Math.max(0.05, Math.abs(sx));
+  const absSy = Math.max(0.05, Math.abs(sy));
+  const mapPt = (x: number, y: number) => ({
+    x: round2(pivot.x + (x - pivot.x) * sx),
+    y: round2(pivot.y + (y - pivot.y) * sy),
+  });
+
+  return objects.map((obj) => {
+    if (!idSet.has(obj.id) || (isLockedFn && isLockedFn(obj))) return obj;
+
+    if (obj.type === 'path') {
+      const scaleRing = (pts: AnchorPoint[]) =>
+        pts.map((p) => {
+          const mp = mapPt(p.x, p.y);
+          return {
+            ...p,
+            x: mp.x,
+            y: mp.y,
+            handleIn: p.handleIn
+              ? { dx: round2(p.handleIn.dx * sx), dy: round2(p.handleIn.dy * sy) }
+              : undefined,
+            handleOut: p.handleOut
+              ? { dx: round2(p.handleOut.dx * sx), dy: round2(p.handleOut.dy * sy) }
+              : undefined,
+          };
+        });
+      return {
+        ...obj,
+        points: scaleRing(obj.points),
+        holes: obj.holes?.map(scaleRing),
+      };
+    }
+
+    if (obj.type === 'rect' || obj.type === 'image' || obj.type === 'symbol') {
+      const p0 = mapPt(obj.x, obj.y);
+      const p1 = mapPt(obj.x + obj.width, obj.y + obj.height);
+      return {
+        ...obj,
+        x: Math.min(p0.x, p1.x),
+        y: Math.min(p0.y, p1.y),
+        width: Math.max(2, round2(obj.width * absSx)),
+        height: Math.max(2, round2(obj.height * absSy)),
+      };
+    }
+
+    if (obj.type === 'ellipse') {
+      const nc = mapPt(obj.cx, obj.cy);
+      return {
+        ...obj,
+        cx: nc.x,
+        cy: nc.y,
+        rx: Math.max(1, round2(obj.rx * absSx)),
+        ry: Math.max(1, round2(obj.ry * absSy)),
+      };
+    }
+
+    if (obj.type === 'polygon') {
+      const nc = mapPt(obj.cx, obj.cy);
+      const avg = (absSx + absSy) / 2;
+      return {
+        ...obj,
+        cx: nc.x,
+        cy: nc.y,
+        radius: Math.max(4, round2(obj.radius * avg)),
+        innerRadius: obj.innerRadius ? Math.max(2, round2(obj.innerRadius * avg)) : undefined,
+      };
+    }
+
+    const nc = mapPt(obj.x, obj.y);
+    return {
+      ...obj,
+      x: nc.x,
+      y: nc.y,
+      fontSize: Math.max(8, round2(obj.fontSize * absSy)),
+    };
+  });
+}
+
+/**
+ * Shears (skews) objects around an arbitrary `pivot` by horizontal/vertical shear factors `(shX, shY)` (Shear Tool).
+ */
+export function shearObjectsAroundPivot(
+  objects: VectorObject[],
+  targetIds: string[],
+  shX: number,
+  shY: number,
+  pivot: { x: number; y: number },
+  isLockedFn?: (obj: VectorObject) => boolean
+): VectorObject[] {
+  const idSet = new Set(targetIds);
+  const clampedX = Math.max(-3, Math.min(3, shX));
+  const clampedY = Math.max(-3, Math.min(3, shY));
+
+  const shearPt = (x: number, y: number) => {
+    const dx = x - pivot.x;
+    const dy = y - pivot.y;
+    return {
+      x: round2(pivot.x + dx + dy * clampedX),
+      y: round2(pivot.y + dy + dx * clampedY),
+    };
+  };
+
+  const shearVec = (dx: number, dy: number) => ({
+    dx: round2(dx + dy * clampedX),
+    dy: round2(dy + dx * clampedY),
+  });
+
+  return objects.map((obj) => {
+    if (!idSet.has(obj.id) || (isLockedFn && isLockedFn(obj))) return obj;
+    if (obj.type === 'image' || obj.type === 'symbol') {
+      const b = getObjectBounds(obj);
+      const ocx = b.x + b.width / 2;
+      const ocy = b.y + b.height / 2;
+      const nc = shearPt(ocx, ocy);
+      const deltaAngle = round2((Math.atan2(clampedY, 1) * 180) / Math.PI);
+      const moved = translateObject(obj, nc.x - ocx, nc.y - ocy);
+      return { ...moved, rotation: round2((moved.rotation ?? 0) + deltaAngle) };
+    }
+    if (obj.type === 'text') {
+      const nc = shearPt(obj.x, obj.y);
+      const skewDeg = round2((Math.atan(clampedX) * 180) / Math.PI);
+      return { ...obj, x: nc.x, y: nc.y, rotation: round2((obj.rotation ?? 0) + skewDeg) };
+    }
+    const asPath = obj.type === 'path' ? obj : convertObjectToPath(obj);
+    const shearRing = (pts: AnchorPoint[]) =>
+      pts.map((p) => {
+        const mp = shearPt(p.x, p.y);
+        return {
+          ...p,
+          x: mp.x,
+          y: mp.y,
+          handleIn: p.handleIn ? shearVec(p.handleIn.dx, p.handleIn.dy) : undefined,
+          handleOut: p.handleOut ? shearVec(p.handleOut.dx, p.handleOut.dy) : undefined,
+        };
+      });
+    return {
+      ...asPath,
+      points: shearRing(asPath.points),
+      holes: asPath.holes?.map(shearRing),
+    };
+  });
+}
+
+

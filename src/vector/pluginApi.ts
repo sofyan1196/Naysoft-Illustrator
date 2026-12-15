@@ -93,7 +93,7 @@ export interface PluginExecutionResult {
 
 const PLUGINS_STORAGE_KEY = 'vektorai_plugins_v1';
 
-export const SAMPLE_CUSTOM_PLUGIN_CODE = `// Contoh Plugin Kustom VektorAI Studio
+export const SAMPLE_CUSTOM_PLUGIN_CODE = `// Contoh Plugin Kustom NAYSOFT VECTA
 // Objek global 'api' tersedia otomatis.
 const sel = api.getSelectedObjects();
 const targets = sel.length > 0 ? sel : api.getObjects();
@@ -125,7 +125,7 @@ export const BUILTIN_PLUGINS: VektorPluginManifest[] = [
     id: 'builtin_palette_legend',
     name: 'Kartu Legenda Palet Warna (HEX + CMYK)',
     version: '1.0.0',
-    author: 'VektorAI Studio',
+    author: 'NAYSOFT VECTA',
     category: 'Warna & Swatch',
     builtin: true,
     description: 'Mengumpulkan seluruh warna fill/stroke unik lalu membuat kartu spesifikasi HEX & CMYK.',
@@ -167,7 +167,7 @@ if (picked.length === 0) {
     id: 'builtin_serial_tickets',
     name: 'Generator Nomor Seri & Tiket (2×4)',
     version: '1.0.0',
-    author: 'VektorAI Studio',
+    author: 'NAYSOFT VECTA',
     category: 'Otomasi',
     builtin: true,
     description: 'Menggandakan template terpilih menjadi grid 2×4 tiket/voucher bernomor urut (#001–#008).',
@@ -214,7 +214,7 @@ if (selIds.length === 0) {
     id: 'builtin_sticker_batch',
     name: 'Paket Produksi Stiker (CutContour + 2×3)',
     version: '1.0.0',
-    author: 'VektorAI Studio',
+    author: 'NAYSOFT VECTA',
     category: 'Produksi',
     builtin: true,
     description: 'Membuat CutContour 2.5 mm overprint di sekitar stiker lalu menyusunnya 2×3 siap potong.',
@@ -233,7 +233,7 @@ if (selIds.length === 0) {
     id: 'builtin_spec_callout',
     name: 'Stempel Dimensi & Spesifikasi Teknis',
     version: '1.0.0',
-    author: 'VektorAI Studio',
+    author: 'NAYSOFT VECTA',
     category: 'Produksi',
     builtin: true,
     description: 'Menambahkan garis ukur & label dimensi Lebar × Tinggi tepat di bawah objek terpilih.',
@@ -270,7 +270,7 @@ export const MARKETPLACE_PLUGINS: VektorPluginManifest[] = [
     id: 'mkt_isometric_grid',
     name: 'Grid Isometrik 30° Otomatis',
     version: '1.1.0',
-    author: 'Komunitas VektorAI',
+    author: 'Komunitas NAYSOFT VECTA',
     category: 'Otomasi',
     description: 'Menghasilkan kisi panduan isometrik 30° pada artboard aktif untuk desain ikon & kemasan 3D.',
     code: `const ab = api.getArtboard();

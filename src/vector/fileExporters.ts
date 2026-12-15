@@ -1800,7 +1800,7 @@ function buildPdfDocument(
   if (pdfxStandard) {
     const escStr = (s: string) => s.replace(/\\/g, '\\\\').replace(/\(/g, '\\(').replace(/\)/g, '\\)');
     infoObjNum = collector.allocAscii(
-      `<< /Title (${escStr(doc.title)}) /Creator (VektorAI Studio) /Producer (VektorAI Studio PDF/X Engine) /GTS_PDFXVersion (${pdfxStandard}) /Trapped /False >>`
+      `<< /Title (${escStr(doc.title)}) /Creator (NAYSOFT VECTA) /Producer (NAYSOFT VECTA PDF/X Engine) /GTS_PDFXVersion (${pdfxStandard}) /Trapped /False >>`
     );
     outputIntentClause = ` /OutputIntents [<< /Type /OutputIntent /S /GTS_PDFX /OutputConditionIdentifier (${escStr(icc.name)}) /Info (${escStr(icc.name)} - ${icc.colorSpace}) /RegistryName (http://www.color.org) >>]`;
   }
@@ -1835,7 +1835,7 @@ function buildPdfDocument(
   };
 
   pushText(
-    `%PDF-1.4\n%Adobe Illustrator Compatible Document (VektorAI Studio${pdfxStandard ? ` ${pdfxStandard}` : ''})\n`
+    `%PDF-1.4\n%Adobe Illustrator Compatible Document (NAYSOFT VECTA${pdfxStandard ? ` ${pdfxStandard}` : ''})\n`
   );
 
   const offsets = new Map<number, number>();
@@ -2225,8 +2225,8 @@ export function exportToEps(doc: VectorDocument, options: PrintExportOptions = {
     '%!PS-Adobe-3.0 EPSF-3.0',
     `%%BoundingBox: ${Math.floor(minX)} ${Math.floor(minY)} ${Math.ceil(maxX)} ${Math.ceil(maxY)}`,
     `%%HiResBoundingBox: ${minX} ${minY} ${maxX} ${maxY}`,
-    '%%Creator: VektorAI Studio',
-    `%%Title: ${escapePsString(doc.title || 'VektorAI Export')}`,
+    '%%Creator: NAYSOFT VECTA',
+    `%%Title: ${escapePsString(doc.title || 'NAYSOFT VECTA Export')}`,
     '%%LanguageLevel: 2',
     '%%Pages: 1',
     '%%EndComments',

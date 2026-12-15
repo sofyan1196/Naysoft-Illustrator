@@ -402,7 +402,7 @@ export const TopBar: React.FC<TopBarProps> = ({
               File
             </button>
             {openMenu === 'file' && (
-              <div className="absolute left-0 top-full mt-1 w-56 bg-[#23252B] border border-[#32353D] rounded-lg shadow-xl py-1.5 z-50">
+              <div className="absolute left-0 top-full mt-1 w-56 bg-[#2B2B2B] border border-[#454545] rounded-lg shadow-xl py-1.5 z-50">
                 <button
                   type="button"
                   onClick={() => {
@@ -600,14 +600,14 @@ export const TopBar: React.FC<TopBarProps> = ({
             <button
               type="button"
               onClick={() => setOpenMenu(openMenu === 'edit' ? null : 'edit')}
-              className={`px-2 py-1 rounded hover:bg-[#2A2D34] transition-colors whitespace-nowrap ${
-                openMenu === 'edit' ? 'bg-[#2A2D34] text-white' : ''
+              className={`px-2 py-1 rounded hover:bg-[#323232] transition-colors whitespace-nowrap shrink-0 ${
+                openMenu === 'edit' ? 'bg-[#323232] text-[#FF9A00]' : ''
               }`}
             >
               Edit
             </button>
             {openMenu === 'edit' && (
-              <div className="absolute left-0 top-full mt-1 w-48 bg-[#23252B] border border-[#32353D] rounded-lg shadow-xl py-1.5 z-50">
+              <div className="absolute left-0 top-full mt-1 w-48 bg-[#2B2B2B] border border-[#454545] rounded-lg shadow-xl py-1.5 z-50">
                 <button
                   type="button"
                   disabled={!canUndo}
@@ -2327,7 +2327,7 @@ export const TopBar: React.FC<TopBarProps> = ({
             title="Undo (Ctrl+Z)"
             disabled={!canUndo}
             onClick={onUndo}
-            className="p-1.5 rounded text-[#D1D5DB] hover:bg-[#2A2D34] disabled:opacity-35 transition-colors"
+            className="p-1.5 rounded text-[#D1D5DB] hover:bg-[#323232] disabled:opacity-35 transition-colors"
           >
             <Undo2 className="w-4 h-4" />
           </button>
@@ -2337,7 +2337,7 @@ export const TopBar: React.FC<TopBarProps> = ({
             title="Redo (Ctrl+Y)"
             disabled={!canRedo}
             onClick={onRedo}
-            className="p-1.5 rounded text-[#D1D5DB] hover:bg-[#2A2D34] disabled:opacity-35 transition-colors"
+            className="p-1.5 rounded text-[#D1D5DB] hover:bg-[#323232] disabled:opacity-35 transition-colors"
           >
             <Redo2 className="w-4 h-4" />
           </button>

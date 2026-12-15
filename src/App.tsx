@@ -1,5 +1,17 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { User } from 'firebase/auth';
+import {
+  ChevronDown,
+  ChevronLeft,
+  ChevronRight,
+  ChevronsLeft,
+  ChevronsRight,
+  Layers2,
+  Palette,
+  PanelRightOpen,
+  SlidersHorizontal,
+  Stamp,
+} from 'lucide-react';
 import { ArtboardCanvas } from './components/ArtboardCanvas';
 import { CloudCollabModal, CloudCollabTab } from './components/CloudCollabModal';
 import { ControlBar } from './components/ControlBar';
@@ -237,6 +249,7 @@ import {
 } from './vector/types';
 import {
   DEFAULT_FONT_LIBRARY,
+  TextCharacterPatch,
   convertTextToOutlines,
   ensureGoogleFontStylesheet,
   findAndReplaceInObjects,
@@ -287,8 +300,12 @@ const TOOL_LABELS: Record<ToolId, string> = {
   lasso: 'Lasso Tool (Q) — Seret bebas mengelilingi objek untuk multi-pilih',
   magicWand: 'Magic Wand Tool (Y) — Klik objek untuk memilih semua objek dengan warna serupa',
   pen: 'Pen Tool (P) — Klik untuk titik sudut, seret untuk kurva Bezier halus',
-  curvature: 'Curvature Tool (Shift+C) — Klik titik berturut-turut untuk membentuk kurva halus otomatis',
+  addAnchor: 'Add Anchor Point Tool (+) — Klik pada segmen path untuk menambahkan titik anchor',
+  deleteAnchor: 'Delete Anchor Point Tool (-) — Klik pada titik anchor untuk menghapusnya',
+  anchorPoint: 'Anchor Point Tool (Shift+C) — Klik ubah ke sudut, seret sudut tarik handle, seret handle pecah sudut',
+  curvature: 'Curvature Tool (Shift+~) — Klik titik berturut-turut untuk membentuk kurva halus otomatis',
   pencil: 'Pencil Tool (N) — Gambar bebas untuk membuat kurva vektor halus otomatis',
+  smooth: 'Smooth Tool (Shift+V) — Seret sepanjang path terseleksi untuk menghaluskan kurva & mengurangi titik',
   brush: 'Brush Tool (B) — Gambar sapuan Brush Kaligrafi, Art Brush, Pattern, atau Scatter vektor',
   blobBrush: 'Blob Brush (Shift+B) — Gambar sapuan isi tertutup dan gabungkan otomatis dengan warna fill yang sama',
   scissors: 'Scissors Tool (C) — Klik segmen garis pada path untuk memotongnya menjadi dua',
@@ -299,21 +316,28 @@ const TOOL_LABELS: Record<ToolId, string> = {
   width: 'Width Tool (Shift+W) — Klik & seret garis untuk mengubah ketebalan stroke (Alt+Seret asimetris)',
   blend: 'Blend Tool (W) — Klik objek pertama lalu objek kedua untuk membuat transisi Live Blend',
   rotate: 'Rotate Tool (R) — Klik untuk atur pivot, seret untuk putar (Shift 45°, Alt+Seret salin, klik 2× dialog)',
+  reflect: 'Reflect Tool (O) — Klik untuk atur pivot, seret sumbu untuk cerminkan objek (Alt+Seret salin)',
+  scaleTool: 'Scale Tool (Shift+K) — Klik untuk atur pivot, seret untuk skala dari pivot (Shift proporsional, Alt salin)',
+  shear: 'Shear Tool (Shift+Q) — Klik untuk atur pivot, seret untuk memiringkan/skew objek (Alt salin)',
   freeTransform: 'Free Transform Tool (E) — Seret sudut/sisi untuk Distort, Perspective, atau Shear langsung',
   liquify: 'Liquify Tool (Shift+R) — Sapukan kuas Warp, Twirl, Pucker, Bloat, Scallop, Crystallize, atau Wrinkle',
   gradientMesh: 'Gradient Mesh Tool (Shift+U) — Klik objek atau seret titik mesh untuk gradasi warna 2D',
   line: 'Line Segment Tool (\\) — Seret untuk membuat garis lurus',
+  arc: 'Arc Tool (Shift+J) — Seret untuk kurva busur (tahan Alt untuk balik arah lengkungan)',
   rect: 'Rectangle Tool (M) — Seret untuk membuat persegi atau kotak',
   roundedRect: 'Rounded Rectangle Tool (Shift+N) — Seret untuk membuat kotak bersudut membulat',
   ellipse: 'Ellipse Tool (L) — Seret untuk membuat lingkaran atau elips',
   polygon: 'Polygon Tool (G) — Seret untuk membuat segienam',
   star: 'Star Tool (S) — Seret untuk membuat bentuk bintang',
   spiral: 'Spiral Tool (Shift+P) — Seret dari pusat keluar untuk menggambar kurva spiral vektor',
+  rectGrid: 'Rectangular Grid Tool (Shift+G) — Seret untuk membuat grid baris & kolom vektor',
+  polarGrid: 'Polar Grid Tool (Shift+Y) — Seret untuk membuat lingkaran konsentris & garis radial polar',
   symbolSprayer: 'Symbol Sprayer Tool (Shift+S) — Klik atau seret pada kanvas untuk menyemprot instance simbol',
   measure: 'Measure & Dimension Tool (Shift+D) — Seret untuk mengukur jarak presisi & buat garis dimensi CAD',
   text: 'Type Tool (T) — Klik pada kanvas untuk menulis teks vektor',
   areaType: 'Area Type Tool — Seret kotak bingkai untuk membuat teks paragraf yang membungkus otomatis',
   typeOnPath: 'Type on Path Tool (Shift+T) — Klik bentuk atau kurva vektor untuk menempelkan teks mengikuti garis path',
+  verticalType: 'Vertical Type Tool (Shift+I) — Klik pada kanvas untuk menulis teks vertikal ke bawah',
   gradient: 'Gradient Tool (U) — Seret pada objek atau atur titik sudut gradien langsung',
   eyedropper: 'Eyedropper Tool (I) — Klik objek untuk menyalin warna & gaya',
   artboard: 'Artboard Tool (Shift+O) — Klik/seret artboard atau gambar artboard baru',
@@ -550,6 +574,26 @@ export default function App() {
     [customFonts]
   );
 
+  const [activeFontFamily, setActiveFontFamily] = useState<string>('Plus Jakarta Sans');
+  const [activeFontWeight, setActiveFontWeight] = useState<string>('600');
+  const [activeFontStyle, setActiveFontStyle] = useState<'normal' | 'italic'>('normal');
+  const [activeFontSize, setActiveFontSize] = useState<number>(28);
+  const [activeTextAlign, setActiveTextAlign] = useState<'left' | 'center' | 'right' | 'justify'>('left');
+  const [recentFontFamilies, setRecentFontFamilies] = useState<string[]>(() => {
+    try {
+      const raw = localStorage.getItem('naysoft_vecta_recent_fonts_v1');
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (Array.isArray(parsed)) {
+          return parsed.filter((v): v is string => typeof v === 'string').slice(0, 6);
+        }
+      }
+    } catch {
+      // Ignore storage error
+    }
+    return ['Plus Jakarta Sans', 'Inter', 'Playfair Display', 'Bebas Neue'];
+  });
+
   const [zoom, setZoom] = useState<number>(0.85);
   const [pan, setPan] = useState<{ x: number; y: number }>({ x: 80, y: 40 });
   const [showGrid, setShowGrid] = useState<boolean>(false);
@@ -579,6 +623,12 @@ export default function App() {
   const [inspectorWidth, setInspectorWidth] = useState<number>(296);
   const [inspectorCollapsed, setInspectorCollapsed] = useState<boolean>(false);
   const [inspectorTab, setInspectorTab] = useState<'properties' | 'layers' | 'swatches' | 'assets'>('properties');
+  const [footerZoomOpen, setFooterZoomOpen] = useState<boolean>(false);
+  const footerZoomRef = useRef<HTMLDivElement | null>(null);
+  const inspectorCollapsedRef = useRef(inspectorCollapsed);
+  inspectorCollapsedRef.current = inspectorCollapsed;
+  const inspectorWidthRef = useRef(inspectorWidth);
+  inspectorWidthRef.current = inspectorWidth;
   const [themeMode, setThemeMode] = useState<'illustrator' | 'dark' | 'light'>(() => {
     try {
       const saved = localStorage.getItem('vektorai_theme_v2');
@@ -962,7 +1012,7 @@ export default function App() {
     const targetAb = ab ?? artboardRef.current;
     const isDesktop = window.innerWidth >= 1024;
     const toolRailW = window.innerWidth >= 640 ? 68 : 48;
-    const inspectorW = isDesktop ? 288 : 0;
+    const inspectorW = isDesktop ? (inspectorCollapsedRef.current ? 40 : inspectorWidthRef.current) : 0;
     const rulerOffset = 20;
     const topChromeH = window.innerWidth >= 768 ? 116 : 80;
     const availW = Math.max(200, window.innerWidth - toolRailW - inspectorW - rulerOffset - 56);
@@ -984,6 +1034,17 @@ export default function App() {
     return () => window.removeEventListener('resize', onResize);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [fitArtboard]);
+
+  useEffect(() => {
+    if (!footerZoomOpen) return;
+    const onDown = (ev: MouseEvent) => {
+      if (footerZoomRef.current && !footerZoomRef.current.contains(ev.target as Node)) {
+        setFooterZoomOpen(false);
+      }
+    };
+    window.addEventListener('mousedown', onDown);
+    return () => window.removeEventListener('mousedown', onDown);
+  }, [footerZoomOpen]);
 
   // IndexedDB crash-guard lifecycle & workspace hydration
   useEffect(() => {
@@ -1810,7 +1871,7 @@ export default function App() {
   }, [selectedIds]);
 
   useEffect(() => {
-    if (activeTool !== 'rotate' && !rotateModalOpen) {
+    if (!['rotate', 'reflect', 'scaleTool', 'shear'].includes(activeTool) && !rotateModalOpen) {
       setRotatePivot(null);
     }
   }, [activeTool, rotateModalOpen]);
@@ -4352,6 +4413,8 @@ export default function App() {
       if (k === 'x') {
         if (e.shiftKey) handleSwapFillStroke();
         else setActiveColorTarget((t) => (t === 'fill' ? 'stroke' : 'fill'));
+      } else if (e.key === '+' && !meta) {
+        setActiveTool('addAnchor');
       } else if ((e.key === '~' || e.key === '`') && e.shiftKey) {
         setActiveTool('curvature');
       } else if (k === 'd') {
@@ -4417,6 +4480,62 @@ export default function App() {
   const selectedObjects = useMemo(
     () => doc.objects.filter((o) => selectedIds.includes(o.id)),
     [doc.objects, selectedIds]
+  );
+
+  useEffect(() => {
+    if (selectedObjects.length === 1 && selectedObjects[0].type === 'text') {
+      const txt = selectedObjects[0];
+      setActiveFontFamily(txt.fontFamily);
+      setActiveFontWeight(txt.fontWeight || '600');
+      setActiveFontStyle(txt.fontStyle ?? 'normal');
+      setActiveFontSize(txt.fontSize);
+      setActiveTextAlign(txt.textAlign ?? 'left');
+    }
+  }, [selectedObjects]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem('naysoft_vecta_recent_fonts_v1', JSON.stringify(recentFontFamilies));
+    } catch {
+      // Ignore storage errors
+    }
+  }, [recentFontFamilies]);
+
+  const handleChangeTextCharacter = useCallback(
+    (patch: TextCharacterPatch) => {
+      if (patch.fontFamily !== undefined) {
+        const fam = patch.fontFamily;
+        setActiveFontFamily(fam);
+        setRecentFontFamilies((prev) => {
+          const filtered = prev.filter((item) => item.toLowerCase() !== fam.toLowerCase());
+          return [fam, ...filtered].slice(0, 6);
+        });
+      }
+      if (patch.fontWeight !== undefined) setActiveFontWeight(patch.fontWeight);
+      if (patch.fontStyle !== undefined) setActiveFontStyle(patch.fontStyle);
+      if (patch.fontSize !== undefined) setActiveFontSize(patch.fontSize);
+      if (patch.textAlign !== undefined) setActiveTextAlign(patch.textAlign);
+
+      if (selectedIds.length > 0) {
+        let changed = false;
+        const nextObjects = doc.objects.map((o) => {
+          if (!selectedIds.includes(o.id) || o.type !== 'text') return o;
+          changed = true;
+          return {
+            ...o,
+            ...(patch.fontFamily !== undefined ? { fontFamily: patch.fontFamily } : {}),
+            ...(patch.fontWeight !== undefined ? { fontWeight: patch.fontWeight } : {}),
+            ...(patch.fontStyle !== undefined ? { fontStyle: patch.fontStyle } : {}),
+            ...(patch.fontSize !== undefined ? { fontSize: patch.fontSize } : {}),
+            ...(patch.textAlign !== undefined ? { textAlign: patch.textAlign } : {}),
+          };
+        });
+        if (changed) {
+          commitObjects(nextObjects, undefined, 'Ubah Tipografi');
+        }
+      }
+    },
+    [selectedIds, doc.objects, commitObjects]
   );
 
   return (
@@ -4756,6 +4875,15 @@ export default function App() {
         onToggleOutline={() => setOutlineMode((v) => !v)}
         smartGuides={smartGuides}
         onToggleSmartGuides={() => setSmartGuides((v) => !v)}
+        allFonts={allFonts}
+        recentFontFamilies={recentFontFamilies}
+        activeFontFamily={activeFontFamily}
+        activeFontWeight={activeFontWeight}
+        activeFontStyle={activeFontStyle}
+        activeFontSize={activeFontSize}
+        activeTextAlign={activeTextAlign}
+        onChangeTextCharacter={handleChangeTextCharacter}
+        onOpenFontManager={() => setFontManagerModalOpen(true)}
       />
       )}
 
@@ -4768,6 +4896,8 @@ export default function App() {
           onDoubleClickTool={(tool) => {
             if (tool === 'rotate') {
               handleOpenRotateModal();
+            } else if (tool === 'reflect' && selectedIds.length > 0) {
+              handleFlipSelected('horizontal');
             }
           }}
           activeFill={activeFill}
@@ -4995,10 +5125,64 @@ export default function App() {
             onCommitMoveCopy={handleCommitMoveCopy}
             penHistoryRef={penHistoryRef}
             onPenHistoryStateChange={setPenHistoryState}
+            allFonts={allFonts}
+            recentFontFamilies={recentFontFamilies}
+            activeFontFamily={activeFontFamily}
+            activeFontWeight={activeFontWeight}
+            activeFontStyle={activeFontStyle}
+            activeFontSize={activeFontSize}
+            activeTextAlign={activeTextAlign}
+            onChangeTextCharacter={handleChangeTextCharacter}
+            onOpenFontManager={() => setFontManagerModalOpen(true)}
           />
         </main>
 
-        {/* Desktop Right Inspector (Collapsible & Resizable 260-460px) */}
+        {/* Desktop Right Inspector (Collapsible to Icon Rail & Resizable 260-460px) */}
+        {!presentationMode && inspectorCollapsed && (
+          <aside
+            aria-label="Dock Ikon Panel Kanan"
+            className="hidden lg:flex flex-col items-center w-10 bg-[#1E1E1E] border-l border-[#454545] py-2 gap-1.5 shrink-0 select-none z-20"
+          >
+            <button
+              type="button"
+              aria-label="Buka Panel Kanan"
+              title="Buka Panel Inspector"
+              onClick={() => setInspectorCollapsed(false)}
+              className="w-7 h-7 rounded flex items-center justify-center text-[#A0A0A0] hover:text-[#F2F2F2] hover:bg-[#323232] transition-colors"
+            >
+              <PanelRightOpen className="w-4 h-4" />
+            </button>
+            <div className="w-6 h-px bg-[#454545] my-0.5" />
+            {([
+              { id: 'properties', label: 'Panel Properti', icon: <SlidersHorizontal className="w-4 h-4" /> },
+              { id: 'layers', label: 'Panel Layer', icon: <Layers2 className="w-4 h-4" /> },
+              { id: 'swatches', label: 'Panel Swatches & Warna', icon: <Palette className="w-4 h-4" /> },
+              { id: 'assets', label: 'Panel Simbol, Pola & Gaya', icon: <Stamp className="w-4 h-4" /> },
+            ] as const).map((item) => {
+              const isSelectedTab = inspectorTab === item.id;
+              return (
+                <button
+                  key={item.id}
+                  type="button"
+                  aria-label={item.label}
+                  title={item.label}
+                  onClick={() => {
+                    setInspectorTab(item.id);
+                    setInspectorCollapsed(false);
+                  }}
+                  className={`w-7 h-7 rounded flex items-center justify-center transition-colors relative ${
+                    isSelectedTab
+                      ? 'bg-[#323232] text-[#FF9A00]'
+                      : 'text-[#A0A0A0] hover:text-[#F2F2F2] hover:bg-[#2B2B2B]'
+                  }`}
+                >
+                  {item.icon}
+                </button>
+              );
+            })}
+          </aside>
+        )}
+
         {!presentationMode && !inspectorCollapsed && (
           <div data-tour="inspector" className="hidden lg:flex h-full relative">
             <div
@@ -5021,7 +5205,7 @@ export default function App() {
                 window.addEventListener('mousemove', onMove);
                 window.addEventListener('mouseup', onUp);
               }}
-              className="w-1.5 h-full cursor-col-resize hover:bg-[#2F80ED]/60 transition-colors shrink-0 z-30"
+              className="w-1.5 h-full cursor-col-resize hover:bg-[#2680EB]/60 transition-colors shrink-0 z-30"
             />
             <InspectorPanel
               widthPx={inspectorWidth}
@@ -5130,6 +5314,13 @@ export default function App() {
               onExpandGradientMesh={handleExpandGradientMesh}
               onClearGradientMesh={handleClearGradientMesh}
               allFonts={allFonts}
+              recentFontFamilies={recentFontFamilies}
+              activeFontFamily={activeFontFamily}
+              activeFontWeight={activeFontWeight}
+              activeFontStyle={activeFontStyle}
+              activeFontSize={activeFontSize}
+              activeTextAlign={activeTextAlign}
+              onChangeTextCharacter={handleChangeTextCharacter}
               onConvertTextToOutlines={handleConvertTextToOutlines}
               onLinkTextThread={handleLinkTextThread}
               onUnlinkTextThread={handleUnlinkTextThread}
@@ -5286,6 +5477,13 @@ export default function App() {
               onExpandGradientMesh={handleExpandGradientMesh}
               onClearGradientMesh={handleClearGradientMesh}
               allFonts={allFonts}
+              recentFontFamilies={recentFontFamilies}
+              activeFontFamily={activeFontFamily}
+              activeFontWeight={activeFontWeight}
+              activeFontStyle={activeFontStyle}
+              activeFontSize={activeFontSize}
+              activeTextAlign={activeTextAlign}
+              onChangeTextCharacter={handleChangeTextCharacter}
               onConvertTextToOutlines={handleConvertTextToOutlines}
               onLinkTextThread={handleLinkTextThread}
               onUnlinkTextThread={handleUnlinkTextThread}
@@ -5336,20 +5534,153 @@ export default function App() {
         )}
       </div>
 
-      {/* Bottom Studio Context Bar */}
+      {/* Bottom Studio Context Bar (Illustrator Zoom Dropdown + Artboard Stepper + Live Readouts) */}
       {!presentationMode && (() => {
         const selBounds = selectedObjects.length > 0 ? getMultiBounds(selectedObjects) : null;
         const activeIcc = getIccProfile(docPrintSettings.iccProfileId, doc.customIccProfiles ?? []);
         const unitLabel = UNIT_LABELS[docPrintSettings.unit];
+        const activeAbIdx = Math.max(0, docArtboards.findIndex((ab) => ab.id === activeArtboardId));
+        const zoomPresets = [0.0625, 0.125, 0.25, 0.5, 0.6667, 1, 1.5, 2, 3, 4, 8, 16, 32, 64];
         return (
-          <footer className="h-7 bg-[#202020] border-t border-[#454545] px-3 flex items-center justify-between text-[11px] text-[#A0A0A0] select-none shrink-0 gap-2">
-            <span className="truncate pr-2 text-[#F2F2F2]">{TOOL_LABELS[activeTool]}</span>
+          <footer className="h-7 bg-[#202020] border-t border-[#454545] px-2.5 flex items-center justify-between text-[11px] text-[#A0A0A0] select-none shrink-0 gap-2 z-20">
+            <div className="flex items-center gap-2 min-w-0">
+              {/* Interactive Zoom Preset Selector (Illustrator Status Bar) */}
+              <div ref={footerZoomRef} className="relative shrink-0">
+                <button
+                  type="button"
+                  aria-label="Pilih Level Zoom Kanvas"
+                  title="Klik untuk memilih tingkat pembesaran kanvas"
+                  onClick={() => setFooterZoomOpen((v) => !v)}
+                  className="h-5 px-1.5 rounded bg-[#1E1E1E] hover:bg-[#323232] border border-[#454545] text-[#F2F2F2] font-mono-num text-[11px] flex items-center gap-1 transition-colors"
+                >
+                  <span>{Math.round(zoom * 100)}%</span>
+                  <ChevronDown className="w-3 h-3 opacity-70" />
+                </button>
+                {footerZoomOpen && (
+                  <div
+                    role="menu"
+                    aria-label="Preset Level Zoom"
+                    className="footer-zoom-menu absolute left-0 bottom-full mb-1 w-40 bg-[#2B2B2B] border border-[#454545] rounded-md shadow-2xl py-1 z-50 max-h-64 overflow-y-auto"
+                  >
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setFooterZoomOpen(false);
+                        fitArtboard(doc.artboard);
+                      }}
+                      className="w-full px-2.5 py-1 text-left text-[11px] text-[#F2F2F2] hover:bg-[#2680EB] hover:text-white flex items-center justify-between"
+                    >
+                      <span>Fit Artboard</span>
+                      <span className="text-[10px] opacity-65 font-mono-num">Ctrl+0</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setFooterZoomOpen(false);
+                        setZoom(1);
+                      }}
+                      className="w-full px-2.5 py-1 text-left text-[11px] text-[#F2F2F2] hover:bg-[#2680EB] hover:text-white flex items-center justify-between"
+                    >
+                      <span>Actual Size</span>
+                      <span className="text-[10px] opacity-65 font-mono-num">100%</span>
+                    </button>
+                    <div className="my-1 border-t border-[#454545]" />
+                    {zoomPresets.map((zVal) => {
+                      const pctLabel =
+                        zVal === 0.0625
+                          ? '6.25%'
+                          : zVal === 0.125
+                          ? '12.5%'
+                          : zVal === 0.6667
+                          ? '66.67%'
+                          : `${Math.round(zVal * 100)}%`;
+                      const isCurrent = Math.abs(zoom - zVal) < 0.01;
+                      return (
+                        <button
+                          key={zVal}
+                          type="button"
+                          onClick={() => {
+                            setFooterZoomOpen(false);
+                            setZoom(zVal);
+                          }}
+                          className={`w-full px-2.5 py-1 text-left text-[11px] font-mono-num flex items-center justify-between hover:bg-[#2680EB] hover:text-white ${
+                            isCurrent ? 'text-[#FF9A00] font-semibold' : 'text-[#F2F2F2]'
+                          }`}
+                        >
+                          <span>{pctLabel}</span>
+                          {isCurrent && <span className="text-[9px]">●</span>}
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+
+              {/* Artboard Stepper Navigation (Illustrator Status Bar) */}
+              <div className="hidden md:flex items-center gap-0.5 shrink-0">
+                <button
+                  type="button"
+                  aria-label="Artboard Pertama"
+                  title="Artboard Pertama"
+                  disabled={activeAbIdx <= 0}
+                  onClick={() => handleSelectArtboard(docArtboards[0].id)}
+                  className="p-0.5 rounded hover:bg-[#323232] disabled:opacity-30 text-[#A0A0A0] hover:text-[#F2F2F2]"
+                >
+                  <ChevronsLeft className="w-3.5 h-3.5" />
+                </button>
+                <button
+                  type="button"
+                  aria-label="Artboard Sebelumnya"
+                  title="Artboard Sebelumnya"
+                  disabled={activeAbIdx <= 0}
+                  onClick={() => handleSelectArtboard(docArtboards[Math.max(0, activeAbIdx - 1)].id)}
+                  className="p-0.5 rounded hover:bg-[#323232] disabled:opacity-30 text-[#A0A0A0] hover:text-[#F2F2F2]"
+                >
+                  <ChevronLeft className="w-3.5 h-3.5" />
+                </button>
+                <select
+                  aria-label="Pilih Artboard Aktif"
+                  value={activeArtboardId}
+                  onChange={(e) => handleSelectArtboard(e.target.value)}
+                  className="bg-[#1E1E1E] border border-[#454545] rounded px-1.5 py-0.5 text-[11px] text-[#F2F2F2] font-mono-num max-w-[190px]"
+                >
+                  {docArtboards.map((ab, idx) => (
+                    <option key={ab.id} value={ab.id}>
+                      {String(idx + 1).padStart(2, '0')} {ab.name} ({round2(ab.width)}×{round2(ab.height)})
+                    </option>
+                  ))}
+                </select>
+                <button
+                  type="button"
+                  aria-label="Artboard Berikutnya"
+                  title="Artboard Berikutnya"
+                  disabled={activeAbIdx >= docArtboards.length - 1}
+                  onClick={() =>
+                    handleSelectArtboard(docArtboards[Math.min(docArtboards.length - 1, activeAbIdx + 1)].id)
+                  }
+                  className="p-0.5 rounded hover:bg-[#323232] disabled:opacity-30 text-[#A0A0A0] hover:text-[#F2F2F2]"
+                >
+                  <ChevronRight className="w-3.5 h-3.5" />
+                </button>
+                <button
+                  type="button"
+                  aria-label="Artboard Terakhir"
+                  title="Artboard Terakhir"
+                  disabled={activeAbIdx >= docArtboards.length - 1}
+                  onClick={() => handleSelectArtboard(docArtboards[docArtboards.length - 1].id)}
+                  className="p-0.5 rounded hover:bg-[#323232] disabled:opacity-30 text-[#A0A0A0] hover:text-[#F2F2F2]"
+                >
+                  <ChevronsRight className="w-3.5 h-3.5" />
+                </button>
+              </div>
+
+              <div className="hidden lg:block h-3.5 w-px bg-[#454545] shrink-0" />
+              <span className="truncate pr-2 text-[#F2F2F2]">{TOOL_LABELS[activeTool]}</span>
+            </div>
+
             <div className="flex items-center gap-2.5 shrink-0 font-mono-num">
-              <span className="text-[#F2F2F2]" title="Level Zoom Kanvas">
-                {Math.round(zoom * 100)}%
-              </span>
               {selBounds && (
-                <span className="hidden lg:inline text-[#2680EB]" title="Koordinat & Ukuran Seleksi">
+                <span className="hidden xl:inline text-[#2680EB]" title="Koordinat & Ukuran Seleksi">
                   Sel: {formatUnitValue(selBounds.x, docPrintSettings.unit)},{' '}
                   {formatUnitValue(selBounds.y, docPrintSettings.unit)} ·{' '}
                   {formatUnitValue(selBounds.width, docPrintSettings.unit)}×
@@ -5361,7 +5692,7 @@ export default function App() {
                 {formatUnitValue(cursorPos.y, docPrintSettings.unit)} {unitLabel}
               </span>
               <span
-                className={`hidden xl:inline px-1.5 py-0.5 rounded text-[10px] border ${
+                className={`hidden 2xl:inline px-1.5 py-0.5 rounded text-[10px] border ${
                   docPrintSettings.softProofing
                     ? 'border-[#FF9A00]/60 text-[#FF9A00] bg-[#FF9A00]/10'
                     : 'border-[#454545] text-[#F2F2F2] bg-[#1E1E1E]'
@@ -5371,18 +5702,6 @@ export default function App() {
                 {activeIcc.colorSpace}
                 {docPrintSettings.softProofing ? ' (Proof)' : ''}
               </span>
-              <select
-                aria-label="Pilih Artboard Aktif"
-                value={activeArtboardId}
-                onChange={(e) => handleSelectArtboard(e.target.value)}
-                className="hidden md:inline bg-[#1E1E1E] border border-[#454545] rounded px-1.5 py-0.5 text-[11px] text-[#F2F2F2]"
-              >
-                {docArtboards.map((ab, idx) => (
-                  <option key={ab.id} value={ab.id}>
-                    {String(idx + 1).padStart(2, '0')} {ab.name} ({round2(ab.width)}×{round2(ab.height)})
-                  </option>
-                ))}
-              </select>
               <span>{doc.objects.length} objek</span>
               <button
                 type="button"

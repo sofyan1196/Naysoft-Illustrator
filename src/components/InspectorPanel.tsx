@@ -100,10 +100,14 @@ import {
 } from '../vector/geometry';
 import { LIQUIFY_MODES, WARP_PRESETS } from '../vector/distortion';
 import {
+  FONT_WEIGHT_OPTIONS,
+  TextCharacterPatch,
   getEffectiveTextDecoration,
   hasStrikethroughDecoration,
   hasUnderlineDecoration,
+  isTypeTool,
 } from '../vector/typography';
+import { FontFamilyPicker, FontSizeCombo } from './FontFamilyPicker';
 import {
   AlignMode,
   ArrangeMode,
@@ -295,6 +299,13 @@ interface InspectorPanelProps {
   onUnlinkTextThread?: (frameId: string) => void;
   onUpdateObjectsWithLabel?: (next: VectorObject[], label?: string) => void;
   onOpenRecolorModal?: () => void;
+  recentFontFamilies?: string[];
+  activeFontFamily?: string;
+  activeFontWeight?: string;
+  activeFontStyle?: 'normal' | 'italic';
+  activeFontSize?: number;
+  activeTextAlign?: 'left' | 'center' | 'right' | 'justify';
+  onChangeTextCharacter?: (patch: TextCharacterPatch) => void;
 }
 
 const SWATCH_GROUPS = [
@@ -527,6 +538,13 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
   onUnlinkTextThread,
   onUpdateObjectsWithLabel,
   onOpenRecolorModal,
+  recentFontFamilies = [],
+  activeFontFamily = 'Plus Jakarta Sans',
+  activeFontWeight = '600',
+  activeFontStyle = 'normal',
+  activeFontSize = 28,
+  activeTextAlign = 'left',
+  onChangeTextCharacter,
 }) => {
   const [tab, setTab] = useState<'properties' | 'layers' | 'swatches' | 'assets'>(controlledTab ?? 'properties');
 
@@ -600,7 +618,6 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
   const [contourSteps, setContourSteps] = useState(3);
   const [contourOffset, setContourOffset] = useState(8);
   const [contourEndColor, setContourEndColor] = useState('#F59E0B');
-  const [fontMenuOpen, setFontMenuOpen] = useState(false);
   const [cornerRadiusDraft, setCornerRadiusDraft] = useState<number>(12);
   const [aiLayerLoading, setAiLayerLoading] = useState(false);
   const [aiLayerError, setAiLayerError] = useState<string | null>(null);
@@ -1285,6 +1302,110 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                 </div>
                 <p className="text-[10px] text-[#9CA3AF] leading-relaxed">
                   Klik objek untuk memilih semua objek dengan kemiripan warna dalam batas toleransi.
+                </p>
+              </div>
+            )}
+
+            {selectedObjs.length === 0 && isTypeTool(activeTool) && onChangeTextCharacter && (
+              <div className="p-2.5 rounded-lg bg-[#141518] border border-[#FF9A00]/45 space-y-2.5">
+                <div className="flex items-center justify-between gap-1">
+                  <span className="text-[11px] font-medium text-[#FF9A00] flex items-center gap-1.5">
+                    <Type className="w-3.5 h-3.5" /> Character (Default Teks)
+                  </span>
+                  <button
+                    type="button"
+                    onClick={onOpenFontManager}
+                    className="text-[10px] text-[#60A5FA] hover:text-[#93C5FD]"
+                  >
+                    + Kelola Font
+                  </button>
+                </div>
+                <FontFamilyPicker
+                  fonts={allFonts}
+                  recentFamilies={recentFontFamilies}
+                  value={activeFontFamily}
+                  onChange={(family) => onChangeTextCharacter({ fontFamily: family })}
+                  onOpenFontManager={onOpenFontManager}
+                  ariaLabel="Default Keluarga Font"
+                />
+                <div className="grid grid-cols-2 gap-2">
+                  <div>
+                    <label htmlFor="default-fs" className="block text-[10px] text-[#9CA3AF] mb-0.5">
+                      Ukuran (pt)
+                    </label>
+                    <FontSizeCombo
+                      id="default-fs"
+                      value={activeFontSize}
+                      onChange={(size) => onChangeTextCharacter({ fontSize: size })}
+                      ariaLabel="Default Ukuran Font (pt)"
+                    />
+                  </div>
+                  <div>
+                    <label htmlFor="default-fw" className="block text-[10px] text-[#9CA3AF] mb-0.5">
+                      Ketebalan
+                    </label>
+                    <select
+                      id="default-fw"
+                      value={activeFontWeight}
+                      onChange={(e) => onChangeTextCharacter({ fontWeight: e.target.value })}
+                      className="w-full bg-[#141518] border border-[#32353D] rounded px-2 py-1 text-xs text-[#E5E7EB]"
+                    >
+                      {FONT_WEIGHT_OPTIONS.map((opt) => (
+                        <option key={opt.value} value={opt.value}>
+                          {opt.label}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                </div>
+                <div className="flex items-center justify-between gap-1">
+                  <button
+                    type="button"
+                    aria-label="Default Miring (Italic)"
+                    aria-pressed={activeFontStyle === 'italic'}
+                    onClick={() =>
+                      onChangeTextCharacter({
+                        fontStyle: activeFontStyle === 'italic' ? 'normal' : 'italic',
+                      })
+                    }
+                    className={`px-2 py-1 rounded border text-[11px] flex items-center gap-1 ${
+                      activeFontStyle === 'italic'
+                        ? 'bg-[#2F80ED] border-[#2F80ED] text-white'
+                        : 'bg-[#141518] border-[#32353D] text-[#9CA3AF] hover:text-white'
+                    }`}
+                  >
+                    <Italic className="w-3 h-3" /> Italic
+                  </button>
+                  <div className="flex bg-[#141518] p-0.5 rounded border border-[#32353D]">
+                    {(
+                      [
+                        { id: 'left', icon: AlignLeft, label: 'Default Rata Kiri' },
+                        { id: 'center', icon: AlignCenter, label: 'Default Rata Tengah' },
+                        { id: 'right', icon: AlignRight, label: 'Default Rata Kanan' },
+                        { id: 'justify', icon: AlignJustify, label: 'Default Justify' },
+                      ] as const
+                    ).map((item) => {
+                      const Icon = item.icon;
+                      return (
+                        <button
+                          key={item.id}
+                          type="button"
+                          aria-label={item.label}
+                          onClick={() => onChangeTextCharacter({ textAlign: item.id })}
+                          className={`p-1 rounded ${
+                            activeTextAlign === item.id
+                              ? 'bg-[#2A2D34] text-white'
+                              : 'text-[#9CA3AF]'
+                          }`}
+                        >
+                          <Icon className="w-3.5 h-3.5" />
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+                <p className="text-[10px] text-[#9CA3AF] leading-relaxed">
+                  Klik di kanvas untuk membuat Point Type, atau seret untuk membuat Area Type.
                 </p>
               </div>
             )}
@@ -3390,8 +3511,8 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                       </div>
                     )}
 
-                    {/* Font Family with Live Font Preview Dropdown + Font Manager Button */}
-                    <div className="space-y-1 relative">
+                    {/* Font Family with Illustrator-style Searchable Portal Font Picker + Font Manager Button */}
+                    <div className="space-y-1">
                       <div className="flex items-center justify-between">
                         <span className="text-[10px] text-[#9CA3AF]">Keluarga Font & Pratinjau</span>
                         <button
@@ -3402,51 +3523,22 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                           + Kelola Font
                         </button>
                       </div>
-                      <button
-                        type="button"
-                        aria-label="Jenis Font"
-                        aria-expanded={fontMenuOpen}
-                        onClick={() => setFontMenuOpen((v) => !v)}
-                        className="w-full bg-[#141518] border border-[#32353D] hover:border-[#4B5563] rounded px-2.5 py-1.5 text-xs text-[#F3F4F6] flex items-center justify-between gap-2"
-                      >
-                        <span className="truncate" style={{ fontFamily: primary.fontFamily }}>
-                          {primary.fontFamily}
-                        </span>
-                        <ChevronDown className="w-3.5 h-3.5 text-[#9CA3AF] shrink-0" />
-                      </button>
-
-                      {fontMenuOpen && (
-                        <div className="absolute left-0 right-0 z-40 mt-1 max-h-52 overflow-y-auto bg-[#1C1D21] border border-[#3B3F4A] rounded-lg shadow-2xl divide-y divide-[#25272C]">
-                          {allFonts.map((fontItem) => (
-                            <button
-                              key={fontItem.id}
-                              type="button"
-                              onClick={() => {
-                                updateSelectedProp((o) =>
-                                  o.type === 'text' ? { ...o, fontFamily: fontItem.family } : o
-                                );
-                                setFontMenuOpen(false);
-                              }}
-                              className={`w-full text-left px-2.5 py-1.5 flex items-center justify-between gap-2 hover:bg-[#2F80ED]/20 ${
-                                primary.fontFamily === fontItem.family ? 'bg-[#2F80ED]/25' : ''
-                              }`}
-                            >
-                              <span
-                                className="text-xs text-white truncate"
-                                style={{ fontFamily: fontItem.family }}
-                              >
-                                {fontItem.family}
-                              </span>
-                              <span
-                                className="text-[11px] text-[#9CA3AF] shrink-0"
-                                style={{ fontFamily: fontItem.family }}
-                              >
-                                AaBb 123
-                              </span>
-                            </button>
-                          ))}
-                        </div>
-                      )}
+                      <FontFamilyPicker
+                        fonts={allFonts}
+                        recentFamilies={recentFontFamilies}
+                        value={primary.fontFamily}
+                        onChange={(family) => {
+                          if (onChangeTextCharacter) {
+                            onChangeTextCharacter({ fontFamily: family });
+                          } else {
+                            updateSelectedProp((o) =>
+                              o.type === 'text' ? { ...o, fontFamily: family } : o
+                            );
+                          }
+                        }}
+                        onOpenFontManager={onOpenFontManager}
+                        ariaLabel="Jenis Font"
+                      />
                     </div>
 
                     {/* Character Panel Grid */}
@@ -3455,20 +3547,15 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                         <label htmlFor="prop-fs" className="block text-[10px] text-[#9CA3AF] mb-0.5">
                           Ukuran (pt)
                         </label>
-                        <input
+                        <FontSizeCombo
                           id="prop-fs"
-                          type="number"
-                          min={8}
-                          max={240}
                           value={primary.fontSize}
-                          onChange={(e) =>
+                          onChange={(size) =>
                             updateSelectedProp((o) =>
-                              o.type === 'text'
-                                ? { ...o, fontSize: Math.max(8, Number(e.target.value)) }
-                                : o
+                              o.type === 'text' ? { ...o, fontSize: size } : o
                             )
                           }
-                          className="w-full bg-[#141518] border border-[#32353D] rounded px-2 py-1 text-xs font-mono-num text-white"
+                          ariaLabel="Ukuran (pt)"
                         />
                       </div>
                       <div>
@@ -3485,10 +3572,11 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                           }
                           className="w-full bg-[#141518] border border-[#32353D] rounded px-2 py-1 text-xs text-[#E5E7EB]"
                         >
-                          <option value="400">Regular</option>
-                          <option value="600">SemiBold</option>
-                          <option value="700">Bold</option>
-                          <option value="800">ExtraBold</option>
+                          {FONT_WEIGHT_OPTIONS.map((opt) => (
+                            <option key={opt.value} value={opt.value}>
+                              {opt.label}
+                            </option>
+                          ))}
                         </select>
                       </div>
                     </div>

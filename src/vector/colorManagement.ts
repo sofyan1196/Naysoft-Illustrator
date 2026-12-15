@@ -789,7 +789,7 @@ export function parseIccProfileBytes(bytes: Uint8Array, filename: string): IccPr
  * Builds a valid binary ICC v2 profile with 'desc', 'A2B0' (mft1 CMYK->Lab), and 'B2A0' (mft2 Lab->CMYK) tags.
  */
 export function buildSyntheticIccProfileBytes(
-  name = 'VektorAI Studio Press',
+  name = 'NAYSOFT VECTA Press',
   options?: {
     a2b0Transform?: (c: number, m: number, y: number, k: number) => [number, number, number];
     b2a0Transform?: (normL: number, normA: number, normB: number) => [number, number, number, number];

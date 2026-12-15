@@ -172,15 +172,25 @@ async function startServer(): Promise<void> {
       width?: number;
       height?: number;
       colorLimit?: number;
+      paletteCount?: number;
       referenceImageBase64?: string;
+      imageDataUrl?: string;
     };
 
     const promptText = String(body?.prompt || '').trim();
     const style = String(body?.style || 'Flat Minimalis').trim();
     const targetW = Math.min(2000, Math.max(120, Math.round(Number(body?.width) || 400)));
     const targetH = Math.min(2000, Math.max(120, Math.round(Number(body?.height) || 400)));
-    const colorLimit = Math.min(16, Math.max(2, Math.round(Number(body?.colorLimit) || 6)));
-    const refImageRaw = typeof body?.referenceImageBase64 === 'string' ? body.referenceImageBase64 : '';
+    const colorLimit = Math.min(
+      16,
+      Math.max(2, Math.round(Number(body?.colorLimit ?? body?.paletteCount) || 6))
+    );
+    const refImageRaw =
+      typeof body?.referenceImageBase64 === 'string'
+        ? body.referenceImageBase64
+        : typeof body?.imageDataUrl === 'string'
+        ? body.imageDataUrl
+        : '';
     const refImage = refImageRaw ? parseBase64Image(refImageRaw) : null;
 
     if (!promptText && !refImage) {
