@@ -10,12 +10,15 @@ import {
   deleteAnchorPoint,
   flipObjects,
   getObjectBounds,
+  getRotatedObjectAABB,
   insertAnchorPoint,
   joinSelectedPaths,
   openPath,
   pathToSvgD,
   pointsToSvgPath,
   reversePathDirection,
+  rotateObjectAroundPivot,
+  rotateObjectsAroundPivot,
   simplifyPath,
   splitPathAtSegment,
   svgPathToSubpaths,
@@ -205,10 +208,17 @@ import {
   stripUndefinedDeep,
 } from './cloudWorkspace';
 import {
+  APP_BUILD,
+  APP_VERSION,
   compareSemver,
   parseGitHubRepoSlug,
   pickWindowsInstallerAsset,
 } from './appUpdater';
+import {
+  BRAND_INFO,
+  buildBrandLogoSvg,
+  buildIcoFromPngEntries,
+} from './brandAssets';
 import {
   applyPowerDuplicateDelta,
   computeSelectionDelta,
@@ -246,6 +256,7 @@ import {
   parseMacrosJson,
   serializeMacrosJson,
 } from './graphAndMacro';
+import { TOOL_CURSORS, resolveCanvasToolCursor } from '../components/toolCursors';
 
 test('svgPathToSubpaths parses cubic Bezier and line commands accurately', () => {
   const subpaths = svgPathToSubpaths('M 10 20 L 110 20 C 130 20, 130 80, 110 80 Z');
@@ -3641,12 +3652,143 @@ test('GitHub Release updater compares semver, parses repository slugs, and selec
 
   const picked = pickWindowsInstallerAsset([
     { name: 'latest.yml', browser_download_url: 'https://example.com/latest.yml' },
-    { name: 'VektorAI-Studio-Setup-1.0.1.exe.blockmap', browser_download_url: 'https://example.com/setup.blockmap' },
-    { name: 'VektorAI-Studio-Portable-1.0.1-x64.exe', browser_download_url: 'https://example.com/portable.exe' },
-    { name: 'VektorAI-Studio-Setup-1.0.1.exe', browser_download_url: 'https://example.com/setup.exe' },
+    { name: 'NAYSOFT-VECTA-Setup-1.0.1.exe.blockmap', browser_download_url: 'https://example.com/setup.blockmap' },
+    { name: 'NAYSOFT-VECTA-Portable-1.0.1-x64.exe', browser_download_url: 'https://example.com/portable.exe' },
+    { name: 'NAYSOFT-VECTA-Setup-1.0.1.exe', browser_download_url: 'https://example.com/setup.exe' },
   ]);
-  assert.equal(picked?.name, 'VektorAI-Studio-Setup-1.0.1.exe');
+  assert.equal(picked?.name, 'NAYSOFT-VECTA-Setup-1.0.1.exe');
   assert.equal(picked?.url, 'https://example.com/setup.exe');
 });
+
+test('NAYSOFT VECTA brand identity, SVG variants, and Windows .ICO builder produce valid assets', () => {
+  assert.equal(BRAND_INFO.brandName, 'NAYSOFT');
+  assert.equal(BRAND_INFO.productName, 'NAYSOFT VECTA');
+  assert.equal(BRAND_INFO.developer, 'Sofyan Hadi');
+  assert.equal(BRAND_INFO.version, '1.0.0');
+  assert.equal(BRAND_INFO.build, '1000');
+  assert.equal(APP_VERSION, '1.0.0');
+  assert.equal(APP_BUILD, '1000');
+
+  const iconDark = buildBrandLogoSvg('icon-dark');
+  const iconLight = buildBrandLogoSvg('icon-light');
+  const horizDark = buildBrandLogoSvg('horizontal-dark');
+  const horizLight = buildBrandLogoSvg('horizontal-light');
+  assert.ok(iconDark.includes('<svg') && iconDark.includes('#FF9A00'));
+  assert.ok(iconLight.includes('#FFFFFF'));
+  assert.ok(horizDark.includes('NAYSOFT') && horizDark.includes('DESIGN WITHOUT LIMITS.'));
+  assert.ok(horizLight.includes('#252525'));
+
+  const fakePng = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+  const icoBytes = buildIcoFromPngEntries([
+    { width: 32, height: 32, png: fakePng },
+    { width: 256, height: 256, png: fakePng },
+  ]);
+  const view = new DataView(icoBytes.buffer);
+  assert.equal(view.getUint16(0, true), 0);
+  assert.equal(view.getUint16(2, true), 1);
+  assert.equal(view.getUint16(4, true), 2);
+  assert.equal(icoBytes[6], 32);
+  assert.equal(icoBytes[22], 0); // 256 encoded as 0 per ICO spec
+});
+
+test('Illustrator-style rotation: rotateObjectAroundPivot orbits center, rotateObjectsAroundPivot skips locked, getRotatedObjectAABB & radial Ctrl+D', () => {
+  // Rect centered at (200, 100) rotated +90 deg around pivot (100, 100)
+  // Relative vector (100, 0) rotated +90 deg CW (screen coords) => (0, 100) => new center (100, 200)
+  const petal = {
+    id: 'rot_petal',
+    type: 'rect' as const,
+    name: 'Petal',
+    x: 180,
+    y: 80,
+    width: 40,
+    height: 40,
+    rx: 0,
+    fill: '#FF9A00',
+    stroke: '#111827',
+    strokeWidth: 1,
+    opacity: 1,
+    rotation: 0,
+    visible: true,
+    locked: false,
+    layerId: 'l1',
+  };
+
+  const orbited = rotateObjectAroundPivot(petal, 90, 100, 100);
+  const bOrb = getObjectBounds(orbited);
+  assert.ok(Math.abs(bOrb.x + bOrb.width / 2 - 100) < 0.01);
+  assert.ok(Math.abs(bOrb.y + bOrb.height / 2 - 200) < 0.01);
+  assert.equal(orbited.rotation, 90);
+
+  // Multi-object rotation respects locked status
+  const lockedRect = { ...petal, id: 'rot_locked', x: 50, y: 50, locked: true };
+  const multiOut = rotateObjectsAroundPivot(
+    [petal, lockedRect],
+    ['rot_petal', 'rot_locked'],
+    45,
+    { x: 100, y: 100 },
+    (o) => o.locked
+  );
+  assert.equal(multiOut[0].rotation, 45);
+  assert.equal(multiOut[1].rotation, 0);
+  assert.equal((multiOut[1] as typeof lockedRect).x, 50);
+
+  // Tight AABB for 45-deg rotated square 100x100 => ~141.42 x 141.42
+  const sq45 = { ...petal, x: 100, y: 100, width: 100, height: 100, rotation: 45 };
+  const aabb = getRotatedObjectAABB(sq45);
+  assert.ok(Math.abs(aabb.width - Math.SQRT2 * 100) < 0.2);
+  assert.ok(Math.abs(aabb.height - Math.SQRT2 * 100) < 0.2);
+
+  // Power Duplicate (Ctrl+D) with pivot repeats radial rotation accurately
+  const step1 = applyPowerDuplicateDelta([orbited], ['rot_petal'], {
+    dx: 0,
+    dy: 0,
+    dRotation: 90,
+    scaleX: 1,
+    scaleY: 1,
+    pivot: { x: 100, y: 100 },
+  });
+  assert.equal(step1.newIds.length, 1);
+  const copy1 = step1.objects.find((o) => o.id === step1.newIds[0])!;
+  const b1 = getObjectBounds(copy1);
+  // Center (100, 200) rotated +90 deg around (100, 100) => (0, 100)
+  assert.ok(Math.abs(b1.x + b1.width / 2 - 0) < 0.05);
+  assert.ok(Math.abs(b1.y + b1.height / 2 - 100) < 0.05);
+  assert.equal(copy1.rotation, 180);
+});
+
+test('Illustrator-style canvas cursors: distinct SVG cursors for Pen states, Selection, Direct, Eyedropper, Scissors, Pencil & Rotate', () => {
+  const penStart = resolveCanvasToolCursor('pen', { spacePressed: false, penState: 'start' });
+  const penDraw = resolveCanvasToolCursor('pen', { spacePressed: false, penState: 'draw' });
+  const penClose = resolveCanvasToolCursor('pen', { spacePressed: false, penState: 'close' });
+  assert.ok(penStart?.startsWith('url("data:image/svg+xml,'));
+  assert.ok(penDraw?.startsWith('url("data:image/svg+xml,'));
+  assert.ok(penClose?.startsWith('url("data:image/svg+xml,'));
+  assert.notEqual(penStart, penDraw);
+  assert.notEqual(penDraw, penClose);
+
+  const distinctTools = [
+    resolveCanvasToolCursor('select', { spacePressed: false }),
+    resolveCanvasToolCursor('direct', { spacePressed: false }),
+    resolveCanvasToolCursor('groupSelect', { spacePressed: false }),
+    resolveCanvasToolCursor('curvature', { spacePressed: false }),
+    resolveCanvasToolCursor('pencil', { spacePressed: false }),
+    resolveCanvasToolCursor('brush', { spacePressed: false }),
+    resolveCanvasToolCursor('scissors', { spacePressed: false }),
+    resolveCanvasToolCursor('knife', { spacePressed: false }),
+    resolveCanvasToolCursor('eyedropper', { spacePressed: false }),
+    resolveCanvasToolCursor('lasso', { spacePressed: false }),
+    resolveCanvasToolCursor('magicWand', { spacePressed: false }),
+    resolveCanvasToolCursor('rotate', { spacePressed: false }),
+    resolveCanvasToolCursor('freeTransform', { spacePressed: false }),
+    resolveCanvasToolCursor('rect', { spacePressed: false }),
+  ];
+  assert.ok(distinctTools.every((c) => typeof c === 'string' && c.includes('data:image/svg+xml')));
+  assert.equal(new Set(distinctTools).size, distinctTools.length, 'Every core tool should have a distinct cursor icon');
+  assert.notEqual(TOOL_CURSORS.select, TOOL_CURSORS.selectHover);
+  assert.equal(resolveCanvasToolCursor('pen', { spacePressed: true }), undefined);
+});
+
+
+
 
 

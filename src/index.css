@@ -3,8 +3,27 @@
 
 @layer base {
   :root {
-    --font-sans: 'Plus Jakarta Sans', -apple-system, BlinkMacSystemFont, sans-serif;
+    --font-sans: 'Segoe UI', 'Plus Jakarta Sans', 'Inter', -apple-system, BlinkMacSystemFont, sans-serif;
     --font-mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, monospace;
+
+    /* NAYSOFT VECTA Centralized Design Tokens */
+    --nv-bg-primary: #252525;
+    --nv-panel-main: #1E1E1E;
+    --nv-panel-secondary: #323232;
+    --nv-toolbar: #202020;
+    --nv-elevated: #2B2B2B;
+    --nv-border: #454545;
+    --nv-accent: #FF9A00;
+    --nv-accent-secondary: #FF5A1F;
+    --nv-selection: #2680EB;
+    --nv-text-primary: #F2F2F2;
+    --nv-text-secondary: #A0A0A0;
+    --nv-text-disabled: #707070;
+    --nv-artboard: #FFFFFF;
+    --nv-canvas-outside: #383838;
+    --nv-light-bg: #F2F2F2;
+    --nv-light-panel: #FFFFFF;
+    --nv-light-text: #252525;
   }
 
   html, body, #root {
@@ -21,7 +40,7 @@
   font-variant-numeric: tabular-nums;
 }
 
-/* Custom dark studio scrollbars */
+/* Custom studio scrollbars */
 ::-webkit-scrollbar {
   width: 6px;
   height: 6px;
@@ -32,114 +51,124 @@
 }
 
 ::-webkit-scrollbar-thumb {
-  background: #32353D;
+  background: #454545;
   border-radius: 3px;
 }
 
 ::-webkit-scrollbar-thumb:hover {
-  background: #464B57;
+  background: #5E5E5E;
 }
 
 /* Subtle checkerboard for transparency preview */
 .transparency-grid {
   background-image:
-    linear-gradient(45deg, #2A2D34 25%, transparent 25%),
-    linear-gradient(-45deg, #2A2D34 25%, transparent 25%),
-    linear-gradient(45deg, transparent 75%, #2A2D34 75%),
-    linear-gradient(-45deg, transparent 75%, #2A2D34 75%);
+    linear-gradient(45deg, #2B2B2B 25%, transparent 25%),
+    linear-gradient(-45deg, #2B2B2B 25%, transparent 25%),
+    linear-gradient(45deg, transparent 75%, #2B2B2B 75%),
+    linear-gradient(-45deg, transparent 75%, #2B2B2B 75%);
   background-size: 8px 8px;
   background-position: 0 0, 0 4px, 4px -4px, -4px 0;
 }
 
 /* =========================================================================
-   ADOBE ILLUSTRATOR MEDIUM GRAY THEME (html.theme-illustrator)
-   Palet resmi Illustrator CC: #535353 panel/bar, #383838 tab/border, #606060 kanvas
+   NAYSOFT VECTA CHARCOAL THEME (html.theme-illustrator — Default Dark)
    ========================================================================= */
 html.theme-illustrator body,
 html.theme-illustrator .studio-shell {
-  background-color: #535353 !important;
-  color: #EAEAEA !important;
+  background-color: var(--nv-bg-primary) !important;
+  color: var(--nv-text-primary) !important;
 }
 
 html.theme-illustrator ::-webkit-scrollbar-thumb {
-  background: #6B6B6B;
+  background: #525252;
 }
 
 html.theme-illustrator ::-webkit-scrollbar-thumb:hover {
-  background: #848484;
+  background: #6E6E6E;
 }
 
-/* Top Bar, Control Bar, ToolRail, Right Inspector, Footer */
+/* Top Bar, Control Bar, ToolRail, Right Inspector */
 html.theme-illustrator header,
 html.theme-illustrator .controlbar-shell,
-html.theme-illustrator .controlbar-options,
-html.theme-illustrator aside {
-  background-color: #535353 !important;
-  border-color: #383838 !important;
-  color: #E8E8E8 !important;
+html.theme-illustrator .controlbar-options {
+  background-color: var(--nv-bg-primary) !important;
+  border-color: var(--nv-border) !important;
+  color: var(--nv-text-primary) !important;
 }
 
-/* Document Tab Strip (recessed darker charcoal strip just like Ai) */
+html.theme-illustrator aside[aria-label="Alat Menggambar Vektor"] {
+  background-color: var(--nv-toolbar) !important;
+  border-color: var(--nv-border) !important;
+  color: var(--nv-text-primary) !important;
+}
+
+html.theme-illustrator aside:not([aria-label="Alat Menggambar Vektor"]) {
+  background-color: var(--nv-panel-main) !important;
+  border-color: var(--nv-border) !important;
+  color: var(--nv-text-primary) !important;
+}
+
+/* Document Tab Strip */
 html.theme-illustrator .controlbar-tabs {
-  background-color: #3B3B3B !important;
-  border-color: #313131 !important;
+  background-color: var(--nv-panel-main) !important;
+  border-color: var(--nv-border) !important;
 }
 
 html.theme-illustrator .controlbar-tab-active {
-  background-color: #535353 !important;
-  border-color: #323232 !important;
-  color: #F5F5F5 !important;
+  background-color: var(--nv-bg-primary) !important;
+  border-color: var(--nv-border) !important;
+  color: var(--nv-text-primary) !important;
 }
 
 html.theme-illustrator .controlbar-tab-idle {
-  background-color: #3B3B3B !important;
-  color: #B8B8B8 !important;
+  background-color: var(--nv-panel-main) !important;
+  color: var(--nv-text-secondary) !important;
 }
 
 html.theme-illustrator .controlbar-tab-idle:hover {
-  background-color: #464646 !important;
-  color: #F0F0F0 !important;
+  background-color: var(--nv-elevated) !important;
+  color: var(--nv-text-primary) !important;
 }
 
 /* Footer status bar */
 html.theme-illustrator footer {
-  background-color: #484848 !important;
-  border-color: #353535 !important;
-  color: #D4D4D4 !important;
+  background-color: var(--nv-toolbar) !important;
+  border-color: var(--nv-border) !important;
+  color: var(--nv-text-secondary) !important;
 }
 
-/* Main Workspace / Pasteboard (#606060) */
+/* Main Workspace / Canvas Outside Artboard (#383838) */
 html.theme-illustrator main,
 html.theme-illustrator main > div.bg-\[\#141518\] {
-  background-color: #606060 !important;
+  background-color: var(--nv-canvas-outside) !important;
 }
 
 /* Rulers on canvas */
 html.theme-illustrator main .bg-\[\#1C1D21\] {
-  background-color: #4A4A4A !important;
-  border-color: #383838 !important;
+  background-color: var(--nv-toolbar) !important;
+  border-color: var(--nv-border) !important;
 }
 
 /* Floating HUDs & menus on canvas */
 html.theme-illustrator main .bg-\[\#141518\]\/95,
 html.theme-illustrator main .bg-\[\#1C1D21\]\/95,
 html.theme-illustrator main .bg-\[\#23252B\] {
-  background-color: #424242 !important;
-  border-color: #323232 !important;
-  color: #F2F2F2 !important;
+  background-color: var(--nv-elevated) !important;
+  border-color: var(--nv-border) !important;
+  color: var(--nv-text-primary) !important;
 }
 
-/* Dropdown menus, sub-cards, & recessed surfaces */
+/* Dropdown menus, sub-cards, & secondary surfaces */
 html.theme-illustrator header .bg-\[\#23252B\],
 html.theme-illustrator aside .bg-\[\#23252B\],
 html.theme-illustrator aside .bg-\[\#1C1D21\],
 html.theme-illustrator aside .bg-\[\#18191D\],
 html.theme-illustrator aside .bg-\[\#141518\] {
-  background-color: #464646 !important;
-  border-color: #383838 !important;
+  background-color: var(--nv-panel-secondary) !important;
+  border-color: var(--nv-border) !important;
 }
 
-/* Inputs, Selects & Textareas inside chrome & modals */
+/* Inputs, Selects & Textareas */
 html.theme-illustrator header .bg-\[\#141518\],
 html.theme-illustrator .controlbar-shell .bg-\[\#141518\],
 html.theme-illustrator footer .bg-\[\#141518\],
@@ -149,9 +178,9 @@ html.theme-illustrator aside textarea,
 html.theme-illustrator .controlbar-shell input:not([type="color"]),
 html.theme-illustrator .controlbar-shell select,
 html.theme-illustrator footer select {
-  background-color: #3B3B3B !important;
-  border-color: #303030 !important;
-  color: #F2F2F2 !important;
+  background-color: var(--nv-panel-main) !important;
+  border-color: var(--nv-border) !important;
+  color: var(--nv-text-primary) !important;
 }
 
 /* Buttons inside bars & panels */
@@ -159,40 +188,39 @@ html.theme-illustrator header .bg-\[\#25272C\],
 html.theme-illustrator .controlbar-shell .bg-\[\#25272C\],
 html.theme-illustrator aside .bg-\[\#25272C\],
 html.theme-illustrator aside .bg-\[\#2A2D34\] {
-  background-color: #474747 !important;
-  border-color: #383838 !important;
-  color: #EBEBEB !important;
+  background-color: var(--nv-elevated) !important;
+  border-color: var(--nv-border) !important;
+  color: var(--nv-text-primary) !important;
 }
 
 html.theme-illustrator header .bg-\[\#25272C\]:hover,
 html.theme-illustrator .controlbar-shell .bg-\[\#25272C\]:hover,
 html.theme-illustrator aside .bg-\[\#25272C\]:hover {
-  background-color: #5C5C5C !important;
+  background-color: var(--nv-panel-secondary) !important;
 }
 
-/* Active Tool button on ToolRail (Adobe recessed charcoal tile) */
+/* Active Tool button on ToolRail uses Orange Identity (#FF9A00) */
 html.theme-illustrator aside[aria-label="Alat Menggambar Vektor"] button[aria-pressed="true"] {
-  background-color: #363636 !important;
-  box-shadow: inset 0 1px 2px rgba(0, 0, 0, 0.45), 0 0 0 1px #2D2D2D;
-  color: #FFFFFF !important;
+  background-color: var(--nv-accent) !important;
+  color: var(--nv-panel-main) !important;
 }
 
 html.theme-illustrator aside[aria-label="Alat Menggambar Vektor"] button[aria-pressed="false"] {
-  color: #DCDCDC !important;
+  color: var(--nv-text-secondary) !important;
 }
 
 html.theme-illustrator aside[aria-label="Alat Menggambar Vektor"] button[aria-pressed="false"]:hover {
-  background-color: #464646 !important;
-  color: #FFFFFF !important;
+  background-color: var(--nv-elevated) !important;
+  color: var(--nv-text-primary) !important;
 }
 
-/* Crisp readable labels on #535353 */
+/* Secondary text legibility */
 html.theme-illustrator aside .text-\[\#9CA3AF\],
 html.theme-illustrator header .text-\[\#9CA3AF\],
 html.theme-illustrator .controlbar-shell .text-\[\#9CA3AF\],
 html.theme-illustrator footer .text-\[\#9CA3AF\],
 html.theme-illustrator aside .text-\[\#6B7280\] {
-  color: #C7C7C7 !important;
+  color: var(--nv-text-secondary) !important;
 }
 
 html.theme-illustrator aside .border-\[\#32353D\],
@@ -200,45 +228,47 @@ html.theme-illustrator aside .border-\[\#2A2D34\],
 html.theme-illustrator header .border-\[\#32353D\],
 html.theme-illustrator .controlbar-shell .border-\[\#32353D\],
 html.theme-illustrator .controlbar-shell .bg-\[\#32353D\] {
-  border-color: #3B3B3B !important;
+  border-color: var(--nv-border) !important;
 }
 
-/* Modals matching Adobe Neutral Gray */
+/* Modals & Elevated Popups */
+html.theme-illustrator div.fixed.inset-0 > div.bg-\[\#1C1D21\],
 html.theme-illustrator div.fixed.inset-0 > div.bg-\[\#1C1D22\],
 html.theme-illustrator div.fixed.inset-0 > div.bg-\[\#1E2025\],
 html.theme-illustrator div.fixed.inset-0 > div.bg-\[\#18191D\] {
-  background-color: #4E4E4E !important;
-  border-color: #363636 !important;
-  color: #EFEFEF !important;
+  background-color: var(--nv-elevated) !important;
+  border-color: var(--nv-border) !important;
+  color: var(--nv-text-primary) !important;
 }
 
 html.theme-illustrator div.fixed.inset-0 .bg-\[\#17181C\],
 html.theme-illustrator div.fixed.inset-0 .bg-\[\#141518\] {
-  background-color: #3D3D3D !important;
-  border-color: #313131 !important;
+  background-color: var(--nv-panel-main) !important;
+  border-color: var(--nv-border) !important;
 }
 
 html.theme-illustrator div.fixed.inset-0 .bg-\[\#23252B\],
 html.theme-illustrator div.fixed.inset-0 .bg-\[\#25272C\] {
-  background-color: #454545 !important;
-  border-color: #373737 !important;
+  background-color: var(--nv-panel-secondary) !important;
+  border-color: var(--nv-border) !important;
 }
 
 html.theme-illustrator div.fixed.inset-0 input:not([type="color"]):not([type="range"]):not([type="checkbox"]),
 html.theme-illustrator div.fixed.inset-0 select,
 html.theme-illustrator div.fixed.inset-0 textarea {
-  background-color: #383838 !important;
-  border-color: #2D2D2D !important;
-  color: #F3F3F3 !important;
+  background-color: var(--nv-panel-main) !important;
+  border-color: var(--nv-border) !important;
+  color: var(--nv-text-primary) !important;
 }
 
 /* =========================================================================
    LIGHT STUDIO MODE (html.theme-light)
+   Background: #F2F2F2, Panel: #FFFFFF, Text: #252525
    ========================================================================= */
 html.theme-light body,
 html.theme-light .studio-shell {
-  background-color: #E5E7EB !important;
-  color: #111827 !important;
+  background-color: var(--nv-light-bg) !important;
+  color: var(--nv-light-text) !important;
 }
 
 html.theme-light header,
@@ -247,25 +277,25 @@ html.theme-light footer,
 html.theme-light .controlbar-shell,
 html.theme-light .controlbar-options,
 html.theme-light [role="dialog"] > div {
-  background-color: #F3F4F6 !important;
-  border-color: #D1D5DB !important;
-  color: #111827 !important;
+  background-color: var(--nv-light-panel) !important;
+  border-color: #D4D4D4 !important;
+  color: var(--nv-light-text) !important;
 }
 
 html.theme-light .controlbar-tabs {
-  background-color: #E5E7EB !important;
-  border-color: #D1D5DB !important;
+  background-color: var(--nv-light-bg) !important;
+  border-color: #D4D4D4 !important;
 }
 
 html.theme-light .controlbar-tab-active {
-  background-color: #F3F4F6 !important;
-  border-color: #D1D5DB !important;
-  color: #111827 !important;
+  background-color: var(--nv-light-panel) !important;
+  border-color: #D4D4D4 !important;
+  color: var(--nv-light-text) !important;
 }
 
 html.theme-light .controlbar-tab-idle {
-  background-color: #E5E7EB !important;
-  color: #4B5563 !important;
+  background-color: var(--nv-light-bg) !important;
+  color: #555555 !important;
 }
 
 html.theme-light header nav,
@@ -276,15 +306,15 @@ html.theme-light footer,
 html.theme-light [role="dialog"] label,
 html.theme-light [role="dialog"] h2,
 html.theme-light [role="dialog"] p {
-  color: #1F2937;
+  color: var(--nv-light-text);
 }
 
 html.theme-light header .bg-\[\#23252B\],
 html.theme-light aside .bg-\[\#23252B\],
 html.theme-light [role="dialog"] .bg-\[\#23252B\] {
-  background-color: #FFFFFF !important;
-  border-color: #D1D5DB !important;
-  color: #111827 !important;
+  background-color: var(--nv-light-panel) !important;
+  border-color: #D4D4D4 !important;
+  color: var(--nv-light-text) !important;
 }
 
 html.theme-light header .bg-\[\#141518\],
@@ -299,37 +329,46 @@ html.theme-light .controlbar-shell input:not([type="color"]),
 html.theme-light .controlbar-shell select,
 html.theme-light [role="dialog"] input:not([type="color"]):not([type="range"]):not([type="checkbox"]),
 html.theme-light [role="dialog"] select {
-  background-color: #FFFFFF !important;
-  border-color: #CBD5E1 !important;
-  color: #111827 !important;
+  background-color: var(--nv-light-panel) !important;
+  border-color: #CCCCCC !important;
+  color: var(--nv-light-text) !important;
 }
 
 html.theme-light header .bg-\[\#25272C\],
 html.theme-light .controlbar-shell .bg-\[\#25272C\],
 html.theme-light aside .bg-\[\#25272C\],
 html.theme-light aside .bg-\[\#2A2D34\] {
-  background-color: #E5E7EB !important;
-  border-color: #CBD5E1 !important;
-  color: #111827 !important;
+  background-color: var(--nv-light-bg) !important;
+  border-color: #D4D4D4 !important;
+  color: var(--nv-light-text) !important;
 }
 
 html.theme-light aside .text-white,
 html.theme-light header .text-white,
 html.theme-light footer .text-white,
 html.theme-light [role="dialog"] .text-white {
-  color: #111827 !important;
+  color: var(--nv-light-text) !important;
 }
 
 html.theme-light aside .bg-\[\#2F80ED\],
 html.theme-light header .bg-\[\#2F80ED\],
-html.theme-light [role="dialog"] .bg-\[\#2F80ED\] {
+html.theme-light [role="dialog"] .bg-\[\#2F80ED\],
+html.theme-light aside .bg-\[\#2680EB\],
+html.theme-light header .bg-\[\#2680EB\],
+html.theme-light [role="dialog"] .bg-\[\#2680EB\] {
   color: #FFFFFF !important;
 }
 
+html.theme-light aside .bg-\[\#FF9A00\],
+html.theme-light header .bg-\[\#FF9A00\],
+html.theme-light [role="dialog"] .bg-\[\#FF9A00\] {
+  color: #1E1E1E !important;
+}
+
 html.theme-light main {
-  background-color: #E2E8F0 !important;
+  background-color: #E2E2E2 !important;
 }
 
 html.theme-light main .bg-\[\#141518\] {
-  background-color: #CBD5E1 !important;
+  background-color: #D6D6D6 !important;
 }

@@ -8,6 +8,7 @@ import { InspectorPanel } from './components/InspectorPanel';
 import { ToolRail } from './components/ToolRail';
 import { TopBar } from './components/TopBar';
 import { TransformEachModal } from './components/TransformEachModal';
+import { RotateModal } from './components/RotateModal';
 import { FindReplaceModal, FontManagerModal } from './components/TypeModals';
 import { PrepressModalTab, PrintSetupPreflightModal } from './components/PrepressModals';
 import { ImageTraceModal, PatternMakerModal } from './components/AssetsTraceModal';
@@ -45,7 +46,10 @@ import {
 import { UpdateModal } from './components/UpdateModal';
 import { ShowcaseGalleryModal } from './components/ShowcaseGalleryModal';
 import { TutorialTour, hasCompletedTour, markTourCompleted } from './components/TutorialTour';
+import { AboutModal } from './components/AboutModal';
+import { SplashScreen } from './components/SplashScreen';
 import {
+  APP_BUILD,
   APP_VERSION,
   DesktopInfo,
   UpdaterState,
@@ -144,12 +148,16 @@ import {
   flipObjects,
   getMultiBounds,
   getObjectBounds,
+  getRotatedObjectAABB,
   invertSelection,
   joinSelectedPaths,
   openPath,
   reversePathDirection,
+  rotateObjectAroundPivot,
+  rotateObjectsAroundPivot,
   round2,
   roundCornerAtAnchor,
+  scaleObjectToBounds,
   selectAllTextObjects,
   selectSameFillColor,
   selectSameStrokeColor,
@@ -284,6 +292,7 @@ const TOOL_LABELS: Record<ToolId, string> = {
   livePaint: 'Live Paint Tool (Shift+L) — Klik area tertutup antar objek untuk mewarnai secara terpisah',
   width: 'Width Tool (Shift+W) — Klik & seret garis untuk mengubah ketebalan stroke (Alt+Seret asimetris)',
   blend: 'Blend Tool (W) — Klik objek pertama lalu objek kedua untuk membuat transisi Live Blend',
+  rotate: 'Rotate Tool (R) — Klik untuk atur pivot, seret untuk putar (Shift 45°, Alt+Seret salin, klik 2× dialog)',
   freeTransform: 'Free Transform Tool (E) — Seret sudut/sisi untuk Distort, Perspective, atau Shear langsung',
   liquify: 'Liquify Tool (Shift+R) — Sapukan kuas Warp, Twirl, Pucker, Bloat, Scallop, Crystallize, atau Wrinkle',
   gradientMesh: 'Gradient Mesh Tool (Shift+U) — Klik objek atau seret titik mesh untuk gradasi warna 2D',
@@ -579,6 +588,8 @@ export default function App() {
   const [commandSearchOpen, setCommandSearchOpen] = useState(false);
   const [shortcutModalOpen, setShortcutModalOpen] = useState(false);
   const [helpModalOpen, setHelpModalOpen] = useState(false);
+  const [aboutModalOpen, setAboutModalOpen] = useState(false);
+  const [showSplash, setShowSplash] = useState(true);
   const [showcaseGalleryOpen, setShowcaseGalleryOpen] = useState(false);
   const [tutorialTourOpen, setTutorialTourOpen] = useState(false);
   const [showTourPrompt, setShowTourPrompt] = useState<boolean>(() => !hasCompletedTour());
@@ -605,6 +616,10 @@ export default function App() {
   selectedIdsRef.current = selectedIds;
   const lastCollabCursorRef = useRef<{ x: number | null; y: number | null }>({ x: null, y: null });
   const [transformEachOpen, setTransformEachOpen] = useState(false);
+  const [rotateModalOpen, setRotateModalOpen] = useState(false);
+  const [rotatePivot, setRotatePivot] = useState<{ x: number; y: number } | null>(null);
+  const [rotateDefaultCenter, setRotateDefaultCenter] = useState<{ x: number; y: number } | null>(null);
+  const rotatePreviewBaseObjectsRef = useRef<VectorObject[] | null>(null);
   const powerDuplicateSeedRef = useRef<{ ids: string[]; baseObjects: VectorObject[] } | null>(null);
   const powerDuplicateDeltaRef = useRef<PowerDuplicateDelta | null>(null);
   const [historyDepth, setHistoryDepth] = useState<number>(loadHistoryDepth);
@@ -1591,6 +1606,155 @@ export default function App() {
     },
     [doc.objects, selectedIds, commitObjects, appendMacroStep]
   );
+
+  const computeSelectionRotateCenter = useCallback((objs: VectorObject[], ids: string[]) => {
+    const sel = objs.filter((o) => ids.includes(o.id));
+    if (sel.length === 0) return null;
+    if (sel.length === 1) {
+      const b = getObjectBounds(sel[0]);
+      return { x: round2(b.x + b.width / 2), y: round2(b.y + b.height / 2) };
+    }
+    let minX = Infinity;
+    let minY = Infinity;
+    let maxX = -Infinity;
+    let maxY = -Infinity;
+    for (const o of sel) {
+      const b = getRotatedObjectAABB(o);
+      minX = Math.min(minX, b.x);
+      minY = Math.min(minY, b.y);
+      maxX = Math.max(maxX, b.x + b.width);
+      maxY = Math.max(maxY, b.y + b.height);
+    }
+    return { x: round2((minX + maxX) / 2), y: round2((minY + maxY) / 2) };
+  }, []);
+
+  const handleOpenRotateModal = useCallback(
+    (explicitPivot?: { x: number; y: number }) => {
+      const currentSelected = selectedIdsRef.current;
+      const currentObjects = docRef.current.objects;
+      if (currentSelected.length === 0) {
+        setNoticeBanner('Pilih minimal satu objek terlebih dahulu untuk memutar.');
+        return;
+      }
+      const center = computeSelectionRotateCenter(currentObjects, currentSelected);
+      rotatePreviewBaseObjectsRef.current = currentObjects;
+      setRotateDefaultCenter(center);
+      if (explicitPivot) {
+        setRotatePivot(explicitPivot);
+      }
+      setRotateModalOpen(true);
+    },
+    [computeSelectionRotateCenter]
+  );
+
+  const handleRotatePreview = useCallback(
+    (angleDeg: number | null, pivot: { x: number; y: number } | null) => {
+      if (angleDeg === null || !pivot) {
+        if (rotatePreviewBaseObjectsRef.current) {
+          previewObjects(rotatePreviewBaseObjectsRef.current);
+        }
+        return;
+      }
+      const base = rotatePreviewBaseObjectsRef.current ?? docRef.current.objects;
+      if (!rotatePreviewBaseObjectsRef.current) {
+        rotatePreviewBaseObjectsRef.current = base;
+      }
+      const next = rotateObjectsAroundPivot(
+        base,
+        selectedIdsRef.current,
+        angleDeg,
+        pivot,
+        (o) => isObjectEffectivelyLocked(o, docRef.current.layers)
+      );
+      previewObjects(next);
+    },
+    [previewObjects]
+  );
+
+  const handleCommitRotateCopy = useCallback(
+    (
+      nextObjects: VectorObject[],
+      newIds: string[],
+      deltaDeg: number,
+      pivot: { x: number; y: number }
+    ) => {
+      powerDuplicateDeltaRef.current = {
+        dx: 0,
+        dy: 0,
+        dRotation: deltaDeg,
+        scaleX: 1,
+        scaleY: 1,
+        pivot,
+      };
+      powerDuplicateSeedRef.current = { ids: newIds, baseObjects: nextObjects };
+      commitObjects(nextObjects, newIds, 'Salin & Putar');
+      appendMacroStep('transform', `Salin & Putar ${round2(deltaDeg)}°`, {
+        rotateDeg: deltaDeg,
+        pivot,
+        copy: true,
+      });
+      setNoticeBanner(`Salin & putar ${round2(deltaDeg)}° diterapkan — tekan Ctrl+D untuk mengulang pola melingkar.`);
+    },
+    [commitObjects, appendMacroStep]
+  );
+
+  const handleApplyRotateModal = useCallback(
+    (angleDeg: number, pivot: { x: number; y: number }, copy: boolean) => {
+      const base = rotatePreviewBaseObjectsRef.current ?? docRef.current.objects;
+      const curSelected = selectedIdsRef.current;
+      const curLayers = docRef.current.layers;
+      rotatePreviewBaseObjectsRef.current = null;
+      setRotateModalOpen(false);
+
+      if (curSelected.length === 0) return;
+
+      if (copy) {
+        const clones: VectorObject[] = [];
+        const newIds: string[] = [];
+        for (const o of base) {
+          if (curSelected.includes(o.id) && !isObjectEffectivelyLocked(o, curLayers)) {
+            const id = uid('rotcopy');
+            newIds.push(id);
+            const rotated = rotateObjectAroundPivot(o, angleDeg, pivot.x, pivot.y);
+            clones.push({
+              ...rotated,
+              id,
+              name: `${o.name} Salinan`,
+              groupId: null,
+            });
+          }
+        }
+        if (clones.length > 0) {
+          handleCommitRotateCopy([...base, ...clones], newIds, angleDeg, pivot);
+        }
+      } else {
+        const rotated = rotateObjectsAroundPivot(
+          base,
+          curSelected,
+          angleDeg,
+          pivot,
+          (o) => isObjectEffectivelyLocked(o, curLayers)
+        );
+        commitObjects(rotated, undefined, `Putar ${round2(angleDeg)}°`);
+        appendMacroStep('transform', `Putar ${round2(angleDeg)}°`, {
+          rotateDeg: angleDeg,
+          pivot,
+        });
+        setNoticeBanner(`Objek diputar ${round2(angleDeg)}° mengelilingi pivot.`);
+      }
+    },
+    [commitObjects, handleCommitRotateCopy, appendMacroStep]
+  );
+
+  useEffect(() => {
+    setRotatePivot(null);
+  }, [selectedIds]);
+
+  useEffect(() => {
+    if (activeTool !== 'rotate' && !rotateModalOpen) {
+      setRotatePivot(null);
+    }
+  }, [activeTool, rotateModalOpen]);
 
   const handleGenerateContour = useCallback(
     (direction: 'outward' | 'inward', steps: number, offsetPx: number, endFillColor?: string | null) => {
@@ -3786,6 +3950,7 @@ export default function App() {
     { id: 'cmd_recovery', label: 'Riwayat Simpan IndexedDB & Pemulihan', category: 'File', action: () => { setRecoveryModalTab('recovery'); setRecoveryModalOpen(true); } },
     { id: 'cmd_history_depth', label: 'Atur Kedalaman History Undo/Redo', category: 'Edit', action: () => { setRecoveryModalTab('history'); setRecoveryModalOpen(true); } },
     { id: 'cmd_benchmark', label: 'Uji Benchmark Performa (100–10.000 Objek)', category: 'Bantuan', action: () => { setRecoveryModalTab('benchmark'); setRecoveryModalOpen(true); } },
+    { id: 'cmd_about', label: 'About Naysoft Vecta (Tentang & Ekspor Logo)', category: 'Bantuan', action: () => setAboutModalOpen(true) },
     { id: 'cmd_check_updates', label: 'Cek Pembaruan Aplikasi (GitHub Release)', category: 'Bantuan', action: () => { setUpdateModalOpen(true); void handleCheckForUpdates(); } },
     { id: 'cmd_trace', label: 'Buka Image Trace (Raster ke Vektor)', category: 'Objek', action: () => setImageTraceOpen(true) },
     { id: 'cmd_ai_vector', label: 'AI Vector Studio (Generate SVG)', category: 'Objek', action: () => setAiVectorModalOpen(true) },
@@ -3807,6 +3972,7 @@ export default function App() {
     { id: 'cmd_cloud_assets', label: 'Pustaka Aset Cloud Bersama (Simbol/Palet)', category: 'Cloud', action: () => { setCloudModalTab('sharedAssets'); setCloudModalOpen(true); } },
     { id: 'cmd_cloud_collab', label: 'Kolaborasi Live Multi-Pengguna (WebSocket)', category: 'Cloud', action: () => { setCloudModalTab('collab'); setCloudModalOpen(true); } },
     { id: 'cmd_transform_each', label: 'Transform Each (Skala/Rotasi Tiap Objek)', category: 'Objek', shortcut: 'Ctrl+Alt+Shift+D', disabled: selectedIds.length === 0, action: () => setTransformEachOpen(true) },
+    { id: 'cmd_rotate_dialog', label: 'Rotate (Putar Objek dengan Sudut & Pivot)...', category: 'Objek', disabled: selectedIds.length === 0, action: () => handleOpenRotateModal() },
     { id: 'cmd_dist_h', label: 'Distribusi Jarak Horizontal Sama Rata', category: 'Objek', disabled: selectedIds.length < 2, action: () => handleDistribute('space-h', false) },
     { id: 'cmd_dist_v', label: 'Distribusi Jarak Vertikal Sama Rata', category: 'Objek', disabled: selectedIds.length < 2, action: () => handleDistribute('space-v', false) },
     { id: 'cmd_contour', label: 'Buat Kontur Konsentris (3 Lapis Luar)', category: 'Objek', disabled: selectedIds.length === 0, action: () => handleGenerateContour('outward', 3, 8, '#F59E0B') },
@@ -3833,6 +3999,7 @@ export default function App() {
     handleToggleLiveRepeater,
     handleToggle3DExtrude,
     handleCheckForUpdates,
+    handleOpenRotateModal,
     themeMode,
   ]);
 
@@ -4017,6 +4184,11 @@ export default function App() {
         setNewDocModal(true);
         return;
       }
+      if (e.key === 'Enter' && !meta && activeTool === 'rotate' && selectedIds.length > 0 && !rotateModalOpen) {
+        e.preventDefault();
+        handleOpenRotateModal();
+        return;
+      }
       if (e.key === 'Delete' || e.key === 'Backspace') {
         if (activeTool === 'direct' && selectedAnchor) {
           e.preventDefault();
@@ -4129,6 +4301,8 @@ export default function App() {
     handleExport,
     customShortcuts,
     presentationMode,
+    rotateModalOpen,
+    handleOpenRotateModal,
   ]);
 
   useEffect(() => {
@@ -4143,7 +4317,7 @@ export default function App() {
   );
 
   return (
-    <div className="studio-shell h-screen w-screen flex flex-col bg-[#141518] text-[#F3F4F6] overflow-hidden">
+    <div className="studio-shell h-screen w-screen flex flex-col bg-[#252525] text-[#F2F2F2] overflow-hidden">
       {!presentationMode && (
       <TopBar
         title={doc.title}
@@ -4318,6 +4492,7 @@ export default function App() {
         }}
         onDistribute={handleDistribute}
         onOpenTransformEach={() => setTransformEachOpen(true)}
+        onOpenRotateModal={() => handleOpenRotateModal()}
         onGenerateContour={(dir, steps, offset) => handleGenerateContour(dir, steps, offset, '#F59E0B')}
         onOpenRecolorModal={() => setRecolorModalOpen(true)}
         onOpenGraphModal={() => setGraphModalOpen(true)}
@@ -4344,6 +4519,7 @@ export default function App() {
           setShowTourPrompt(false);
           setTutorialTourOpen(true);
         }}
+        onOpenAboutModal={() => setAboutModalOpen(true)}
       />
       )}
 
@@ -4428,6 +4604,45 @@ export default function App() {
             );
           }
         }}
+        onUpdateSelectedBounds={(patch) => {
+          if (selectedObjects.length === 0) return;
+          const curBox = getMultiBounds(selectedObjects);
+          if (!curBox) return;
+          const targetBox = {
+            x: patch.x ?? curBox.x,
+            y: patch.y ?? curBox.y,
+            width: Math.max(2, patch.width ?? curBox.width),
+            height: Math.max(2, patch.height ?? curBox.height),
+          };
+          const dx = targetBox.x - curBox.x;
+          const dy = targetBox.y - curBox.y;
+          const scaleX = curBox.width > 0.001 ? targetBox.width / curBox.width : 1;
+          const scaleY = curBox.height > 0.001 ? targetBox.height / curBox.height : 1;
+          const resizing = patch.width !== undefined || patch.height !== undefined;
+          commitObjects(
+            doc.objects.map((o) => {
+              if (!selectedIds.includes(o.id)) return o;
+              if (!resizing) {
+                return translateObject(o, dx, dy);
+              }
+              const ob = getObjectBounds(o);
+              return scaleObjectToBounds(o, {
+                x: targetBox.x + (ob.x - curBox.x) * scaleX,
+                y: targetBox.y + (ob.y - curBox.y) * scaleY,
+                width: Math.max(2, ob.width * scaleX),
+                height: Math.max(2, ob.height * scaleY),
+              });
+            })
+          );
+        }}
+        onChangeRotation={(deg) => {
+          if (selectedIds.length > 0) {
+            commitObjects(
+              doc.objects.map((o) => (selectedIds.includes(o.id) ? { ...o, rotation: deg } : o))
+            );
+          }
+        }}
+        onAlignSelected={(mode) => handleAlign(mode, selectedIds.length === 1)}
         onGroupSelected={handleGroupSelected}
         onUngroupSelected={handleUngroupSelected}
         onConvertToPath={handleConvertToPath}
@@ -4444,6 +4659,11 @@ export default function App() {
         <ToolRail
           activeTool={activeTool}
           onSelectTool={setActiveTool}
+          onDoubleClickTool={(tool) => {
+            if (tool === 'rotate') {
+              handleOpenRotateModal();
+            }
+          }}
           activeFill={activeFill}
           activeStroke={activeStroke}
           activeColorTarget={activeColorTarget}
@@ -4485,8 +4705,8 @@ export default function App() {
             <div className="absolute bottom-3 right-3 z-30 bg-[#1C1D21]/95 border border-[#32353D] rounded-xl px-4 py-3 text-xs text-[#F3F4F6] shadow-2xl max-w-sm space-y-2.5">
               <div className="flex items-start justify-between gap-2">
                 <div>
-                  <div className="font-semibold text-white">Baru di VektorAI Studio?</div>
-                  <p className="text-[11px] text-[#9CA3AF] mt-0.5 leading-relaxed">
+                  <div className="font-semibold text-white">Baru di NAYSOFT VECTA?</div>
+                  <p className="text-[11px] text-[#A0A0A0] mt-0.5 leading-relaxed">
                     Jelajahi 6 hasil karya vektor siap edit atau ikuti tur tutorial singkat area kerja.
                   </p>
                 </div>
@@ -4626,6 +4846,10 @@ export default function App() {
             onViewportCountChange={setViewportVisibleCount}
             remoteParticipants={collabParticipants}
             localCollabClientId={collabClientRef.current?.clientId ?? null}
+            rotatePivot={rotatePivot}
+            onChangeRotatePivot={setRotatePivot}
+            onOpenRotateDialog={(piv) => handleOpenRotateModal(piv)}
+            onCommitRotateCopy={handleCommitRotateCopy}
           />
         </main>
 
@@ -4973,14 +5197,14 @@ export default function App() {
         const activeIcc = getIccProfile(docPrintSettings.iccProfileId, doc.customIccProfiles ?? []);
         const unitLabel = UNIT_LABELS[docPrintSettings.unit];
         return (
-          <footer className="h-7 bg-[#1C1D21] border-t border-[#32353D] px-3 flex items-center justify-between text-[11px] text-[#9CA3AF] select-none shrink-0 gap-2">
-            <span className="truncate pr-2">{TOOL_LABELS[activeTool]}</span>
+          <footer className="h-7 bg-[#202020] border-t border-[#454545] px-3 flex items-center justify-between text-[11px] text-[#A0A0A0] select-none shrink-0 gap-2">
+            <span className="truncate pr-2 text-[#F2F2F2]">{TOOL_LABELS[activeTool]}</span>
             <div className="flex items-center gap-2.5 shrink-0 font-mono-num">
-              <span className="text-[#E5E7EB]" title="Level Zoom Kanvas">
+              <span className="text-[#F2F2F2]" title="Level Zoom Kanvas">
                 {Math.round(zoom * 100)}%
               </span>
               {selBounds && (
-                <span className="hidden lg:inline text-[#60A5FA]" title="Koordinat & Ukuran Seleksi">
+                <span className="hidden lg:inline text-[#2680EB]" title="Koordinat & Ukuran Seleksi">
                   Sel: {formatUnitValue(selBounds.x, docPrintSettings.unit)},{' '}
                   {formatUnitValue(selBounds.y, docPrintSettings.unit)} ·{' '}
                   {formatUnitValue(selBounds.width, docPrintSettings.unit)}×
@@ -4994,8 +5218,8 @@ export default function App() {
               <span
                 className={`hidden xl:inline px-1.5 py-0.5 rounded text-[10px] border ${
                   docPrintSettings.softProofing
-                    ? 'border-[#FF9A00]/50 text-[#FF9A00] bg-[#FF9A00]/10'
-                    : 'border-[#32353D] text-[#D1D5DB] bg-[#141518]'
+                    ? 'border-[#FF9A00]/60 text-[#FF9A00] bg-[#FF9A00]/10'
+                    : 'border-[#454545] text-[#F2F2F2] bg-[#1E1E1E]'
                 }`}
                 title={activeIcc.name}
               >
@@ -5006,7 +5230,7 @@ export default function App() {
                 aria-label="Pilih Artboard Aktif"
                 value={activeArtboardId}
                 onChange={(e) => handleSelectArtboard(e.target.value)}
-                className="hidden md:inline bg-[#141518] border border-[#32353D] rounded px-1.5 py-0.5 text-[11px] text-[#E5E7EB]"
+                className="hidden md:inline bg-[#1E1E1E] border border-[#454545] rounded px-1.5 py-0.5 text-[11px] text-[#F2F2F2]"
               >
                 {docArtboards.map((ab, idx) => (
                   <option key={ab.id} value={ab.id}>
@@ -5017,16 +5241,11 @@ export default function App() {
               <span>{doc.objects.length} objek</span>
               <button
                 type="button"
-                onClick={() => {
-                  setUpdateModalOpen(true);
-                  if (updaterState.status === 'idle') {
-                    void handleCheckForUpdates();
-                  }
-                }}
-                title="Versi aplikasi saat ini — klik untuk cek pembaruan"
-                className="text-[#9CA3AF] hover:text-white transition-colors"
+                onClick={() => setAboutModalOpen(true)}
+                title="NAYSOFT VECTA — Klik untuk Info & Ekspor Logo"
+                className="text-[#FF9A00] hover:text-[#FF5A1F] transition-colors font-medium"
               >
-                v{APP_VERSION}
+                v{APP_VERSION} · Build {APP_BUILD}
               </button>
             </div>
           </footer>
@@ -5377,6 +5596,23 @@ export default function App() {
         onApply={handleApplyTransformEach}
       />
 
+      <RotateModal
+        isOpen={rotateModalOpen}
+        selectionCount={selectedIds.length}
+        defaultCenter={rotateDefaultCenter}
+        customPivot={rotatePivot}
+        onResetPivot={() => setRotatePivot(null)}
+        onPreview={handleRotatePreview}
+        onApply={handleApplyRotateModal}
+        onClose={() => {
+          if (rotatePreviewBaseObjectsRef.current) {
+            previewObjects(rotatePreviewBaseObjectsRef.current);
+            rotatePreviewBaseObjectsRef.current = null;
+          }
+          setRotateModalOpen(false);
+        }}
+      />
+
       <AiVectorModal
         isOpen={aiVectorModalOpen}
         onClose={() => setAiVectorModalOpen(false)}
@@ -5446,6 +5682,19 @@ export default function App() {
         onClose={() => setShowcaseGalleryOpen(false)}
         onOpenArtwork={handleOpenShowcaseArtwork}
       />
+
+      <AboutModal
+        isOpen={aboutModalOpen}
+        onClose={() => setAboutModalOpen(false)}
+        appVersion={APP_VERSION}
+      />
+
+      {showSplash && (
+        <SplashScreen
+          onFinish={() => setShowSplash(false)}
+          readySignal={true}
+        />
+      )}
 
       <TutorialTour
         isOpen={tutorialTourOpen}

@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { TOOL_CURSORS, makeRotateCursor, resolveCanvasToolCursor } from './toolCursors';
 import {
   convertObjectToPath,
   deleteAnchorPoint,
@@ -8,9 +9,11 @@ import {
   getMultiBounds,
   getObjectBounds,
   getPolygonVertices,
+  getRotatedObjectAABB,
   insertAnchorPoint,
   pathToSvgD,
   pointsToSvgPath,
+  rotateObjectsAroundPivot,
   round2,
   scaleObjectToBounds,
   snapVal,
@@ -206,6 +209,15 @@ interface ArtboardCanvasProps {
   onViewportCountChange?: (visibleCount: number) => void;
   remoteParticipants?: CollabParticipant[];
   localCollabClientId?: string | null;
+  rotatePivot?: { x: number; y: number } | null;
+  onChangeRotatePivot?: (pivot: { x: number; y: number } | null) => void;
+  onOpenRotateDialog?: (pivot?: { x: number; y: number }) => void;
+  onCommitRotateCopy?: (
+    objects: VectorObject[],
+    newIds: string[],
+    deltaDeg: number,
+    pivot: { x: number; y: number }
+  ) => void;
 }
 
 type DragMode =
@@ -224,6 +236,7 @@ type DragMode =
       type: 'resize';
       handle: string;
       startBox: BoundingBox;
+      boxRotation?: number;
       initialObjects: VectorObject[];
     }
   | {
@@ -231,6 +244,20 @@ type DragMode =
       cx: number;
       cy: number;
       startAngle: number;
+      startPt: { x: number; y: number };
+      initialObjects: VectorObject[];
+      baseObjects?: VectorObject[];
+      clonedIds?: string[];
+      altCopy?: boolean;
+      singleInitialRotation?: number | null;
+    }
+  | {
+      type: 'rotateToolPending';
+      startClientX: number;
+      startClientY: number;
+      startPt: { x: number; y: number };
+      pivot: { x: number; y: number };
+      altKey: boolean;
       initialObjects: VectorObject[];
     }
   | {
@@ -480,6 +507,10 @@ export const ArtboardCanvas: React.FC<ArtboardCanvasProps> = ({
   onViewportCountChange,
   remoteParticipants = [],
   localCollabClientId = null,
+  rotatePivot = null,
+  onChangeRotatePivot,
+  onOpenRotateDialog,
+  onCommitRotateCopy,
 }) => {
   const printSettings = printSettingsProp ?? DEFAULT_PRINT_SETTINGS;
   const swatches = swatchesProp ?? DEFAULT_SWATCHES;
@@ -562,6 +593,16 @@ export const ArtboardCanvas: React.FC<ArtboardCanvasProps> = ({
   const [fileDragOver, setFileDragOver] = useState(false);
   const [contextMenu, setContextMenu] = useState<{ x: number; y: number } | null>(null);
   const [hudBadge, setHudBadge] = useState<{ clientX: number; clientY: number; label: string } | null>(null);
+  const [rotateGuide, setRotateGuide] = useState<{
+    cx: number;
+    cy: number;
+    startPt: { x: number; y: number };
+    currPt: { x: number; y: number };
+    delta: number;
+    snapped: boolean;
+    altCopy: boolean;
+  } | null>(null);
+  const rotateLastDeltaRef = useRef<number>(0);
   const [lastMeasure, setLastMeasure] = useState<{
     p1: { x: number; y: number };
     p2: { x: number; y: number };
@@ -619,7 +660,36 @@ export const ArtboardCanvas: React.FC<ArtboardCanvasProps> = ({
     [activeTool, objects, selectedIds, selectedObjects]
   );
 
-  const selectionBox = useMemo(() => getMultiBounds(selectedObjects), [selectedObjects]);
+  const selectionBox = useMemo(() => {
+    if (selectedObjects.length === 0) return null;
+    if (selectedObjects.length === 1) return getObjectBounds(selectedObjects[0]);
+    let minX = Infinity;
+    let minY = Infinity;
+    let maxX = -Infinity;
+    let maxY = -Infinity;
+    for (const o of selectedObjects) {
+      const b = getRotatedObjectAABB(o);
+      minX = Math.min(minX, b.x);
+      minY = Math.min(minY, b.y);
+      maxX = Math.max(maxX, b.x + b.width);
+      maxY = Math.max(maxY, b.y + b.height);
+    }
+    return { x: minX, y: minY, width: maxX - minX, height: maxY - minY };
+  }, [selectedObjects]);
+
+  const selectionBoxRotation = useMemo(
+    () => (selectedObjects.length === 1 ? selectedObjects[0].rotation ?? 0 : 0),
+    [selectedObjects]
+  );
+
+  const selectionPivot = useMemo(() => {
+    if (rotatePivot) return rotatePivot;
+    if (!selectionBox) return null;
+    return {
+      x: round2(selectionBox.x + selectionBox.width / 2),
+      y: round2(selectionBox.y + selectionBox.height / 2),
+    };
+  }, [rotatePivot, selectionBox]);
 
   const findNearestVertex = useCallback(
     (pt: { x: number; y: number }): { x: number; y: number } | null => {
@@ -1193,6 +1263,21 @@ export const ArtboardCanvas: React.FC<ArtboardCanvasProps> = ({
       return;
     }
 
+    if (activeTool === 'rotate') {
+      if (selectedIds.length > 0 && selectionPivot) {
+        setDrag({
+          type: 'rotateToolPending',
+          startClientX: e.clientX,
+          startClientY: e.clientY,
+          startPt: pt,
+          pivot: selectionPivot,
+          altKey: e.altKey,
+          initialObjects: objects,
+        });
+      }
+      return;
+    }
+
     if (activeTool === 'select' || activeTool === 'groupSelect' || activeTool === 'direct' || activeTool === 'freeTransform') {
       if (!e.shiftKey) {
         onSelectIds([]);
@@ -1293,6 +1378,7 @@ export const ArtboardCanvas: React.FC<ArtboardCanvasProps> = ({
         activeTool !== 'lasso' &&
         activeTool !== 'magicWand' &&
         activeTool !== 'freeTransform' &&
+        activeTool !== 'rotate' &&
         activeTool !== 'eyedropper' &&
         activeTool !== 'scissors' &&
         activeTool !== 'gradient')
@@ -1379,6 +1465,28 @@ export const ArtboardCanvas: React.FC<ArtboardCanvasProps> = ({
 
     if (activeTool === 'direct' || activeTool === 'freeTransform') {
       onSelectIds([obj.id]);
+      return;
+    }
+
+    if (activeTool === 'rotate') {
+      if (selectedIds.length === 0) {
+        onSelectIds([obj.id]);
+        return;
+      }
+      const fallbackBounds = getObjectBounds(obj);
+      const activePiv = selectionPivot ?? {
+        x: fallbackBounds.x + fallbackBounds.width / 2,
+        y: fallbackBounds.y + fallbackBounds.height / 2,
+      };
+      setDrag({
+        type: 'rotateToolPending',
+        startClientX: e.clientX,
+        startClientY: e.clientY,
+        startPt: pt,
+        pivot: activePiv,
+        altKey: e.altKey,
+        initialObjects: objects,
+      });
       return;
     }
 
@@ -1953,21 +2061,37 @@ export const ArtboardCanvas: React.FC<ArtboardCanvasProps> = ({
 
     if (drag.type === 'resize') {
       const b = drag.startBox;
+      const rot = drag.boxRotation ?? 0;
+      const oldCx = b.x + b.width / 2;
+      const oldCy = b.y + b.height / 2;
+      let effPt = pt;
+      if (rot) {
+        const rad = (-rot * Math.PI) / 180;
+        const cos = Math.cos(rad);
+        const sin = Math.sin(rad);
+        const dx = pt.x - oldCx;
+        const dy = pt.y - oldCy;
+        effPt = {
+          x: oldCx + dx * cos - dy * sin,
+          y: oldCy + dx * sin + dy * cos,
+        };
+      }
+
       let nx = b.x;
       let ny = b.y;
       let nw = b.width;
       let nh = b.height;
 
-      if (drag.handle.includes('e')) nw = Math.max(4, pt.x - b.x);
-      if (drag.handle.includes('s')) nh = Math.max(4, pt.y - b.y);
+      if (drag.handle.includes('e')) nw = Math.max(4, effPt.x - b.x);
+      if (drag.handle.includes('s')) nh = Math.max(4, effPt.y - b.y);
       if (drag.handle.includes('w')) {
         const right = b.x + b.width;
-        nx = Math.min(right - 4, pt.x);
+        nx = Math.min(right - 4, effPt.x);
         nw = right - nx;
       }
       if (drag.handle.includes('n')) {
         const bottom = b.y + b.height;
-        ny = Math.min(bottom - 4, pt.y);
+        ny = Math.min(bottom - 4, effPt.y);
         nh = bottom - ny;
       }
 
@@ -1980,6 +2104,20 @@ export const ArtboardCanvas: React.FC<ArtboardCanvasProps> = ({
         nh = propH;
       }
 
+      let finalBoxX = nx;
+      let finalBoxY = ny;
+      if (rot) {
+        const dLocalCx = nx + nw / 2 - oldCx;
+        const dLocalCy = ny + nh / 2 - oldCy;
+        const rad = (rot * Math.PI) / 180;
+        const cos = Math.cos(rad);
+        const sin = Math.sin(rad);
+        const newWorldCx = oldCx + dLocalCx * cos - dLocalCy * sin;
+        const newWorldCy = oldCy + dLocalCx * sin + dLocalCy * cos;
+        finalBoxX = newWorldCx - nw / 2;
+        finalBoxY = newWorldCy - nh / 2;
+      }
+
       const sx = b.width > 0 ? nw / b.width : 1;
       const sy = b.height > 0 ? nh / b.height : 1;
 
@@ -1987,8 +2125,8 @@ export const ArtboardCanvas: React.FC<ArtboardCanvasProps> = ({
         if (!selectedIds.includes(o.id) || isObjectLocked(o)) return o;
         const ob = getObjectBounds(o);
         return scaleObjectToBounds(o, {
-          x: nx + (ob.x - b.x) * sx,
-          y: ny + (ob.y - b.y) * sy,
+          x: finalBoxX + (ob.x - b.x) * sx,
+          y: finalBoxY + (ob.y - b.y) * sy,
           width: Math.max(2, ob.width * sx),
           height: Math.max(2, ob.height * sy),
         });
@@ -1998,15 +2136,87 @@ export const ArtboardCanvas: React.FC<ArtboardCanvasProps> = ({
       return;
     }
 
+    if (drag.type === 'rotateToolPending') {
+      const movedPx = Math.hypot(e.clientX - drag.startClientX, e.clientY - drag.startClientY);
+      if (movedPx < 4) return;
+      const startAngle = (Math.atan2(drag.startPt.y - drag.pivot.y, drag.startPt.x - drag.pivot.x) * 180) / Math.PI;
+      let baseObjects = drag.initialObjects;
+      let clonedIds: string[] | undefined;
+      if (drag.altKey) {
+        const clones: VectorObject[] = [];
+        const newIds: string[] = [];
+        for (const o of drag.initialObjects) {
+          if (selectedIds.includes(o.id) && !isObjectLocked(o)) {
+            const cid = uid('rotdup');
+            newIds.push(cid);
+            clones.push({ ...o, id: cid, name: `${o.name} Salinan`, groupId: null });
+          }
+        }
+        if (newIds.length > 0) {
+          baseObjects = [...drag.initialObjects, ...clones];
+          clonedIds = newIds;
+        }
+      }
+      const singleInitRot =
+        selectedObjects.length === 1 ? selectedObjects[0].rotation ?? 0 : null;
+      rotateLastDeltaRef.current = 0;
+      setDrag({
+        type: 'rotate',
+        cx: drag.pivot.x,
+        cy: drag.pivot.y,
+        startAngle,
+        startPt: drag.startPt,
+        initialObjects: drag.initialObjects,
+        baseObjects,
+        clonedIds,
+        altCopy: Boolean(clonedIds && clonedIds.length > 0),
+        singleInitialRotation: singleInitRot,
+      });
+      return;
+    }
+
     if (drag.type === 'rotate') {
       const angle = (Math.atan2(pt.y - drag.cy, pt.x - drag.cx) * 180) / Math.PI;
-      const delta = angle - drag.startAngle;
-      const next = drag.initialObjects.map((o) =>
-        selectedIds.includes(o.id) && !isObjectLocked(o)
-          ? { ...o, rotation: round2((o.rotation + delta + 360) % 360) }
-          : o
+      let delta = angle - drag.startAngle;
+      while (delta > 180) delta -= 360;
+      while (delta < -180) delta += 360;
+      if (e.shiftKey) {
+        if (drag.singleInitialRotation !== null && drag.singleInitialRotation !== undefined) {
+          const snappedTotal = Math.round((drag.singleInitialRotation + delta) / 45) * 45;
+          delta = snappedTotal - drag.singleInitialRotation;
+        } else {
+          delta = Math.round(delta / 45) * 45;
+        }
+      }
+      delta = round2(delta);
+      rotateLastDeltaRef.current = delta;
+      const targetIds = drag.clonedIds && drag.clonedIds.length > 0 ? drag.clonedIds : selectedIds;
+      const sourceObjs = drag.baseObjects ?? drag.initialObjects;
+      const next = rotateObjectsAroundPivot(
+        sourceObjs,
+        targetIds,
+        delta,
+        { x: drag.cx, y: drag.cy },
+        isObjectLocked
       );
-      setHudBadge({ clientX: e.clientX, clientY: e.clientY, label: `${Math.round(((delta % 360) + 360) % 360)}°` });
+      setRotateGuide({
+        cx: drag.cx,
+        cy: drag.cy,
+        startPt: drag.startPt,
+        currPt: pt,
+        delta,
+        snapped: e.shiftKey,
+        altCopy: Boolean(drag.altCopy),
+      });
+      const displayDeg =
+        drag.singleInitialRotation !== null && drag.singleInitialRotation !== undefined
+          ? round2((((drag.singleInitialRotation + delta) % 360) + 360) % 360)
+          : round2(delta);
+      setHudBadge({
+        clientX: e.clientX,
+        clientY: e.clientY,
+        label: `${displayDeg}°${e.shiftKey ? ' · Snap 45°' : ''}${drag.altCopy ? ' · Salin' : ''}`,
+      });
       onPreviewObjects(next);
       return;
     }
@@ -2678,10 +2888,38 @@ export const ArtboardCanvas: React.FC<ArtboardCanvasProps> = ({
       return;
     }
 
+    if (drag.type === 'rotateToolPending') {
+      onChangeRotatePivot?.(drag.startPt);
+      if (drag.altKey) {
+        onOpenRotateDialog?.(drag.startPt);
+      } else {
+        onNotify?.(`Titik pivot rotasi ditempatkan di (${round2(drag.startPt.x)}, ${round2(drag.startPt.y)}). Seret untuk memutar atau Alt+Klik untuk dialog sudut.`);
+      }
+      setDrag({ type: 'none' });
+      return;
+    }
+
+    if (drag.type === 'rotate') {
+      setRotateGuide(null);
+      if (drag.altCopy && drag.clonedIds && drag.clonedIds.length > 0) {
+        if (onCommitRotateCopy) {
+          onCommitRotateCopy(objects, drag.clonedIds, rotateLastDeltaRef.current, {
+            x: drag.cx,
+            y: drag.cy,
+          });
+        } else {
+          onCommitObjects(objects, drag.clonedIds);
+        }
+      } else if (JSON.stringify(drag.initialObjects) !== JSON.stringify(objects)) {
+        onCommitObjects(objects);
+      }
+      setDrag({ type: 'none' });
+      return;
+    }
+
     if (
       drag.type === 'move' ||
       drag.type === 'resize' ||
-      drag.type === 'rotate' ||
       drag.type === 'anchor' ||
       drag.type === 'cornerRadius' ||
       drag.type === 'gradientBar' ||
@@ -2734,40 +2972,26 @@ export const ArtboardCanvas: React.FC<ArtboardCanvasProps> = ({
     setEditingTextId(null);
   };
 
+  const penCursorState: 'start' | 'draw' | 'close' =
+    activeTool === 'pen' &&
+    penPoints.length >= 2 &&
+    penCursor &&
+    Math.hypot(penCursor.x - penPoints[0].x, penCursor.y - penPoints[0].y) <= 10 / Math.max(0.1, zoom)
+      ? 'close'
+      : penPoints.length > 0
+      ? 'draw'
+      : 'start';
+
+  const customToolCursor = useMemo(
+    () => resolveCanvasToolCursor(activeTool, { spacePressed, penState: penCursorState }),
+    [activeTool, spacePressed, penCursorState]
+  );
+
   const cursorClass =
     spacePressed || activeTool === 'hand' || activeTool === 'rotateView'
       ? 'cursor-grab active:cursor-grabbing'
       : activeTool === 'zoom'
       ? 'cursor-zoom-in'
-      : activeTool === 'pen' ||
-        activeTool === 'curvature' ||
-        activeTool === 'pencil' ||
-        activeTool === 'brush' ||
-        activeTool === 'blobBrush' ||
-        activeTool === 'width' ||
-        activeTool === 'scissors' ||
-        activeTool === 'knife' ||
-        activeTool === 'lasso' ||
-        activeTool === 'magicWand' ||
-        activeTool === 'shapeBuilder' ||
-        activeTool === 'blend' ||
-        activeTool === 'gradient' ||
-        activeTool === 'gradientMesh' ||
-        activeTool === 'freeTransform' ||
-        activeTool === 'rect' ||
-        activeTool === 'ellipse' ||
-        activeTool === 'polygon' ||
-        activeTool === 'star' ||
-        activeTool === 'spiral' ||
-        activeTool === 'symbolSprayer' ||
-        activeTool === 'line' ||
-        activeTool === 'eyedropper' ||
-        activeTool === 'measure'
-      ? 'cursor-crosshair'
-      : activeTool === 'livePaint'
-      ? 'cursor-pointer'
-      : activeTool === 'typeOnPath'
-      ? 'cursor-copy'
       : activeTool === 'eraser' || activeTool === 'liquify'
       ? 'cursor-none'
       : activeTool === 'text' || activeTool === 'areaType'
@@ -2972,7 +3196,12 @@ export const ArtboardCanvas: React.FC<ArtboardCanvasProps> = ({
         }
       },
       style: {
-        cursor: activeTool === 'select' || activeTool === 'groupSelect' ? 'move' : undefined,
+        cursor:
+          activeTool === 'select'
+            ? TOOL_CURSORS.selectHover
+            : activeTool === 'groupSelect'
+            ? TOOL_CURSORS.groupSelect
+            : undefined,
         pointerEvents: dimmedByIsolation ? ('none' as const) : undefined,
         mixBlendMode:
           !outlineMode && !isMaskObj
@@ -3964,6 +4193,7 @@ export const ArtboardCanvas: React.FC<ArtboardCanvasProps> = ({
           onDropFiles(e.dataTransfer.files);
         }
       }}
+      style={customToolCursor ? { cursor: customToolCursor } : undefined}
       className={`relative flex-1 bg-[#141518] overflow-hidden select-none ${cursorClass}`}
     >
       {/* Top & Left Interactive Precision Rulers (Drag from ruler to create Guides) */}
@@ -4311,7 +4541,7 @@ export const ArtboardCanvas: React.FC<ArtboardCanvasProps> = ({
                       : ln.plane === 'right'
                       ? '#F97316'
                       : ln.plane === 'vertical'
-                      ? '#A855F7'
+                      ? '#14B8A6'
                       : '#10B981'
                   }
                   strokeWidth={(ln.plane === 'horizon' ? 1.5 : 0.9) / zoom}
@@ -4827,82 +5057,201 @@ export const ArtboardCanvas: React.FC<ArtboardCanvasProps> = ({
             </g>
           )}
 
-          {/* Selection Bounding Box & Resize/Rotate Handles (Select & Group Select Tool) */}
-          {(activeTool === 'select' || activeTool === 'groupSelect') && selectionBox && (
-            <g>
-              <rect
-                x={selectionBox.x}
-                y={selectionBox.y}
-                width={selectionBox.width}
-                height={selectionBox.height}
-                fill="none"
-                stroke="#2F80ED"
-                strokeWidth={1.5 / zoom}
-                className="pointer-events-none"
+          {/* Selection Bounding Box, Outer Corner Rotate Zones & Resize Handles (Adobe Illustrator Style) */}
+          {(activeTool === 'select' || activeTool === 'groupSelect') && selectionBox && (() => {
+            const boxCx = selectionBox.x + selectionBox.width / 2;
+            const boxCy = selectionBox.y + selectionBox.height / 2;
+            const rotTransform = selectionBoxRotation
+              ? `rotate(${selectionBoxRotation} ${boxCx} ${boxCy})`
+              : undefined;
+            const singleInitRot = selectedObjects.length === 1 ? selectedObjects[0].rotation ?? 0 : null;
+            const cornerZones = [
+              { key: 'nw', x: selectionBox.x - 11 / zoom, y: selectionBox.y - 11 / zoom, cursorDeg: -45 },
+              { key: 'ne', x: selectionBox.x + selectionBox.width + 11 / zoom, y: selectionBox.y - 11 / zoom, cursorDeg: 45 },
+              { key: 'se', x: selectionBox.x + selectionBox.width + 11 / zoom, y: selectionBox.y + selectionBox.height + 11 / zoom, cursorDeg: 135 },
+              { key: 'sw', x: selectionBox.x - 11 / zoom, y: selectionBox.y + selectionBox.height + 11 / zoom, cursorDeg: -135 },
+            ];
+            return (
+              <g transform={rotTransform}>
+                <rect
+                  x={selectionBox.x}
+                  y={selectionBox.y}
+                  width={selectionBox.width}
+                  height={selectionBox.height}
+                  fill="none"
+                  stroke="#2680EB"
+                  strokeWidth={1.5 / zoom}
+                  className="pointer-events-none"
+                />
+                {/* Outer corner invisible rotate hit zones (just outside all 4 corners like Adobe Illustrator) */}
+                {cornerZones.map((cz) => (
+                  <rect
+                    key={`rot_${cz.key}`}
+                    data-testid={`bbox-rotate-${cz.key}`}
+                    x={cz.x - 9 / zoom}
+                    y={cz.y - 9 / zoom}
+                    width={18 / zoom}
+                    height={18 / zoom}
+                    fill="transparent"
+                    style={{ cursor: makeRotateCursor(cz.cursorDeg + selectionBoxRotation) }}
+                    onMouseDown={(e) => {
+                      e.stopPropagation();
+                      const pt = toArtboardCoords(e.clientX, e.clientY, false);
+                      rotateLastDeltaRef.current = 0;
+                      setDrag({
+                        type: 'rotate',
+                        cx: boxCx,
+                        cy: boxCy,
+                        startAngle: (Math.atan2(pt.y - boxCy, pt.x - boxCx) * 180) / Math.PI,
+                        startPt: pt,
+                        initialObjects: objects,
+                        singleInitialRotation: singleInitRot,
+                      });
+                    }}
+                  />
+                ))}
+
+                {[
+                  { key: 'nw', x: selectionBox.x, y: selectionBox.y, cursor: 'nwse-resize' },
+                  { key: 'n', x: selectionBox.x + selectionBox.width / 2, y: selectionBox.y, cursor: 'ns-resize' },
+                  { key: 'ne', x: selectionBox.x + selectionBox.width, y: selectionBox.y, cursor: 'nesw-resize' },
+                  { key: 'e', x: selectionBox.x + selectionBox.width, y: selectionBox.y + selectionBox.height / 2, cursor: 'ew-resize' },
+                  { key: 'se', x: selectionBox.x + selectionBox.width, y: selectionBox.y + selectionBox.height, cursor: 'nwse-resize' },
+                  { key: 's', x: selectionBox.x + selectionBox.width / 2, y: selectionBox.y + selectionBox.height, cursor: 'ns-resize' },
+                  { key: 'sw', x: selectionBox.x, y: selectionBox.y + selectionBox.height, cursor: 'nesw-resize' },
+                  { key: 'w', x: selectionBox.x, y: selectionBox.y + selectionBox.height / 2, cursor: 'ew-resize' },
+                ].map((h) => (
+                  <rect
+                    key={h.key}
+                    x={h.x - 4 / zoom}
+                    y={h.y - 4 / zoom}
+                    width={8 / zoom}
+                    height={8 / zoom}
+                    fill="#FFFFFF"
+                    stroke="#2680EB"
+                    strokeWidth={1.5 / zoom}
+                    style={{ cursor: h.cursor }}
+                    onMouseDown={(e) => {
+                      e.stopPropagation();
+                      setDrag({
+                        type: 'resize',
+                        handle: h.key,
+                        startBox: selectionBox,
+                        boxRotation: selectionBoxRotation,
+                        initialObjects: objects,
+                      });
+                    }}
+                  />
+                ))}
+              </g>
+            );
+          })()}
+
+          {/* Dedicated Rotate Tool (R) Pivot Target & Active Lever Overlay */}
+          {activeTool === 'rotate' && selectionBox && selectionPivot && (() => {
+            const boxCx = selectionBox.x + selectionBox.width / 2;
+            const boxCy = selectionBox.y + selectionBox.height / 2;
+            const rotTransform = selectionBoxRotation
+              ? `rotate(${selectionBoxRotation} ${boxCx} ${boxCy})`
+              : undefined;
+            return (
+              <g className="pointer-events-none">
+                <rect
+                  x={selectionBox.x}
+                  y={selectionBox.y}
+                  width={selectionBox.width}
+                  height={selectionBox.height}
+                  fill="none"
+                  stroke="#2680EB"
+                  strokeWidth={1.3 / zoom}
+                  transform={rotTransform}
+                />
+                {rotateGuide && (
+                  <>
+                    <line
+                      x1={rotateGuide.cx}
+                      y1={rotateGuide.cy}
+                      x2={rotateGuide.startPt.x}
+                      y2={rotateGuide.startPt.y}
+                      stroke="#A0A0A0"
+                      strokeWidth={1 / zoom}
+                      strokeDasharray={`${4 / zoom} ${3 / zoom}`}
+                    />
+                    <line
+                      x1={rotateGuide.cx}
+                      y1={rotateGuide.cy}
+                      x2={rotateGuide.currPt.x}
+                      y2={rotateGuide.currPt.y}
+                      stroke="#FF9A00"
+                      strokeWidth={1.3 / zoom}
+                      strokeDasharray={`${4 / zoom} ${3 / zoom}`}
+                    />
+                  </>
+                )}
+                {/* Adobe Illustrator style Cyan/Blue Crosshair Pivot Target */}
+                <g data-testid="rotate-pivot-target">
+                  <circle
+                    cx={selectionPivot.x}
+                    cy={selectionPivot.y}
+                    r={6 / zoom}
+                    fill="rgba(38, 128, 235, 0.14)"
+                    stroke="#00D2FF"
+                    strokeWidth={1.5 / zoom}
+                  />
+                  <line
+                    x1={selectionPivot.x - 10 / zoom}
+                    y1={selectionPivot.y}
+                    x2={selectionPivot.x + 10 / zoom}
+                    y2={selectionPivot.y}
+                    stroke="#2680EB"
+                    strokeWidth={1.4 / zoom}
+                  />
+                  <line
+                    x1={selectionPivot.x}
+                    y1={selectionPivot.y - 10 / zoom}
+                    x2={selectionPivot.x}
+                    y2={selectionPivot.y + 10 / zoom}
+                    stroke="#2680EB"
+                    strokeWidth={1.4 / zoom}
+                  />
+                  <circle
+                    cx={selectionPivot.x}
+                    cy={selectionPivot.y}
+                    r={1.8 / zoom}
+                    fill="#FF9A00"
+                  />
+                </g>
+              </g>
+            );
+          })()}
+
+          {/* Center Pivot Crosshair during Bounding Box Rotation */}
+          {activeTool !== 'rotate' && rotateGuide && (
+            <g className="pointer-events-none">
+              <line
+                x1={rotateGuide.cx - 8 / zoom}
+                y1={rotateGuide.cy}
+                x2={rotateGuide.cx + 8 / zoom}
+                y2={rotateGuide.cy}
+                stroke="#2680EB"
+                strokeWidth={1.3 / zoom}
               />
               <line
-                x1={selectionBox.x + selectionBox.width / 2}
-                y1={selectionBox.y}
-                x2={selectionBox.x + selectionBox.width / 2}
-                y2={selectionBox.y - 22 / zoom}
-                stroke="#2F80ED"
-                strokeWidth={1.25 / zoom}
-                className="pointer-events-none"
+                x1={rotateGuide.cx}
+                y1={rotateGuide.cy - 8 / zoom}
+                x2={rotateGuide.cx}
+                y2={rotateGuide.cy + 8 / zoom}
+                stroke="#2680EB"
+                strokeWidth={1.3 / zoom}
               />
               <circle
-                cx={selectionBox.x + selectionBox.width / 2}
-                cy={selectionBox.y - 22 / zoom}
-                r={4.5 / zoom}
-                fill="#FFFFFF"
-                stroke="#2F80ED"
-                strokeWidth={1.5 / zoom}
-                style={{ cursor: 'grab' }}
-                onMouseDown={(e) => {
-                  e.stopPropagation();
-                  const cx = selectionBox.x + selectionBox.width / 2;
-                  const cy = selectionBox.y + selectionBox.height / 2;
-                  const pt = toArtboardCoords(e.clientX, e.clientY, false);
-                  setDrag({
-                    type: 'rotate',
-                    cx,
-                    cy,
-                    startAngle: (Math.atan2(pt.y - cy, pt.x - cx) * 180) / Math.PI,
-                    initialObjects: objects,
-                  });
-                }}
+                cx={rotateGuide.cx}
+                cy={rotateGuide.cy}
+                r={4 / zoom}
+                fill="none"
+                stroke="#2680EB"
+                strokeWidth={1.3 / zoom}
               />
-
-              {[
-                { key: 'nw', x: selectionBox.x, y: selectionBox.y, cursor: 'nwse-resize' },
-                { key: 'n', x: selectionBox.x + selectionBox.width / 2, y: selectionBox.y, cursor: 'ns-resize' },
-                { key: 'ne', x: selectionBox.x + selectionBox.width, y: selectionBox.y, cursor: 'nesw-resize' },
-                { key: 'e', x: selectionBox.x + selectionBox.width, y: selectionBox.y + selectionBox.height / 2, cursor: 'ew-resize' },
-                { key: 'se', x: selectionBox.x + selectionBox.width, y: selectionBox.y + selectionBox.height, cursor: 'nwse-resize' },
-                { key: 's', x: selectionBox.x + selectionBox.width / 2, y: selectionBox.y + selectionBox.height, cursor: 'ns-resize' },
-                { key: 'sw', x: selectionBox.x, y: selectionBox.y + selectionBox.height, cursor: 'nesw-resize' },
-                { key: 'w', x: selectionBox.x, y: selectionBox.y + selectionBox.height / 2, cursor: 'ew-resize' },
-              ].map((h) => (
-                <rect
-                  key={h.key}
-                  x={h.x - 4 / zoom}
-                  y={h.y - 4 / zoom}
-                  width={8 / zoom}
-                  height={8 / zoom}
-                  fill="#FFFFFF"
-                  stroke="#2F80ED"
-                  strokeWidth={1.5 / zoom}
-                  style={{ cursor: h.cursor }}
-                  onMouseDown={(e) => {
-                    e.stopPropagation();
-                    setDrag({
-                      type: 'resize',
-                      handle: h.key,
-                      startBox: selectionBox,
-                      initialObjects: objects,
-                    });
-                  }}
-                />
-              ))}
             </g>
           )}
 
@@ -5538,6 +5887,44 @@ export const ArtboardCanvas: React.FC<ArtboardCanvasProps> = ({
                     }}
                   />
                 ))}
+                {/* Outer corner rotate zones for Free Transform Tool (E) just like Illustrator */}
+                {activeQuad.map((corner, cIdx) => {
+                  const center = {
+                    x: (activeQuad[0].x + activeQuad[2].x) / 2,
+                    y: (activeQuad[0].y + activeQuad[2].y) / 2,
+                  };
+                  const vx = corner.x - center.x;
+                  const vy = corner.y - center.y;
+                  const len = Math.max(1, Math.hypot(vx, vy));
+                  const ox = corner.x + (vx / len) * (13 / zoom);
+                  const oy = corner.y + (vy / len) * (13 / zoom);
+                  const cDeg = [-45, 45, 135, -135][cIdx] ?? 0;
+                  return (
+                    <rect
+                      key={`ft_rot_${cIdx}`}
+                      x={ox - 9 / zoom}
+                      y={oy - 9 / zoom}
+                      width={18 / zoom}
+                      height={18 / zoom}
+                      fill="transparent"
+                      style={{ cursor: makeRotateCursor(cDeg) }}
+                      onMouseDown={(e) => {
+                        e.stopPropagation();
+                        const pt = toArtboardCoords(e.clientX, e.clientY, false);
+                        rotateLastDeltaRef.current = 0;
+                        setDrag({
+                          type: 'rotate',
+                          cx: center.x,
+                          cy: center.y,
+                          startAngle: (Math.atan2(pt.y - center.y, pt.x - center.x) * 180) / Math.PI,
+                          startPt: pt,
+                          initialObjects: quadInitial,
+                          singleInitialRotation: selectedObjects.length === 1 ? selectedObjects[0].rotation ?? 0 : null,
+                        });
+                      }}
+                    />
+                  );
+                })}
                 {activeQuad.map((corner, cIdx) => (
                   <rect
                     key={cIdx}
@@ -5596,7 +5983,7 @@ export const ArtboardCanvas: React.FC<ArtboardCanvasProps> = ({
                     y1={ln.y1}
                     x2={ln.x2}
                     y2={ln.y2}
-                    stroke="#A855F7"
+                    stroke="#2680EB"
                     strokeWidth={1.25 / zoom}
                     strokeDasharray={`${4 / zoom} ${2 / zoom}`}
                     className="pointer-events-none"
@@ -5610,7 +5997,7 @@ export const ArtboardCanvas: React.FC<ArtboardCanvasProps> = ({
                     cy={cp.y}
                     r={5 / zoom}
                     fill="#FFFFFF"
-                    stroke="#A855F7"
+                    stroke="#2680EB"
                     strokeWidth={1.8 / zoom}
                     style={{ cursor: 'move' }}
                     onMouseDown={(e) => {

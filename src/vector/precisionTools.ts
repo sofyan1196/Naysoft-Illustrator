@@ -3,6 +3,7 @@ import {
   createOffsetPath,
   getMultiBounds,
   getObjectBounds,
+  rotateObjectAroundPivot,
   round2,
   translateObject,
   uid,
@@ -47,6 +48,7 @@ export interface PowerDuplicateDelta {
   dRotation: number;
   scaleX: number;
   scaleY: number;
+  pivot?: { x: number; y: number };
 }
 
 export interface ContourSeriesOptions {
@@ -393,18 +395,21 @@ export function applyPowerDuplicateDelta(
   for (const obj of selected) {
     const id = uid('pdup');
     newIds.push(id);
-    const transformed = translateObject(
-      scaleAndReflectObjectAroundCenter(
-        obj,
-        delta.scaleX || 1,
-        delta.scaleY || 1,
-        false,
-        false,
-        delta.dRotation || 0
-      ),
-      delta.dx,
-      delta.dy
-    );
+    const transformed =
+      delta.pivot && Math.abs(delta.dRotation || 0) > 1e-6
+        ? rotateObjectAroundPivot(obj, delta.dRotation, delta.pivot.x, delta.pivot.y)
+        : translateObject(
+            scaleAndReflectObjectAroundCenter(
+              obj,
+              delta.scaleX || 1,
+              delta.scaleY || 1,
+              false,
+              false,
+              delta.dRotation || 0
+            ),
+            delta.dx,
+            delta.dy
+          );
     clones.push({
       ...transformed,
       id,

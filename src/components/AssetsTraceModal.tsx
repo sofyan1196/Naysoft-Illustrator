@@ -82,7 +82,7 @@ export const ImageTraceModal: React.FC<ImageTraceModalProps> = ({
       const sample = createSampleLogoRasterDataUrl();
       if (sample) {
         setReplaceSource(false);
-        loadImageUrl(sample, 'Contoh Logo VektorAI.png');
+        loadImageUrl(sample, 'Contoh Logo NAYSOFT VECTA.png');
       }
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -163,7 +163,7 @@ export const ImageTraceModal: React.FC<ImageTraceModalProps> = ({
     const sample = createSampleLogoRasterDataUrl();
     if (sample) {
       setReplaceSource(false);
-      loadImageUrl(sample, 'Contoh Logo VektorAI.png');
+      loadImageUrl(sample, 'Contoh Logo NAYSOFT VECTA.png');
     }
   };
 

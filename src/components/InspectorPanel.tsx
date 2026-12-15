@@ -3208,7 +3208,7 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                             type="button"
                             disabled={isMissing}
                             onClick={onOpenImageTrace}
-                            className="py-1.5 px-2 rounded bg-[#A855F7] hover:bg-[#9333EA] disabled:opacity-40 text-[10px] font-medium text-white flex items-center justify-center gap-1"
+                            className="py-1.5 px-2 rounded bg-[#FF9A00] hover:bg-[#FF5A1F] disabled:opacity-40 text-[10px] font-semibold text-[#1E1E1E] flex items-center justify-center gap-1"
                           >
                             <Wand2 className="w-3 h-3" /> Image Trace...
                           </button>
@@ -4485,7 +4485,7 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                         <button
                           type="button"
                           onClick={() => toggleSection('distort')}
-                          className="text-[11px] font-medium text-[#A855F7] hover:text-white flex items-center gap-1"
+                          className="text-[11px] font-medium text-[#FF9A00] hover:text-white flex items-center gap-1"
                         >
                           {collapsedSections.distort ? <ChevronRight className="w-3 h-3" /> : <ChevronDown className="w-3 h-3" />}
                           <Scaling className="w-3 h-3" /> Distorsi & Envelope
@@ -4525,7 +4525,7 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                       </select>
 
                       {primary?.envelope && (
-                        <div className="p-2 rounded bg-[#141518] border border-[#A855F7]/40 space-y-2">
+                        <div className="p-2 rounded bg-[#141518] border border-[#FF9A00]/40 space-y-2">
                           {primary.envelope.mode === 'warp' && (
                             <div className="space-y-1.5">
                               <div>
@@ -4547,7 +4547,7 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                                       primary.envelope!.vDistort
                                     )
                                   }
-                                  className="w-full accent-[#A855F7]"
+                                  className="w-full accent-[#FF9A00]"
                                 />
                               </div>
                               <div className="grid grid-cols-2 gap-1.5">
@@ -4570,7 +4570,7 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                                         primary.envelope!.vDistort
                                       )
                                     }
-                                    className="w-full accent-[#A855F7]"
+                                    className="w-full accent-[#FF9A00]"
                                   />
                                 </div>
                                 <div>
@@ -4592,7 +4592,7 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                                         Number(e.target.value)
                                       )
                                     }
-                                    className="w-full accent-[#A855F7]"
+                                    className="w-full accent-[#FF9A00]"
                                   />
                                 </div>
                               </div>

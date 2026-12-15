@@ -926,7 +926,7 @@ export const PluginManagerModal: React.FC<PluginManagerModalProps> = ({
     setViewMode('installed');
     setEditingNew(true);
     setDraftName('Otomasi Kustom Baru');
-    setDraftDesc('Skrip otomasi VektorAI Studio API');
+    setDraftDesc('Skrip otomasi NAYSOFT VECTA API');
     setDraftCode(SAMPLE_CUSTOM_PLUGIN_CODE);
     setStatusFeedback(null);
   };
@@ -939,7 +939,7 @@ export const PluginManagerModal: React.FC<PluginManagerModalProps> = ({
       author: 'Pengguna Studio',
       category: 'Kustom',
       builtin: false,
-      description: draftDesc.trim() || 'Skrip otomasi VektorAI Studio API',
+      description: draftDesc.trim() || 'Skrip otomasi NAYSOFT VECTA API',
       code: draftCode,
     };
     onSaveCustomPlugin(newManifest);
@@ -963,7 +963,7 @@ export const PluginManagerModal: React.FC<PluginManagerModalProps> = ({
       <div className="bg-[#1C1D21] border border-[#32353D] rounded-xl w-full max-w-4xl max-h-[90vh] flex flex-col shadow-2xl overflow-hidden">
         <div className="px-5 py-3.5 border-b border-[#32353D] flex items-center justify-between">
           <div className="flex items-center gap-2.5">
-            <Code2 className="w-4 h-4 text-[#A855F7]" />
+            <Code2 className="w-4 h-4 text-[#FF9A00]" />
             <div>
               <h2 className="text-sm font-semibold text-white">
                 Plugin API, Otomasi &amp; Katalog Ekstensi
@@ -1038,7 +1038,7 @@ export const PluginManagerModal: React.FC<PluginManagerModalProps> = ({
                     }}
                     className={`p-2.5 rounded-lg border cursor-pointer transition-colors ${
                       selectedPlugin.id === ext.id
-                        ? 'bg-[#25272C] border-[#A855F7]/70 text-white'
+                        ? 'bg-[#25272C] border-[#FF9A00]/70 text-white'
                         : 'bg-[#1C1D21] border-[#32353D] text-[#D1D5DB] hover:border-[#4B5563]'
                     }`}
                   >
@@ -1098,7 +1098,7 @@ export const PluginManagerModal: React.FC<PluginManagerModalProps> = ({
                     }}
                     className={`p-2.5 rounded-lg border cursor-pointer transition-colors ${
                       active
-                        ? 'bg-[#25272C] border-[#A855F7]/70 text-white'
+                        ? 'bg-[#25272C] border-[#FF9A00]/70 text-white'
                         : 'bg-[#1C1D21] border-[#32353D] text-[#D1D5DB] hover:border-[#4B5563]'
                     }`}
                   >
@@ -1109,7 +1109,7 @@ export const PluginManagerModal: React.FC<PluginManagerModalProps> = ({
                           {plg.description}
                         </div>
                       </div>
-                      <span className="shrink-0 text-[10px] px-1.5 py-0.5 rounded bg-[#141518] border border-[#32353D] text-[#C084FC]">
+                      <span className="shrink-0 text-[10px] px-1.5 py-0.5 rounded bg-[#141518] border border-[#32353D] text-[#FF9A00]">
                         {plg.category}
                       </span>
                     </div>
@@ -1154,7 +1154,7 @@ export const PluginManagerModal: React.FC<PluginManagerModalProps> = ({
           <div className="md:col-span-7 p-4 overflow-y-auto flex flex-col gap-3 text-xs">
             <div className="flex items-center justify-between">
               <span className="text-[11px] font-semibold text-[#F3F4F6] flex items-center gap-1.5">
-                <Sparkles className="w-3.5 h-3.5 text-[#A855F7]" />
+                <Sparkles className="w-3.5 h-3.5 text-[#FF9A00]" />
                 {editingNew
                   ? 'Editor Plugin Baru'
                   : selectedPlugin.builtin
@@ -1211,7 +1211,7 @@ export const PluginManagerModal: React.FC<PluginManagerModalProps> = ({
                 readOnly={!editingNew && Boolean(selectedPlugin.builtin)}
                 onChange={(e) => setDraftCode(e.target.value)}
                 spellCheck={false}
-                className="flex-1 min-h-[210px] w-full bg-[#111216] border border-[#32353D] rounded-lg p-3 font-mono text-[11px] text-[#E5E7EB] leading-relaxed focus:outline-none focus:border-[#A855F7]"
+                className="flex-1 min-h-[210px] w-full bg-[#111216] border border-[#32353D] rounded-lg p-3 font-mono text-[11px] text-[#E5E7EB] leading-relaxed focus:outline-none focus:border-[#FF9A00]"
               />
             </label>
 
@@ -1251,7 +1251,7 @@ export const PluginManagerModal: React.FC<PluginManagerModalProps> = ({
                   <button
                     type="button"
                     onClick={() => handleSaveAndRunDraft(true)}
-                    className="px-4 py-1.5 rounded-md bg-[#A855F7] hover:bg-[#9333EA] text-white text-xs font-medium flex items-center gap-1.5"
+                    className="px-4 py-1.5 rounded-md bg-[#FF9A00] hover:bg-[#FF5A1F] text-[#1E1E1E] text-xs font-semibold flex items-center gap-1.5"
                   >
                     <Play className="w-3.5 h-3.5" /> Simpan &amp; Jalankan
                   </button>

@@ -87,6 +87,7 @@ export type ShortcutActionId =
   | 'tool_width'
   | 'tool_blend'
   | 'tool_freeTransform'
+  | 'tool_rotate'
   | 'tool_liquify'
   | 'tool_livePaint'
   | 'tool_text'
@@ -131,6 +132,7 @@ export const DEFAULT_SHORTCUTS: ShortcutEntry[] = [
   { id: 'tool_width', label: 'Width Tool', combo: 'Shift+W' },
   { id: 'tool_blend', label: 'Blend Tool', combo: 'W' },
   { id: 'tool_freeTransform', label: 'Free Transform Tool', combo: 'E' },
+  { id: 'tool_rotate', label: 'Rotate Tool (Putar & Pivot)', combo: 'R' },
   { id: 'tool_liquify', label: 'Liquify Warp Tool', combo: 'Shift+R' },
   { id: 'tool_livePaint', label: 'Live Paint Tool', combo: 'Shift+L' },
   { id: 'tool_text', label: 'Type Tool', combo: 'T' },
@@ -440,13 +442,13 @@ export const HelpOverviewModal: React.FC<HelpOverviewModalProps> = ({
       className="fixed inset-0 bg-black/70 backdrop-blur-xs z-50 flex items-center justify-center p-4"
       role="dialog"
       aria-modal="true"
-      aria-label="Bantuan & Panduan VektorAI Studio"
+      aria-label="Bantuan & Panduan NAYSOFT VECTA"
     >
-      <div className="bg-[#1C1D21] border border-[#32353D] rounded-xl w-full max-w-lg shadow-2xl overflow-hidden">
-        <div className="px-5 py-4 border-b border-[#32353D] flex items-center justify-between">
+      <div className="bg-[#1E1E1E] border border-[#454545] rounded-xl w-full max-w-lg shadow-2xl overflow-hidden">
+        <div className="px-5 py-4 border-b border-[#454545] flex items-center justify-between">
           <div className="flex items-center gap-2">
-            <HelpCircle className="w-4 h-4 text-[#60A5FA]" />
-            <h2 className="text-base font-semibold text-white">Panduan VektorAI Studio</h2>
+            <HelpCircle className="w-4 h-4 text-[#FF9A00]" />
+            <h2 className="text-base font-semibold text-white">Panduan NAYSOFT VECTA</h2>
           </div>
           <button
             type="button"
@@ -590,6 +592,7 @@ export const CUSTOMIZABLE_TOOLBAR_ITEMS: Array<{ id: ToolId; label: string; grou
   { id: 'width', label: 'Width Tool (Shift+W)', group: 'Edit Path & Transform' },
   { id: 'blend', label: 'Blend Tool (W)', group: 'Edit Path & Transform' },
   { id: 'freeTransform', label: 'Free Transform Tool (E)', group: 'Edit Path & Transform' },
+  { id: 'rotate', label: 'Rotate Tool (R)', group: 'Edit Path & Transform' },
   { id: 'liquify', label: 'Liquify Tool (Shift+R)', group: 'Edit Path & Transform' },
   { id: 'text', label: 'Type Tool (T)', group: 'Teks & Simbol' },
   { id: 'areaType', label: 'Area Type Tool', group: 'Teks & Simbol' },

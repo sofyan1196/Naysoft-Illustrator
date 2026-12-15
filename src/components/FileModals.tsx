@@ -386,10 +386,10 @@ export const ExportModal: React.FC<ExportModalProps> = ({
                 onExport('eps', effectiveScale, printOpts);
                 onClose();
               }}
-              className="p-3 rounded-lg bg-[#23252B] hover:bg-[#2B2E36] border border-[#32353D] hover:border-purple-500/60 flex items-center justify-between text-left transition-colors"
+              className="p-3 rounded-lg bg-[#23252B] hover:bg-[#2B2E36] border border-[#32353D] hover:border-[#FF9A00]/60 flex items-center justify-between text-left transition-colors"
             >
               <div className="flex items-center gap-2.5">
-                <div className="w-9 h-9 rounded-md bg-[#241838] border border-purple-500/40 flex items-center justify-center text-purple-300 font-bold text-[11px] shrink-0">
+                <div className="w-9 h-9 rounded-md bg-[#331E0B] border border-[#FF9A00]/40 flex items-center justify-center text-[#FF9A00] font-bold text-[11px] shrink-0">
                   EPS
                 </div>
                 <div>

@@ -84,8 +84,8 @@ export const UpdateModal: React.FC<UpdateModalProps> = ({
             <RefreshCw className="w-4 h-4 text-[#60A5FA]" />
             <div>
               <h2 className="text-sm font-semibold text-white">Pembaruan Aplikasi &amp; GitHub Release</h2>
-              <p className="text-[11px] text-[#9CA3AF]">
-                Bangun &amp; perbarui VektorAI Studio Windows (7–11) langsung dari rilis GitHub
+              <p className="text-[11px] text-[#A0A0A0]">
+                Bangun &amp; perbarui NAYSOFT VECTA Windows (7–11) langsung dari rilis GitHub
               </p>
             </div>
           </div>

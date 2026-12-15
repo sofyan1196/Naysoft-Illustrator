@@ -7,7 +7,7 @@ const os = require('node:os');
 
 // Windows 7 / legacy GPU stability & Windows taskbar identity
 if (process.platform === 'win32') {
-  app.setAppUserModelId('com.vektorai.studio');
+  app.setAppUserModelId('com.naysoft.vecta');
   app.commandLine.appendSwitch('disable-gpu-sandbox');
 }
 
@@ -240,7 +240,7 @@ function fetchGitHubLatestReleaseHttps(owner, repo) {
         hostname: 'api.github.com',
         path: `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/releases/latest`,
         headers: {
-          'User-Agent': `VektorAI-Studio/${app.getVersion()}`,
+          'User-Agent': `NAYSOFT-VECTA/${app.getVersion()}`,
           Accept: 'application/vnd.github+json',
         },
         timeout: 12000,
@@ -358,7 +358,7 @@ function startStaticDistServer() {
           JSON.stringify({
             ok: true,
             desktop: true,
-            service: 'VektorAI Studio Desktop',
+            service: 'NAYSOFT VECTA Desktop',
             version: app.getVersion(),
             aiConfigured: Boolean((process.env.GEMINI_API_KEY || '').trim()),
             timestamp: Date.now(),
@@ -428,7 +428,7 @@ async function createWindow() {
     height: 900,
     minWidth: 1024,
     minHeight: 680,
-    title: `VektorAI Studio v${app.getVersion()}`,
+    title: `NAYSOFT VECTA v${app.getVersion()}`,
     backgroundColor: '#1C1D21',
     icon: path.join(__dirname, 'icon.png'),
     webPreferences: {

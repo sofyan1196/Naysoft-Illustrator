@@ -47,7 +47,7 @@ interface TourStepDef {
 const TOUR_STEPS: TourStepDef[] = [
   {
     id: 'welcome',
-    title: 'Selamat Datang di VektorAI Studio',
+    title: 'Selamat Datang di NAYSOFT VECTA',
     subtitle: 'Pengenalan Ruang Kerja Desain Vektor',
     description:
       'Tur singkat 7 langkah ini memandu Anda memahami panel alat, kanvas Bezier, manajemen layer, galeri karya contoh, hingga ekspor siap cetak (.AI, .SVG, .PDF/X, .DXF).',
@@ -279,7 +279,7 @@ export const TutorialTour: React.FC<TutorialTourProps> = ({
       className="fixed inset-0 z-50 pointer-events-none"
       role="dialog"
       aria-modal="true"
-      aria-label={`Tur Tutorial VektorAI Studio — Langkah ${stepIdx + 1} dari ${TOUR_STEPS.length}`}
+      aria-label={`Tur Tutorial NAYSOFT VECTA — Langkah ${stepIdx + 1} dari ${TOUR_STEPS.length}`}
     >
       {/* Spotlight Backdrop Cutout */}
       {targetRect && step.preferredPlacement !== 'center' ? (

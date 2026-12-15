@@ -207,23 +207,23 @@ export const ShowcaseGalleryModal: React.FC<ShowcaseGalleryModalProps> = ({
       className="fixed inset-0 bg-black/75 backdrop-blur-xs z-50 flex items-center justify-center p-4"
       role="dialog"
       aria-modal="true"
-      aria-label="Galeri Karya VektorAI Studio"
+      aria-label="Galeri Karya NAYSOFT VECTA"
       onClick={onClose}
     >
       <div
-        className="bg-[#1C1D21] border border-[#32353D] rounded-xl w-full max-w-5xl max-h-[88vh] shadow-2xl overflow-hidden flex flex-col"
+        className="bg-[#1E1E1E] border border-[#454545] rounded-xl w-full max-w-5xl max-h-[88vh] shadow-2xl overflow-hidden flex flex-col"
         onClick={(e) => e.stopPropagation()}
       >
-        <div className="px-6 py-4 border-b border-[#32353D] flex items-center justify-between gap-4 shrink-0">
+        <div className="px-6 py-4 border-b border-[#454545] flex items-center justify-between gap-4 shrink-0">
           <div className="flex items-center gap-3 min-w-0">
-            <div className="w-9 h-9 rounded-lg bg-[#25272C] border border-[#3B3F4A] flex items-center justify-center text-[#FF9A00] shrink-0">
+            <div className="w-9 h-9 rounded-lg bg-[#252525] border border-[#454545] flex items-center justify-center text-[#FF9A00] shrink-0">
               <BookOpen className="w-4 h-4" />
             </div>
             <div className="min-w-0">
               <h2 className="text-base font-semibold text-white truncate">
-                Galeri Hasil Karya VektorAI Studio
+                Galeri Hasil Karya NAYSOFT VECTA
               </h2>
-              <p className="text-xs text-[#9CA3AF] truncate">
+              <p className="text-xs text-[#A0A0A0] truncate">
                 Setiap karya bersifat vektor 100% — klik untuk membuka di kanvas dan mengedit layer, kurva Bezier, serta warnanya.
               </p>
             </div>

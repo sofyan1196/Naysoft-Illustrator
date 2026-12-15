@@ -1,10 +1,10 @@
 {
-  "name": "vektorai-studio",
-  "productName": "VektorAI Studio",
+  "name": "naysoft-vecta",
+  "productName": "NAYSOFT VECTA",
   "private": true,
-  "version": "1.1.0",
-  "description": "Editor grafis vektor profesional dengan dukungan file .AI, .SVG, .EPS, .PDF, & .DXF",
-  "author": "VektorAI Studio",
+  "version": "1.0.0",
+  "description": "NAYSOFT VECTA — Professional Vector Graphics Editor. Design Without Limits.",
+  "author": "Sofyan Hadi",
   "main": "electron/main.cjs",
   "type": "module",
   "repository": {
@@ -58,9 +58,9 @@
     "typescript": "^7.0.2"
   },
   "build": {
-    "appId": "com.vektorai.studio",
-    "productName": "VektorAI Studio",
-    "copyright": "Copyright © 2026 VektorAI Studio",
+    "appId": "com.naysoft.vecta",
+    "productName": "NAYSOFT VECTA",
+    "copyright": "© 2026 Naysoft. All Rights Reserved.",
     "directories": {
       "output": "release",
       "buildResources": "electron"
@@ -98,16 +98,16 @@
       "requestedExecutionLevel": "asInvoker"
     },
     "nsis": {
-      "artifactName": "VektorAI-Studio-Setup-${version}.${ext}",
+      "artifactName": "NAYSOFT-VECTA-Setup-${version}.${ext}",
       "oneClick": false,
       "perMachine": false,
       "allowToChangeInstallationDirectory": true,
       "createDesktopShortcut": true,
       "createStartMenuShortcut": true,
-      "shortcutName": "VektorAI Studio"
+      "shortcutName": "NAYSOFT VECTA"
     },
     "portable": {
-      "artifactName": "VektorAI-Studio-Portable-${version}-${arch}.${ext}"
+      "artifactName": "NAYSOFT-VECTA-Portable-${version}-${arch}.${ext}"
     }
   }
 }

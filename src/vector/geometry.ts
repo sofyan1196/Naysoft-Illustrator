@@ -843,6 +843,90 @@ export function translateObject(obj: VectorObject, dx: number, dy: number): Vect
   };
 }
 
+/**
+ * Returns the axis-aligned bounding box of an object taking its rotation into account.
+ */
+export function getRotatedObjectAABB(obj: VectorObject): BoundingBox {
+  const b = getObjectBounds(obj);
+  const rot = obj.rotation ?? 0;
+  if (!rot || Math.abs(rot % 360) < 1e-4) return b;
+  const cx = b.x + b.width / 2;
+  const cy = b.y + b.height / 2;
+  const rad = (rot * Math.PI) / 180;
+  const cos = Math.cos(rad);
+  const sin = Math.sin(rad);
+  const corners = [
+    { x: b.x, y: b.y },
+    { x: b.x + b.width, y: b.y },
+    { x: b.x + b.width, y: b.y + b.height },
+    { x: b.x, y: b.y + b.height },
+  ];
+  let minX = Infinity;
+  let minY = Infinity;
+  let maxX = -Infinity;
+  let maxY = -Infinity;
+  for (const c of corners) {
+    const dx = c.x - cx;
+    const dy = c.y - cy;
+    const rx = cx + dx * cos - dy * sin;
+    const ry = cy + dx * sin + dy * cos;
+    minX = Math.min(minX, rx);
+    minY = Math.min(minY, ry);
+    maxX = Math.max(maxX, rx);
+    maxY = Math.max(maxY, ry);
+  }
+  return {
+    x: round2(minX),
+    y: round2(minY),
+    width: round2(Math.max(1, maxX - minX)),
+    height: round2(Math.max(1, maxY - minY)),
+  };
+}
+
+/**
+ * Rotates a single VectorObject around an arbitrary pivot point (Adobe Illustrator style):
+ * orbits the object's center around (pivotX, pivotY) and updates obj.rotation.
+ */
+export function rotateObjectAroundPivot(
+  obj: VectorObject,
+  deltaDeg: number,
+  pivotX: number,
+  pivotY: number
+): VectorObject {
+  const b = getObjectBounds(obj);
+  const ocx = b.x + b.width / 2;
+  const ocy = b.y + b.height / 2;
+  const rad = (deltaDeg * Math.PI) / 180;
+  const cos = Math.cos(rad);
+  const sin = Math.sin(rad);
+  const relX = ocx - pivotX;
+  const relY = ocy - pivotY;
+  const ncx = pivotX + relX * cos - relY * sin;
+  const ncy = pivotY + relX * sin + relY * cos;
+  const dx = ncx - ocx;
+  const dy = ncy - ocy;
+  const moved = Math.abs(dx) > 1e-6 || Math.abs(dy) > 1e-6 ? translateObject(obj, dx, dy) : obj;
+  const nextRot = round2((((moved.rotation ?? 0) + deltaDeg) % 360 + 360) % 360);
+  return {
+    ...moved,
+    rotation: nextRot,
+  };
+}
+
+export function rotateObjectsAroundPivot(
+  objects: VectorObject[],
+  targetIds: string[],
+  deltaDeg: number,
+  pivot: { x: number; y: number },
+  isLockedFn?: (obj: VectorObject) => boolean
+): VectorObject[] {
+  const idSet = new Set(targetIds);
+  return objects.map((o) => {
+    if (!idSet.has(o.id) || (isLockedFn && isLockedFn(o))) return o;
+    return rotateObjectAroundPivot(o, deltaDeg, pivot.x, pivot.y);
+  });
+}
+
 export function scaleObjectToBounds(obj: VectorObject, newBox: BoundingBox): VectorObject {
   const oldBox = getObjectBounds(obj);
   const sx = oldBox.width > 0.001 ? newBox.width / oldBox.width : 1;

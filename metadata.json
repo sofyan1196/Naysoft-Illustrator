@@ -1,6 +1,6 @@
 {
-  "name": "VektorAI Studio",
-  "description": "Editor grafis vektor profesional bergaya Adobe Illustrator dengan dukungan buka & ekspor file .AI, .SVG, .EPS, dan .PDF.",
+  "name": "NAYSOFT VECTA",
+  "description": "NAYSOFT VECTA — Professional Vector Graphics Editor developed by Sofyan Hadi. Design Without Limits.",
   "requestFramePermissions": [],
   "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
 }

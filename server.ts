@@ -126,14 +126,15 @@ async function startServer(): Promise<void> {
     } catch {
       // fallback
     }
-    return '1.1.0';
+    return '1.0.0';
   };
 
   app.get('/api/health', (_req, res) => {
     res.json({
       ok: true,
-      service: 'VektorAI Studio Collaboration Server',
+      service: 'NAYSOFT VECTA Collaboration Server',
       version: readAppVersion(),
+      build: '1000',
       aiConfigured: Boolean((process.env.GEMINI_API_KEY || '').trim()),
       activeRooms: rooms.size,
       timestamp: Date.now(),
@@ -145,8 +146,11 @@ async function startServer(): Promise<void> {
     res.setHeader('Cache-Control', 'no-store');
     res.json({
       ok: true,
-      name: 'VektorAI Studio',
+      name: 'NAYSOFT VECTA',
+      brand: 'NAYSOFT',
+      developer: 'Sofyan Hadi',
       version,
+      build: '1000',
       releaseTag: `v${version}`,
       timestamp: Date.now(),
     });
@@ -530,11 +534,11 @@ async function startServer(): Promise<void> {
   }
 
   server.listen(PORT, '0.0.0.0', () => {
-    console.log(`VektorAI Studio server running on http://0.0.0.0:${PORT} (ws:/ws/collab)`);
+    console.log(`NAYSOFT VECTA server running on http://0.0.0.0:${PORT} (ws:/ws/collab)`);
   });
 }
 
 startServer().catch((err) => {
-  console.error('Failed to start VektorAI Studio server:', err);
+  console.error('Failed to start NAYSOFT VECTA server:', err);
   process.exit(1);
 });
