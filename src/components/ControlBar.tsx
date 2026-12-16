@@ -100,6 +100,14 @@ interface ControlBarProps {
   onToggleOutline: () => void;
   smartGuides: boolean;
   onToggleSmartGuides: () => void;
+  snapToGrid?: boolean;
+  onToggleSnapToGrid?: () => void;
+  snapToPixel?: boolean;
+  onToggleSnapToPixel?: () => void;
+  snapToPoint?: boolean;
+  onToggleSnapToPoint?: () => void;
+  showGrid?: boolean;
+  onToggleShowGrid?: () => void;
   allFonts?: FontEntry[];
   recentFontFamilies?: string[];
   activeFontFamily?: string;
@@ -118,6 +126,8 @@ interface ControlBarProps {
   showOptionsStrip?: boolean;
   zoom?: number;
   colorSpaceLabel?: string;
+  onUpdateCornerRadius?: (rx: number) => void;
+  onUpdatePolygonProps?: (patch: { sides?: number; innerRadius?: number }) => void;
 }
 
 const STROKE_WEIGHT_PRESETS = [0, 0.25, 0.5, 0.75, 1, 2, 3, 5, 8, 10, 14, 20];
@@ -161,6 +171,14 @@ export const ControlBar: React.FC<ControlBarProps> = ({
   onToggleOutline,
   smartGuides,
   onToggleSmartGuides,
+  snapToGrid = false,
+  onToggleSnapToGrid,
+  snapToPixel = false,
+  onToggleSnapToPixel,
+  snapToPoint = false,
+  onToggleSnapToPoint,
+  showGrid = false,
+  onToggleShowGrid,
   allFonts = DEFAULT_FONT_LIBRARY,
   recentFontFamilies = [],
   activeFontFamily = 'Plus Jakarta Sans',
@@ -179,6 +197,8 @@ export const ControlBar: React.FC<ControlBarProps> = ({
   showOptionsStrip = true,
   zoom = 1,
   colorSpaceLabel = 'CMYK',
+  onUpdateCornerRadius,
+  onUpdatePolygonProps,
 }) => {
   const [refPoint, setRefPoint] = useState<ReferencePoint9>('c');
   const [constrainProportions, setConstrainProportions] = useState<boolean>(false);
@@ -186,19 +206,24 @@ export const ControlBar: React.FC<ControlBarProps> = ({
   const [draggingSelection, setDraggingSelection] = useState(false);
   const [dropTargetTabId, setDropTargetTabId] = useState<string | null>(null);
   const [openColorMenu, setOpenColorMenu] = useState<'fill' | 'stroke' | null>(null);
+  const [snapPopoverOpen, setSnapPopoverOpen] = useState(false);
   const [anchorCornerRadius, setAnchorCornerRadius] = useState(12);
   const swatchPopoverRef = useRef<HTMLDivElement>(null);
+  const snapPopoverRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
-    if (!openColorMenu) return;
+    if (!openColorMenu && !snapPopoverOpen) return;
     const handleOutside = (e: MouseEvent) => {
-      if (swatchPopoverRef.current && !swatchPopoverRef.current.contains(e.target as Node)) {
+      if (openColorMenu && swatchPopoverRef.current && !swatchPopoverRef.current.contains(e.target as Node)) {
         setOpenColorMenu(null);
+      }
+      if (snapPopoverOpen && snapPopoverRef.current && !snapPopoverRef.current.contains(e.target as Node)) {
+        setSnapPopoverOpen(false);
       }
     };
     window.addEventListener('mousedown', handleOutside);
     return () => window.removeEventListener('mousedown', handleOutside);
-  }, [openColorMenu]);
+  }, [openColorMenu, snapPopoverOpen]);
 
   const primary = selectedObjects.length === 1 ? selectedObjects[0] : null;
   const selectedTextObjects = selectedObjects.filter(
@@ -813,6 +838,60 @@ export const ControlBar: React.FC<ControlBarProps> = ({
                       <span className="text-[10px]">°</span>
                     </label>
                   )}
+                  {primary?.type === 'rect' && onUpdateCornerRadius && (
+                    <label className="flex items-center gap-1 text-[11px] text-[#B8B8B8]">
+                      <span>Rx:</span>
+                      <input
+                        aria-label="Control Bar Corner Radius"
+                        type="number"
+                        min={0}
+                        max={Math.round(Math.min(primary.width, primary.height) / 2)}
+                        value={round2(primary.rx)}
+                        onChange={(e) => {
+                          const val = Math.max(0, Number(e.target.value) || 0);
+                          onUpdateCornerRadius(val);
+                        }}
+                        className="w-11 bg-[#1E1E1E] border border-[#454545] rounded px-1 py-0.5 text-[11px] font-mono-num text-[#F2F2F2] focus:border-[#2680EB] focus:outline-none"
+                      />
+                    </label>
+                  )}
+                  {primary?.type === 'polygon' && onUpdatePolygonProps && (
+                    <div className="flex items-center gap-1.5">
+                      <label className="flex items-center gap-1 text-[11px] text-[#B8B8B8]">
+                        <span>{primary.isStar ? 'Points:' : 'Sides:'}</span>
+                        <input
+                          aria-label="Control Bar Polygon Sides"
+                          type="number"
+                          min={3}
+                          max={24}
+                          value={primary.sides}
+                          onChange={(e) => {
+                            const val = Math.max(3, Math.min(24, Math.round(Number(e.target.value) || 3)));
+                            onUpdatePolygonProps({ sides: val });
+                          }}
+                          className="w-10 bg-[#1E1E1E] border border-[#454545] rounded px-1 py-0.5 text-[11px] font-mono-num text-[#F2F2F2] focus:border-[#2680EB] focus:outline-none"
+                        />
+                      </label>
+                      {primary.isStar && (
+                        <label className="flex items-center gap-1 text-[11px] text-[#B8B8B8]">
+                          <span>Inner:</span>
+                          <input
+                            aria-label="Control Bar Star Inner Radius"
+                            type="number"
+                            min={10}
+                            max={95}
+                            value={Math.round(((primary.innerRadius ?? primary.radius * 0.45) / Math.max(1, primary.radius)) * 100)}
+                            onChange={(e) => {
+                              const pct = Math.max(10, Math.min(95, Number(e.target.value) || 45));
+                              onUpdatePolygonProps({ innerRadius: round2((primary.radius * pct) / 100) });
+                            }}
+                            className="w-11 bg-[#1E1E1E] border border-[#454545] rounded px-1 py-0.5 text-[11px] font-mono-num text-[#F2F2F2] focus:border-[#2680EB] focus:outline-none"
+                          />
+                          <span className="text-[10px]">%</span>
+                        </label>
+                      )}
+                    </div>
+                  )}
                 </div>
               </>
             )}
@@ -967,23 +1046,76 @@ export const ControlBar: React.FC<ControlBarProps> = ({
             )}
           </div>
 
-          {/* Right: Subtle Monochrome Smart Guides & Outline Toggles */}
-          <div className="flex items-center gap-1 shrink-0 pl-2 border-l border-[#383838]">
-            <button
-              type="button"
-              aria-label="Smart Guides"
-              title="Smart Guides (Ctrl+U)"
-              aria-pressed={smartGuides}
-              onClick={onToggleSmartGuides}
-              className={`px-1.5 py-0.5 rounded text-[11px] flex items-center gap-1 border transition-colors whitespace-nowrap ${
-                smartGuides
-                  ? 'bg-[#2680EB]/15 border-[#2680EB]/55 text-[#93C5FD]'
-                  : 'bg-[#323232] border-[#454545] text-[#A0A0A0] hover:text-[#F2F2F2]'
-              }`}
-            >
-              <Magnet className="w-3 h-3" />
-              <span className="hidden xl:inline">Smart Guides</span>
-            </button>
+          {/* Right: Snapping Quick Access Panel & Outline Toggle */}
+          <div ref={snapPopoverRef} className="relative flex items-center gap-1 shrink-0 pl-2 border-l border-[#383838]">
+            <div className="flex items-center">
+              <button
+                type="button"
+                aria-label="Smart Guides"
+                title="Smart Guides (Ctrl+U)"
+                aria-pressed={smartGuides}
+                onClick={onToggleSmartGuides}
+                className={`px-1.5 py-0.5 rounded-l text-[11px] flex items-center gap-1 border transition-colors whitespace-nowrap ${
+                  smartGuides
+                    ? 'bg-[#2680EB]/15 border-[#2680EB]/55 text-[#93C5FD]'
+                    : 'bg-[#323232] border-[#454545] text-[#A0A0A0] hover:text-[#F2F2F2]'
+                }`}
+              >
+                <Magnet className="w-3 h-3" />
+                <span className="hidden xl:inline">Smart Guides</span>
+              </button>
+              <button
+                type="button"
+                aria-label="Snapping Quick Access"
+                title="Snapping Quick Access (Smart Guides, Grid, Pixel, Point)"
+                aria-expanded={snapPopoverOpen}
+                onClick={() => setSnapPopoverOpen((v) => !v)}
+                className="px-1 py-0.5 rounded-r border border-l-0 border-[#454545] bg-[#2B2B2B] hover:bg-[#3A3A3A] text-[#A0A0A0] hover:text-white flex items-center"
+              >
+                <ChevronDown className="w-3 h-3" />
+              </button>
+            </div>
+
+            {snapPopoverOpen && (
+              <div
+                role="menu"
+                aria-label="Snapping Quick Access Options"
+                className="absolute right-0 top-full mt-1 w-52 bg-[#252525] border border-[#454545] rounded-lg shadow-2xl p-2 z-50 space-y-1 text-[11px] text-[#E5E7EB]"
+              >
+                <div className="px-1 pb-1 border-b border-[#383838] text-[10px] font-semibold uppercase tracking-wider text-[#A0A0A0]">
+                  Snapping Options
+                </div>
+                <label className="flex items-center justify-between px-1.5 py-1 rounded hover:bg-[#323232] cursor-pointer">
+                  <span>Smart Guides</span>
+                  <input type="checkbox" checked={smartGuides} onChange={onToggleSmartGuides} className="accent-[#FF9A00]" />
+                </label>
+                {onToggleSnapToPoint && (
+                  <label className="flex items-center justify-between px-1.5 py-1 rounded hover:bg-[#323232] cursor-pointer">
+                    <span>Snap to Point</span>
+                    <input type="checkbox" checked={snapToPoint} onChange={onToggleSnapToPoint} className="accent-[#FF9A00]" />
+                  </label>
+                )}
+                {onToggleSnapToGrid && (
+                  <label className="flex items-center justify-between px-1.5 py-1 rounded hover:bg-[#323232] cursor-pointer">
+                    <span>Snap to Grid</span>
+                    <input type="checkbox" checked={snapToGrid} onChange={onToggleSnapToGrid} className="accent-[#FF9A00]" />
+                  </label>
+                )}
+                {onToggleSnapToPixel && (
+                  <label className="flex items-center justify-between px-1.5 py-1 rounded hover:bg-[#323232] cursor-pointer">
+                    <span>Snap to Pixel</span>
+                    <input type="checkbox" checked={snapToPixel} onChange={onToggleSnapToPixel} className="accent-[#FF9A00]" />
+                  </label>
+                )}
+                {onToggleShowGrid && (
+                  <label className="flex items-center justify-between px-1.5 py-1 rounded hover:bg-[#323232] cursor-pointer border-t border-[#383838] pt-1.5">
+                    <span>Show Grid</span>
+                    <input type="checkbox" checked={showGrid} onChange={onToggleShowGrid} className="accent-[#2680EB]" />
+                  </label>
+                )}
+              </div>
+            )}
+
             <button
               type="button"
               aria-label="Outline"

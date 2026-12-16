@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { User } from 'firebase/auth';
 import {
+  AlignCenterHorizontal,
   Compass,
   Download,
   History,
@@ -8,14 +9,24 @@ import {
   Palette,
   PanelRightClose,
   PanelRightOpen,
+  PenLine,
+  Sliders,
   SlidersHorizontal,
   Sparkles,
   Stamp,
   Type,
+  Wand2,
   X,
 } from 'lucide-react';
 import { AppearancePanel } from './components/AppearancePanel';
 import { PathfinderPanel } from './components/PathfinderPanel';
+import { WindowFloatingPanel } from './components/WindowFloatingPanels';
+import {
+  FloatingPanelId,
+  createInitialFloatingPanelsState,
+  hasAnyOpenFloatingPanel,
+  toggleFloatingPanelState,
+} from './vector/windowPanels';
 import { ArtboardCanvas } from './components/ArtboardCanvas';
 import { CloudCollabModal, CloudCollabTab } from './components/CloudCollabModal';
 import { ColorPickerModal } from './components/ColorPickerModal';
@@ -26,6 +37,13 @@ import { StatusBar } from './components/StatusBar';
 import { ToolRail } from './components/ToolRail';
 import { TopBar } from './components/TopBar';
 import { TransformDialogKind, TransformDialogPayload, TransformDialogs } from './components/TransformDialogs';
+import {
+  OffsetPathDialogMode,
+  OffsetPathDialogPayload,
+  OffsetPathDialogPreset,
+  OffsetPathModal,
+} from './components/OffsetPathModal';
+import { PathDialogKind, PathDialogPayload, PathPrecisionModals } from './components/PathPrecisionModals';
 import { TransformEachModal } from './components/TransformEachModal';
 import { RotateModal } from './components/RotateModal';
 import { FindReplaceModal, FontManagerModal, GlyphsModal } from './components/TypeModals';
@@ -237,6 +255,7 @@ import {
   IccProfileInfo,
   LiquifyMode,
   MacroActionStep,
+  OffsetJoinType,
   PathfinderOp,
   PatternSwatch,
   PerspectiveGridConfig,
@@ -296,6 +315,7 @@ import {
 } from './vector/illustratorTools';
 import {
   DistributeMode,
+  PasteTargetMode,
   PowerDuplicateDelta,
   TransformEachOptions,
   applyDrawInsideInsertion,
@@ -304,9 +324,20 @@ import {
   applyReflectTransformDialog,
   applyScaleTransformDialog,
   applyShearTransformDialog,
+  cleanUpObjects,
   computeSelectionDelta,
+  convertObjectsToTargetShape,
   distributeObjects,
+  executeOffsetPathObjects,
   generateContourSeries,
+  pasteObjectsAtTarget,
+  placeObjectsOnPath,
+  resolveObjectsOnPathRoles,
+  selectSameFillAndStroke,
+  selectSameOpacity,
+  selectSameStrokeWeight,
+  simplifyPathWithOptions,
+  splitObjectsIntoGrid,
   transformEachObjects,
 } from './vector/precisionTools';
 
@@ -673,17 +704,9 @@ export default function App() {
     return 'illustrator';
   });
   const [glyphsModalOpen, setGlyphsModalOpen] = useState(false);
-  const [floatingPanels, setFloatingPanels] = useState<{
-    navigator: boolean;
-    history: boolean;
-    appearance: boolean;
-    pathfinder: boolean;
-  }>({
-    navigator: false,
-    history: false,
-    appearance: false,
-    pathfinder: false,
-  });
+  const [floatingPanelsState, setFloatingPanelsState] = useState(createInitialFloatingPanelsState);
+  const floatingPanels = floatingPanelsState.open;
+  const floatingPanelOrder = floatingPanelsState.order;
   const [customShortcuts, setCustomShortcuts] = useState<Record<ShortcutActionId, string>>(loadCustomShortcuts);
   const [hiddenTools, setHiddenTools] = useState<ToolId[]>(loadHiddenTools);
   const [toolbarModalOpen, setToolbarModalOpen] = useState(false);
@@ -753,6 +776,22 @@ export default function App() {
   const [transformDialogKind, setTransformDialogKind] = useState<TransformDialogKind | null>(null);
   const [transformDialogPivot, setTransformDialogPivot] = useState<{ x: number; y: number } | null>(null);
   const transformPreviewBaseObjectsRef = useRef<VectorObject[] | null>(null);
+  const [offsetPathModalOpen, setOffsetPathModalOpen] = useState(false);
+  const [offsetPathModalMode, setOffsetPathModalMode] = useState<OffsetPathDialogMode>('path');
+  const [offsetPathModalPreset, setOffsetPathModalPreset] = useState<OffsetPathDialogPreset>('offset');
+  const offsetPathBaseObjectsRef = useRef<VectorObject[] | null>(null);
+  const [pathDialogKind, setPathDialogKind] = useState<PathDialogKind>(null);
+  const pathDialogBaseObjectsRef = useRef<VectorObject[] | null>(null);
+  const [simplifyStats, setSimplifyStats] = useState<{ before: number; after: number } | undefined>(undefined);
+  const [lastEffectSpec, setLastEffectSpec] = useState<
+    | { kind: 'dropShadow'; label: string }
+    | { kind: 'gaussianBlur'; label: string }
+    | { kind: 'liveOffsetPath'; label: string; offsetPx: number; joins: OffsetJoinType; miterLimit: number }
+    | { kind: 'repeater'; label: string }
+    | { kind: 'warp'; label: string; preset: WarpPresetId }
+    | { kind: 'convertShape'; label: string; shape: 'rect' | 'roundedRect' | 'ellipse' }
+    | null
+  >(null);
   const [rotateModalOpen, setRotateModalOpen] = useState(false);
   const [rotatePivot, setRotatePivot] = useState<{ x: number; y: number } | null>(null);
   const [rotateDefaultCenter, setRotateDefaultCenter] = useState<{ x: number; y: number } | null>(null);
@@ -1828,21 +1867,314 @@ export default function App() {
   }, [doc.objects, selectedIds, commitObjects]);
 
   const handleOffsetPath = useCallback(
-    (offsetPx: number) => {
+    (offsetPx: number, joins: OffsetJoinType = 'miter', miterLimit = 4, copies = 1) => {
       if (selectedIds.length === 0) return;
-      const created: VectorObject[] = [];
-      const newIds: string[] = [];
-      for (const o of doc.objects) {
-        if (selectedIds.includes(o.id) && o.type !== 'text' && o.type !== 'image' && o.type !== 'symbol') {
-          const offsetObj = createOffsetPath(o, offsetPx);
-          if (offsetObj) {
-            created.push(offsetObj);
-            newIds.push(offsetObj.id);
-          }
-        }
+      const res = executeOffsetPathObjects(doc.objects, selectedIds, offsetPx, {
+        joins,
+        miterLimit,
+        copies,
+      });
+      if (res.newIds.length > 0) {
+        commitObjects(res.objects, res.newIds, `Offset Path (${offsetPx >= 0 ? '+' : ''}${offsetPx} px)`);
+        setNoticeBanner(`Offset Path (${offsetPx >= 0 ? '+' : ''}${offsetPx} px · ${joins}) diterapkan.`);
       }
-      if (created.length > 0) {
-        commitObjects([...doc.objects, ...created], newIds);
+    },
+    [doc.objects, selectedIds, commitObjects]
+  );
+
+  const handleOpenOffsetPathModal = useCallback(
+    (mode: OffsetPathDialogMode = 'path', preset: OffsetPathDialogPreset = 'offset') => {
+      const curSelected = selectedIdsRef.current;
+      if (curSelected.length === 0) {
+        setNoticeBanner('Pilih minimal satu objek terlebih dahulu untuk Offset Path.');
+        return;
+      }
+      offsetPathBaseObjectsRef.current = docRef.current.objects;
+      setOffsetPathModalMode(mode);
+      setOffsetPathModalPreset(preset);
+      setOffsetPathModalOpen(true);
+    },
+    []
+  );
+
+  const handlePreviewOffsetPathModal = useCallback(
+    (payload: OffsetPathDialogPayload | null) => {
+      const base = offsetPathBaseObjectsRef.current;
+      if (!base) return;
+      if (!payload) {
+        previewObjects(base);
+        return;
+      }
+      const curSelected = selectedIdsRef.current;
+      if (payload.mode === 'effect') {
+        const selSet = new Set(curSelected);
+        previewObjects(
+          base.map((o) =>
+            selSet.has(o.id)
+              ? {
+                  ...o,
+                  effects: {
+                    ...(o.effects ?? {}),
+                    liveOffsetPath: {
+                      enabled: Math.abs(payload.offsetPx) >= 0.05,
+                      offset: payload.offsetPx,
+                      joins: payload.joins,
+                      miterLimit: payload.miterLimit,
+                    },
+                  },
+                }
+              : o
+          )
+        );
+        return;
+      }
+      const res = executeOffsetPathObjects(base, curSelected, payload.offsetPx, {
+        joins: payload.joins,
+        miterLimit: payload.miterLimit,
+        copies: payload.copies,
+        uniteSilhouette: payload.uniteSilhouette,
+        outlineStyle: payload.outlineStyle,
+        outlineColor: payload.outlineColor,
+        outlineStrokeWidth: payload.outlineStrokeWidth,
+        groupResult: payload.groupResult,
+      });
+      previewObjects(res.objects);
+    },
+    [previewObjects]
+  );
+
+  const handleApplyOffsetPathModal = useCallback(
+    (payload: OffsetPathDialogPayload) => {
+      const base = offsetPathBaseObjectsRef.current ?? docRef.current.objects;
+      const curSelected = selectedIdsRef.current;
+      offsetPathBaseObjectsRef.current = null;
+      setOffsetPathModalOpen(false);
+      if (curSelected.length === 0) return;
+
+      if (payload.mode === 'effect') {
+        const selSet = new Set(curSelected);
+        const next = base.map((o) =>
+          selSet.has(o.id)
+            ? {
+                ...o,
+                effects: {
+                  ...(o.effects ?? {}),
+                  liveOffsetPath: {
+                    enabled: Math.abs(payload.offsetPx) >= 0.05,
+                    offset: payload.offsetPx,
+                    joins: payload.joins,
+                    miterLimit: payload.miterLimit,
+                  },
+                },
+              }
+            : o
+        );
+        commitObjects(next, undefined, `Effect: Offset Path (${payload.offsetPx}px)`);
+        setLastEffectSpec({
+          kind: 'liveOffsetPath',
+          label: `Offset Path (${payload.offsetPx >= 0 ? '+' : ''}${payload.offsetPx}px)`,
+          offsetPx: payload.offsetPx,
+          joins: payload.joins,
+          miterLimit: payload.miterLimit,
+        });
+        setNoticeBanner(`Live Effect Offset Path (${payload.offsetPx >= 0 ? '+' : ''}${payload.offsetPx} px · ${payload.joins}) diterapkan.`);
+        return;
+      }
+
+      const res = executeOffsetPathObjects(base, curSelected, payload.offsetPx, {
+        joins: payload.joins,
+        miterLimit: payload.miterLimit,
+        copies: payload.copies,
+        uniteSilhouette: payload.uniteSilhouette,
+        outlineStyle: payload.outlineStyle,
+        outlineColor: payload.outlineColor,
+        outlineStrokeWidth: payload.outlineStrokeWidth,
+        groupResult: payload.groupResult,
+      });
+      if (res.newIds.length > 0) {
+        const nextSelection =
+          payload.uniteSilhouette && payload.groupResult && res.groupId
+            ? [...curSelected, ...res.newIds]
+            : res.newIds;
+        commitObjects(
+          res.objects,
+          nextSelection,
+          payload.uniteSilhouette
+            ? `Outer Outline (${payload.outlineColor ?? '#000000'})`
+            : `Offset Path (${payload.offsetPx >= 0 ? '+' : ''}${payload.offsetPx}px)`
+        );
+        setNoticeBanner(
+          payload.uniteSilhouette
+            ? `Outer Outline 1 siluet (${payload.outlineColor ?? '#000000'}) dibuat di belakang ${curSelected.length} objek${payload.groupResult ? ' & digrup jadi 1' : ''}.`
+            : `Offset Path (${payload.offsetPx >= 0 ? '+' : ''}${payload.offsetPx} px · ${payload.joins}) membuat ${res.newIds.length} objek.`
+        );
+      } else {
+        previewObjects(base);
+        setNoticeBanner('Offset negatif terlalu besar sehingga path menyusut habis.');
+      }
+    },
+    [commitObjects, previewObjects]
+  );
+
+  const countPathAnchors = (objs: VectorObject[], ids: string[]) =>
+    objs
+      .filter((o): o is VectorPath => ids.includes(o.id) && o.type === 'path')
+      .reduce((acc, p) => acc + p.points.length, 0);
+
+  const handleOpenPathDialog = useCallback(
+    (kind: Exclude<PathDialogKind, null>) => {
+      if (kind === 'objectsOnPath' && selectedIdsRef.current.length < 2) {
+        setNoticeBanner('Pilih minimal 2 objek (1 objek + 1 path jalur) untuk Objects on Path.');
+        return;
+      }
+      if (kind !== 'cleanUp' && selectedIdsRef.current.length === 0) {
+        setNoticeBanner('Pilih minimal 1 objek terlebih dahulu.');
+        return;
+      }
+      pathDialogBaseObjectsRef.current = docRef.current.objects;
+      if (kind === 'simplify') {
+        const before = countPathAnchors(docRef.current.objects, selectedIdsRef.current);
+        setSimplifyStats({ before, after: before });
+      } else {
+        setSimplifyStats(undefined);
+      }
+      setPathDialogKind(kind);
+    },
+    []
+  );
+
+  const runPathDialogTransform = useCallback(
+    (base: VectorObject[], curSelected: string[], payload: PathDialogPayload) => {
+      if (payload.kind === 'simplify') {
+        const selSet = new Set(curSelected);
+        let beforePts = 0;
+        let afterPts = 0;
+        const next = base.map((o) => {
+          if (!selSet.has(o.id) || o.type === 'image' || o.type === 'symbol' || o.type === 'text') return o;
+          const asPath: VectorPath = o.type === 'path' ? o : convertObjectToPath(o);
+          beforePts += asPath.points.length;
+          const simp = simplifyPathWithOptions(asPath, payload.options);
+          afterPts += simp.points.length;
+          return simp;
+        });
+        return { objects: next, newIds: curSelected, guides: [] as Array<{ axis: 'h' | 'v'; position: number }>, stats: { before: beforePts, after: afterPts } };
+      }
+      if (payload.kind === 'average') {
+        const selSet = new Set(curSelected);
+        const anchorIdxsByObj = new Map<string, number[]>();
+        const activeAnchorList =
+          selectedAnchors.length > 0
+            ? selectedAnchors
+            : selectedAnchor
+            ? [selectedAnchor]
+            : [];
+        for (const a of activeAnchorList) {
+          const arr = anchorIdxsByObj.get(a.objectId) ?? [];
+          if (!arr.includes(a.pointIdx)) arr.push(a.pointIdx);
+          anchorIdxsByObj.set(a.objectId, arr);
+        }
+        const next = base.map((o) => {
+          if (!selSet.has(o.id) || o.type !== 'path') return o;
+          const specificIdxs = anchorIdxsByObj.get(o.id);
+          return averageAnchorPoints(
+            o,
+            specificIdxs && specificIdxs.length >= 2 ? specificIdxs : undefined,
+            payload.axis
+          );
+        });
+        return { objects: next, newIds: curSelected, guides: [] as Array<{ axis: 'h' | 'v'; position: number }> };
+      }
+      if (payload.kind === 'splitGrid') {
+        const res = splitObjectsIntoGrid(base, curSelected, payload.options);
+        return { objects: res.objects, newIds: res.newIds.length > 0 ? res.newIds : curSelected, guides: res.guides };
+      }
+      if (payload.kind === 'objectsOnPath') {
+        const res = placeObjectsOnPath(base, curSelected, payload.options);
+        return { objects: res.objects, newIds: res.newSelectedIds, guides: [] as Array<{ axis: 'h' | 'v'; position: number }> };
+      }
+      const cleaned = cleanUpObjects(base, payload.options);
+      return { objects: cleaned.objects, newIds: curSelected.filter((id) => cleaned.objects.some((o) => o.id === id)), guides: [] as Array<{ axis: 'h' | 'v'; position: number }> };
+    },
+    [selectedAnchor, selectedAnchors]
+  );
+
+  const handlePreviewPathDialog = useCallback(
+    (payload: PathDialogPayload | null) => {
+      const base = pathDialogBaseObjectsRef.current;
+      if (!base) return;
+      if (!payload) {
+        previewObjects(base);
+        return;
+      }
+      const res = runPathDialogTransform(base, selectedIdsRef.current, payload);
+      if (res.stats) setSimplifyStats(res.stats);
+      previewObjects(res.objects);
+    },
+    [previewObjects, runPathDialogTransform]
+  );
+
+  const handleApplyPathDialog = useCallback(
+    (payload: PathDialogPayload) => {
+      const base = pathDialogBaseObjectsRef.current ?? docRef.current.objects;
+      const curSelected = selectedIdsRef.current;
+      pathDialogBaseObjectsRef.current = null;
+      setPathDialogKind(null);
+
+      if (payload.kind === 'cleanUp') {
+        const cleaned = cleanUpObjects(base, payload.options);
+        if (cleaned.removedCount > 0) {
+          commitObjects(cleaned.objects, curSelected.filter((id) => cleaned.objects.some((o) => o.id === id)), 'Clean Up');
+          setNoticeBanner(
+            `Clean Up menghapus ${cleaned.removedCount} elemen (${cleaned.breakdown.strayPoints} stray points, ${cleaned.breakdown.unpaintedObjects} unpainted, ${cleaned.breakdown.emptyTextPaths} empty text).`
+          );
+        } else {
+          previewObjects(base);
+          setNoticeBanner('Dokumen sudah bersih — tidak ada elemen sampah ditemukan.');
+        }
+        return;
+      }
+
+      const res = runPathDialogTransform(base, curSelected, payload);
+      if (payload.kind === 'splitGrid' && res.guides.length > 0) {
+        const newGuides: RulerGuide[] = res.guides.map((g, idx) => ({
+          id: uid(`ggrid_${idx}`),
+          orientation: g.axis === 'h' ? 'horizontal' : 'vertical',
+          pos: g.position,
+        }));
+        commitDocumentSnapshot(
+          { objects: res.objects, guides: [...(docRef.current.guides ?? []), ...newGuides] },
+          'Split Into Grid',
+          res.newIds
+        );
+        setNoticeBanner(`Objek dibagi menjadi kisi (${payload.options.rows}×${payload.options.cols}) + guides.`);
+        return;
+      }
+      const labels: Record<Exclude<PathDialogPayload['kind'], 'cleanUp'>, string> = {
+        simplify: 'Simplify Path',
+        average: 'Average Anchor Points',
+        splitGrid: 'Split Into Grid',
+        objectsOnPath: 'Objects on Path',
+      };
+      commitObjects(res.objects, res.newIds, labels[payload.kind]);
+      setNoticeBanner(`${labels[payload.kind]} berhasil diterapkan.`);
+    },
+    [commitDocumentSnapshot, commitObjects, previewObjects, runPathDialogTransform]
+  );
+
+  const handleConvertShapeTarget = useCallback(
+    (shape: 'rect' | 'roundedRect' | 'ellipse') => {
+      if (selectedIds.length === 0) return;
+      const res = convertObjectsToTargetShape(doc.objects, selectedIds, shape);
+      if (res.objects !== doc.objects) {
+        const label =
+          shape === 'rect'
+            ? 'Convert to Rectangle'
+            : shape === 'roundedRect'
+            ? 'Convert to Rounded Rectangle'
+            : 'Convert to Ellipse';
+        commitObjects(res.objects, res.newSelectedIds, label);
+        setLastEffectSpec({ kind: 'convertShape', label, shape });
+        setNoticeBanner(`${label} diterapkan.`);
       }
     },
     [doc.objects, selectedIds, commitObjects]
@@ -2583,6 +2915,7 @@ export default function App() {
         });
       });
       commitObjects(next);
+      setLastEffectSpec({ kind: 'warp', label: `Warp (${preset})`, preset });
     },
     [doc.objects, selectedIds, commitObjects]
   );
@@ -2654,6 +2987,7 @@ export default function App() {
         o.id === objectId ? updateMeshNode(o, nodeId, patch) : o
       );
       commitObjects(next);
+      setLastEffectSpec({ kind: 'warp', label: `Warp (${preset})`, preset });
     },
     [doc.objects, commitObjects]
   );
@@ -2820,24 +3154,30 @@ export default function App() {
   }, [doc.objects, selectedIds, commitObjects]);
 
   const handlePaste = useCallback(
-    (inPlace = false) => {
+    (mode: PasteTargetMode | boolean = 'normal') => {
       if (clipboard.length === 0) return;
-      const offset = inPlace ? 0 : 24;
-      const pasted: VectorObject[] = [];
-      const newIds: string[] = [];
-      for (const o of clipboard) {
-        const id = uid('paste');
-        newIds.push(id);
-        pasted.push({
-          ...translateObject(o, offset, offset),
-          id,
-          layerId: activeLayerId,
-          groupId: null,
-        });
+      const resolvedMode: PasteTargetMode =
+        typeof mode === 'boolean' ? (mode ? 'place' : 'normal') : mode;
+      const res = pasteObjectsAtTarget(
+        doc.objects,
+        clipboard,
+        resolvedMode,
+        activeLayerId,
+        selectedIds
+      );
+      if (res.newIds.length > 0) {
+        const label =
+          resolvedMode === 'front'
+            ? 'Paste in Front'
+            : resolvedMode === 'back'
+            ? 'Paste in Back'
+            : resolvedMode === 'place'
+            ? 'Paste in Place'
+            : 'Tempel Objek';
+        commitObjects(res.objects, res.newIds, label);
       }
-      commitObjects([...doc.objects, ...pasted], newIds, 'Tempel Objek');
     },
-    [clipboard, activeLayerId, doc.objects, commitObjects]
+    [clipboard, activeLayerId, doc.objects, selectedIds, commitObjects]
   );
 
   const handleSelectAll = useCallback(() => {
@@ -2963,8 +3303,8 @@ export default function App() {
   );
 
   const handleToggleFloatingPanel = useCallback(
-    (panel: 'navigator' | 'history' | 'appearance' | 'pathfinder') => {
-      setFloatingPanels((prev) => ({ ...prev, [panel]: !prev[panel] }));
+    (panel: FloatingPanelId) => {
+      setFloatingPanelsState((prev) => toggleFloatingPanelState(prev, panel));
     },
     []
   );
@@ -4320,6 +4660,51 @@ export default function App() {
     setSelectedIds(selectSameStrokeColor(doc.objects, selectedIds, doc.layers).filter((id) => allowed.has(id)));
   }, [doc.objects, selectedIds, doc.layers, doc.groups]);
 
+  const handleSelectSameFillAndStroke = useCallback(() => {
+    if (selectedIds.length === 0) return;
+    const groups = doc.groups ?? [];
+    const allowed = new Set(
+      doc.objects
+        .filter(
+          (o) =>
+            isObjectEffectivelyVisible(o, doc.layers, groups) &&
+            !isObjectEffectivelyLocked(o, doc.layers, groups)
+        )
+        .map((o) => o.id)
+    );
+    setSelectedIds(selectSameFillAndStroke(doc.objects, selectedIds, doc.layers).filter((id) => allowed.has(id)));
+  }, [doc.objects, selectedIds, doc.layers, doc.groups]);
+
+  const handleSelectSameStrokeWeight = useCallback(() => {
+    if (selectedIds.length === 0) return;
+    const groups = doc.groups ?? [];
+    const allowed = new Set(
+      doc.objects
+        .filter(
+          (o) =>
+            isObjectEffectivelyVisible(o, doc.layers, groups) &&
+            !isObjectEffectivelyLocked(o, doc.layers, groups)
+        )
+        .map((o) => o.id)
+    );
+    setSelectedIds(selectSameStrokeWeight(doc.objects, selectedIds, doc.layers).filter((id) => allowed.has(id)));
+  }, [doc.objects, selectedIds, doc.layers, doc.groups]);
+
+  const handleSelectSameOpacity = useCallback(() => {
+    if (selectedIds.length === 0) return;
+    const groups = doc.groups ?? [];
+    const allowed = new Set(
+      doc.objects
+        .filter(
+          (o) =>
+            isObjectEffectivelyVisible(o, doc.layers, groups) &&
+            !isObjectEffectivelyLocked(o, doc.layers, groups)
+        )
+        .map((o) => o.id)
+    );
+    setSelectedIds(selectSameOpacity(doc.objects, selectedIds, doc.layers).filter((id) => allowed.has(id)));
+  }, [doc.objects, selectedIds, doc.layers, doc.groups]);
+
   const handleSelectAllText = useCallback(() => {
     const groups = doc.groups ?? [];
     const allowed = new Set(
@@ -4353,6 +4738,7 @@ export default function App() {
       undefined,
       'Terapkan Drop Shadow'
     );
+    setLastEffectSpec({ kind: 'dropShadow', label: 'Drop Shadow' });
     appendMacroStep('effect', 'Drop Shadow', { effect: 'dropShadow' });
   }, [selectedIds, doc.objects, commitObjects, appendMacroStep]);
 
@@ -4367,8 +4753,62 @@ export default function App() {
       undefined,
       'Terapkan Gaussian Blur'
     );
+    setLastEffectSpec({ kind: 'gaussianBlur', label: 'Gaussian Blur' });
     appendMacroStep('effect', 'Gaussian Blur', { effect: 'blur', blur: 6 });
   }, [selectedIds, doc.objects, commitObjects, appendMacroStep]);
+
+  const handleApplyLastEffect = useCallback(() => {
+    if (selectedIds.length === 0) return;
+    if (!lastEffectSpec || lastEffectSpec.kind === 'dropShadow') {
+      handleQuickDropShadow();
+      return;
+    }
+    if (lastEffectSpec.kind === 'gaussianBlur') {
+      handleQuickGaussianBlur();
+      return;
+    }
+    if (lastEffectSpec.kind === 'liveOffsetPath') {
+      commitObjects(
+        doc.objects.map((o) =>
+          selectedIds.includes(o.id)
+            ? {
+                ...o,
+                effects: {
+                  ...(o.effects ?? {}),
+                  liveOffsetPath: {
+                    enabled: true,
+                    offset: lastEffectSpec.offsetPx,
+                    joins: lastEffectSpec.joins,
+                    miterLimit: lastEffectSpec.miterLimit,
+                  },
+                },
+              }
+            : o
+        ),
+        undefined,
+        `Terapkan Ulang: ${lastEffectSpec.label}`
+      );
+      return;
+    }
+    if (lastEffectSpec.kind === 'warp') {
+      handleApplyEnvelopeWarp(lastEffectSpec.preset, 40, 0, 0);
+      return;
+    }
+    if (lastEffectSpec.kind === 'convertShape') {
+      handleConvertShapeTarget(lastEffectSpec.shape);
+      return;
+    }
+    handleQuickDropShadow();
+  }, [
+    selectedIds,
+    lastEffectSpec,
+    handleQuickDropShadow,
+    handleQuickGaussianBlur,
+    commitObjects,
+    doc.objects,
+    handleApplyEnvelopeWarp,
+    handleConvertShapeTarget,
+  ]);
 
   const handleClearEffects = useCallback(() => {
     if (selectedIds.length === 0) return;
@@ -4779,6 +5219,14 @@ export default function App() {
     { id: 'cmd_dist_v', label: 'Distribusi Jarak Vertikal Sama Rata', category: 'Objek', disabled: selectedIds.length < 2, action: () => handleDistribute('space-v', false) },
     { id: 'cmd_contour', label: 'Buat Kontur Konsentris (3 Lapis Luar)', category: 'Objek', disabled: selectedIds.length === 0, action: () => handleGenerateContour('outward', 3, 8, '#F59E0B') },
     { id: 'cmd_pathfinder_panel', label: 'Buka/Tutup Panel Pathfinder (Shape Modes & Pathfinders)', category: 'Jendela', shortcut: 'Shift+Ctrl+F9', action: () => handleToggleFloatingPanel('pathfinder') },
+    { id: 'cmd_align_panel', label: 'Buka/Tutup Panel Align', category: 'Jendela', shortcut: 'Shift+F7', action: () => handleToggleFloatingPanel('align') },
+    { id: 'cmd_color_panel', label: 'Buka/Tutup Panel Color', category: 'Jendela', shortcut: 'F6', action: () => handleToggleFloatingPanel('color') },
+    { id: 'cmd_color_guide_panel', label: 'Buka/Tutup Panel Color Guide', category: 'Jendela', shortcut: 'Shift+F3', action: () => handleToggleFloatingPanel('colorGuide') },
+    { id: 'cmd_gradient_panel', label: 'Buka/Tutup Panel Gradient', category: 'Jendela', shortcut: 'Ctrl+F9', action: () => handleToggleFloatingPanel('gradient') },
+    { id: 'cmd_graphic_styles_panel', label: 'Buka/Tutup Panel Graphic Styles', category: 'Jendela', shortcut: 'Shift+F5', action: () => handleToggleFloatingPanel('graphicStyles') },
+    { id: 'cmd_stroke_panel', label: 'Buka/Tutup Panel Stroke', category: 'Jendela', shortcut: 'Ctrl+F10', action: () => handleToggleFloatingPanel('stroke') },
+    { id: 'cmd_transform_panel', label: 'Buka/Tutup Panel Transform', category: 'Jendela', shortcut: 'Shift+F8', action: () => handleToggleFloatingPanel('transform') },
+    { id: 'cmd_brushes_panel', label: 'Buka/Tutup Panel Brushes', category: 'Jendela', shortcut: 'F5', action: () => handleToggleFloatingPanel('brushes') },
     ...(Object.keys(TOOL_LABELS) as ToolId[]).map((tid) => ({
       id: `cmd_tool_${tid}`,
       label: `Alat: ${TOOL_LABELS[tid].split('—')[0].trim()}`,
@@ -4846,6 +5294,57 @@ export default function App() {
         handleToggleFloatingPanel('pathfinder');
         return;
       }
+      if (meta && !e.shiftKey && e.key === 'F9') {
+        e.preventDefault();
+        handleToggleFloatingPanel('gradient');
+        return;
+      }
+      if (meta && !e.shiftKey && e.key === 'F10') {
+        e.preventDefault();
+        handleToggleFloatingPanel('stroke');
+        return;
+      }
+      if (!meta && e.shiftKey && e.key === 'F7') {
+        e.preventDefault();
+        handleToggleFloatingPanel('align');
+        return;
+      }
+      if (!meta && !e.shiftKey && e.key === 'F7') {
+        e.preventDefault();
+        setInspectorCollapsed(false);
+        setInspectorTab('layers');
+        return;
+      }
+      if (!meta && !e.shiftKey && e.key === 'F6') {
+        e.preventDefault();
+        handleToggleFloatingPanel('color');
+        return;
+      }
+      if (!meta && e.shiftKey && e.key === 'F6') {
+        e.preventDefault();
+        handleToggleFloatingPanel('appearance');
+        return;
+      }
+      if (!meta && e.shiftKey && e.key === 'F3') {
+        e.preventDefault();
+        handleToggleFloatingPanel('colorGuide');
+        return;
+      }
+      if (!meta && e.shiftKey && e.key === 'F5') {
+        e.preventDefault();
+        handleToggleFloatingPanel('graphicStyles');
+        return;
+      }
+      if (!meta && !e.shiftKey && e.key === 'F5') {
+        e.preventDefault();
+        handleToggleFloatingPanel('brushes');
+        return;
+      }
+      if (!meta && e.shiftKey && e.key === 'F8') {
+        e.preventDefault();
+        handleToggleFloatingPanel('transform');
+        return;
+      }
       if (meta && e.shiftKey && e.key.toLowerCase() === 'm') {
         e.preventDefault();
         handleOpenTransformDialog('move');
@@ -4874,9 +5373,19 @@ export default function App() {
         });
         return;
       }
-      if ((meta && e.key.toLowerCase() === 'y') || (meta && e.shiftKey && e.key.toLowerCase() === 'z')) {
+      if (meta && e.key.toLowerCase() === 'y' && !e.shiftKey) {
+        e.preventDefault();
+        setOutlineMode((v) => !v);
+        return;
+      }
+      if (meta && e.shiftKey && e.key.toLowerCase() === 'z') {
         e.preventDefault();
         handleRedo();
+        return;
+      }
+      if (meta && e.shiftKey && e.key.toLowerCase() === 'e') {
+        e.preventDefault();
+        handleApplyLastEffect();
         return;
       }
       if (meta && e.key.toLowerCase() === 'c') {
@@ -4891,7 +5400,17 @@ export default function App() {
       }
       if (meta && e.key.toLowerCase() === 'v') {
         e.preventDefault();
-        handlePaste(e.shiftKey);
+        handlePaste(e.shiftKey ? 'place' : 'normal');
+        return;
+      }
+      if (meta && !e.shiftKey && e.key.toLowerCase() === 'f') {
+        e.preventDefault();
+        handlePaste('front');
+        return;
+      }
+      if (meta && !e.altKey && !e.shiftKey && e.key.toLowerCase() === 'b') {
+        e.preventDefault();
+        handlePaste('back');
         return;
       }
       if (meta && e.key.toLowerCase() === 'a') {
@@ -4908,6 +5427,12 @@ export default function App() {
         e.preventDefault();
         if (e.altKey) handleUnlockAll();
         else handleLockSelected();
+        return;
+      }
+      if (meta && e.key === '3') {
+        e.preventDefault();
+        if (e.altKey) handleShowAllHidden();
+        else handleHideSelected();
         return;
       }
       if (meta && e.key === '0') {
@@ -4938,7 +5463,8 @@ export default function App() {
       }
       if (meta && e.key.toLowerCase() === 'j') {
         e.preventDefault();
-        handleJoinPaths();
+        if (e.altKey) handleOpenPathDialog('average');
+        else handleJoinPaths();
         return;
       }
       if (meta && e.altKey && e.key.toLowerCase() === 'b') {
@@ -4982,7 +5508,7 @@ export default function App() {
         setOpenFileModal(true);
         return;
       }
-      if (meta && e.key.toLowerCase() === 'f') {
+      if (meta && e.shiftKey && e.key.toLowerCase() === 'f') {
         e.preventDefault();
         setFindReplaceModalOpen(true);
         return;
@@ -5201,6 +5727,11 @@ export default function App() {
     transformDialogKind,
     handleOpenRotateModal,
     handleOpenTransformDialog,
+    handleToggleFloatingPanel,
+    handleApplyLastEffect,
+    handleHideSelected,
+    handleShowAllHidden,
+    handleOpenPathDialog,
   ]);
 
   useEffect(() => {
@@ -5305,7 +5836,6 @@ export default function App() {
         canPaste={clipboard.length > 0}
         onCutSelected={handleCutSelected}
         onCopySelected={handleCopySelected}
-        onPaste={() => handlePaste(false)}
         onSelectAll={handleSelectAll}
         onDuplicateSelected={handleDuplicateSelected}
         onDeleteSelected={handleDeleteSelected}
@@ -5317,6 +5847,7 @@ export default function App() {
         onMakeClippingMask={handleMakeClippingMask}
         onReleaseClippingMask={handleReleaseClippingMask}
         onOffsetPath={handleOffsetPath}
+        onOpenOffsetPath={(mode, preset) => handleOpenOffsetPathModal(mode ?? 'path', preset ?? 'offset')}
         hasCompoundPath={selectedObjects.some((o) => o.type === 'path' && Boolean(o.holes && o.holes.length > 0))}
         onMakeCompoundPath={handleMakeCompoundPath}
         onReleaseCompoundPath={handleReleaseCompoundPath}
@@ -5515,7 +6046,21 @@ export default function App() {
           setActiveLayerId(nextDoc.layers[0]?.id ?? 'layer_1');
           fitArtboard(nextDoc.artboard);
         }}
-        onPasteInPlace={() => handlePaste(true)}
+        onPaste={() => handlePaste('normal')}
+        onPasteInFront={() => handlePaste('front')}
+        onPasteInBack={() => handlePaste('back')}
+        onPasteInPlace={() => handlePaste('place')}
+        onOpenSimplifyModal={() => handleOpenPathDialog('simplify')}
+        onOpenAverageModal={() => handleOpenPathDialog('average')}
+        onOpenSplitGridModal={() => handleOpenPathDialog('splitGrid')}
+        onOpenObjectsOnPathModal={() => handleOpenPathDialog('objectsOnPath')}
+        onOpenCleanUpModal={() => handleOpenPathDialog('cleanUp')}
+        onSelectSameFillAndStroke={handleSelectSameFillAndStroke}
+        onSelectSameStrokeWeight={handleSelectSameStrokeWeight}
+        onSelectSameOpacity={handleSelectSameOpacity}
+        onApplyLastEffect={handleApplyLastEffect}
+        lastEffectLabel={lastEffectSpec?.label ?? null}
+        onConvertToTargetShape={handleConvertShapeTarget}
         onHideSelected={handleHideSelected}
         onShowAll={handleShowAllHidden}
         onGroupSelected={handleGroupSelected}
@@ -5709,6 +6254,14 @@ export default function App() {
         onToggleOutline={() => setOutlineMode((v) => !v)}
         smartGuides={smartGuides}
         onToggleSmartGuides={() => setSmartGuides((v) => !v)}
+        snapToGrid={snapToGrid}
+        onToggleSnapToGrid={() => setSnapToGrid((v) => !v)}
+        snapToPixel={snapToPixel}
+        onToggleSnapToPixel={() => setSnapToPixel((v) => !v)}
+        snapToPoint={snapToPoint}
+        onToggleSnapToPoint={() => setSnapToPoint((v) => !v)}
+        showGrid={showGrid}
+        onToggleShowGrid={() => setShowGrid((v) => !v)}
         allFonts={allFonts}
         recentFontFamilies={recentFontFamilies}
         activeFontFamily={activeFontFamily}
@@ -5725,6 +6278,34 @@ export default function App() {
         showOptionsStrip={showControlBar}
         zoom={zoom}
         colorSpaceLabel={getIccProfile(docPrintSettings.iccProfileId, doc.customIccProfiles ?? []).colorSpace}
+        onUpdateCornerRadius={(rx) => {
+          if (selectedIds.length === 0) return;
+          commitObjects(
+            doc.objects.map((o) =>
+              selectedIds.includes(o.id) && o.type === 'rect'
+                ? { ...o, rx: Math.min(rx, Math.min(o.width, o.height) / 2) }
+                : o
+            ),
+            undefined,
+            'Ubah Corner Radius'
+          );
+        }}
+        onUpdatePolygonProps={(patch) => {
+          if (selectedIds.length === 0) return;
+          commitObjects(
+            doc.objects.map((o) =>
+              selectedIds.includes(o.id) && o.type === 'polygon'
+                ? {
+                    ...o,
+                    ...(patch.sides !== undefined ? { sides: patch.sides } : {}),
+                    ...(patch.innerRadius !== undefined ? { innerRadius: patch.innerRadius } : {}),
+                  }
+                : o
+            ),
+            undefined,
+            'Ubah Properti Polygon / Star'
+          );
+        }}
       />
       )}
 
@@ -5838,111 +6419,133 @@ export default function App() {
             </div>
           )}
 
-          {/* Desktop Floating Mini-Panels (Window → Pathfinder / Navigator / History / Appearance) */}
-          {!presentationMode && (floatingPanels.navigator || floatingPanels.history || floatingPanels.appearance || floatingPanels.pathfinder) && (
-            <div className="hidden lg:flex flex-col gap-2.5 absolute top-3 right-3 z-30 w-72 max-h-[calc(100%-24px)] overflow-y-auto pointer-events-auto">
-              {floatingPanels.pathfinder && (
-                <div className="bg-[#1E1E1E]/95 backdrop-blur-sm border border-[#454545] rounded-lg shadow-2xl overflow-hidden">
-                  <div className="px-2.5 py-1.5 bg-[#252525] border-b border-[#383838] flex items-center justify-between">
-                    <span className="text-[11px] font-semibold text-[#F2F2F2] flex items-center gap-1.5">
-                      <svg width="13" height="11" viewBox="0 0 18 14" fill="none" className="text-[#FF9A00]" aria-hidden="true">
-                        <rect x="1.5" y="1.5" width="8.5" height="7.5" stroke="currentColor" strokeWidth="1.4" />
-                        <rect x="8" y="5" width="8.5" height="7.5" fill="currentColor" fillOpacity="0.35" stroke="currentColor" strokeWidth="1.4" />
-                      </svg>
-                      Pathfinder
-                    </span>
-                    <button
-                      type="button"
-                      aria-label="Tutup Panel Pathfinder"
-                      onClick={() => handleToggleFloatingPanel('pathfinder')}
-                      className="p-0.5 rounded text-[#A0A0A0] hover:text-white hover:bg-[#323232]"
+          {/* Desktop & Tablet Floating Mini-Panels (Window → Align / Color / Color Guide / Gradient / Graphic Styles / Stroke / Pathfinder / Appearance / Navigator / History) */}
+          {!presentationMode && hasAnyOpenFloatingPanel(floatingPanelsState) && (
+            <div
+              data-testid="floating-panels-dock"
+              className="flex flex-col gap-2.5 absolute top-3 right-3 z-30 w-64 sm:w-72 max-h-[calc(100%-24px)] overflow-y-auto pointer-events-auto"
+            >
+              {floatingPanelOrder.map((panelId) => {
+                if (!floatingPanels[panelId]) return null;
+                if (panelId === 'pathfinder') {
+                  return (
+                    <div
+                      key={panelId}
+                      data-testid="floating-panel-pathfinder"
+                      className="shrink-0 bg-[#1E1E1E]/95 backdrop-blur-sm border border-[#454545] rounded shadow-2xl overflow-hidden"
                     >
-                      <X className="w-3.5 h-3.5" />
-                    </button>
-                  </div>
-                  <div className="p-2.5">
-                    <PathfinderPanel
-                      nonTextSelectedCount={selectedObjects.filter((o) => o.type !== 'text').length}
-                      primary={selectedObjects[0] ?? null}
-                      onPathfinder={handlePathfinder}
-                      onCreateCompoundShape={handleCreateCompoundShape}
-                      onUpdateCompoundShapeOp={handleUpdateCompoundShapeOp}
-                      onExpandCompoundShape={handleExpandCompoundShape}
-                    />
-                  </div>
-                </div>
-              )}
+                      <div className="px-2.5 py-1.5 bg-[#252525] border-b border-[#383838] flex items-center justify-between">
+                        <span className="text-[11px] font-semibold text-[#F2F2F2] flex items-center gap-1.5">
+                          <svg width="13" height="11" viewBox="0 0 18 14" fill="none" className="text-[#FF9A00]" aria-hidden="true">
+                            <rect x="1.5" y="1.5" width="8.5" height="7.5" stroke="currentColor" strokeWidth="1.4" />
+                            <rect x="8" y="5" width="8.5" height="7.5" fill="currentColor" fillOpacity="0.35" stroke="currentColor" strokeWidth="1.4" />
+                          </svg>
+                          Pathfinder
+                        </span>
+                        <button
+                          type="button"
+                          aria-label="Tutup Panel Pathfinder"
+                          onClick={() => handleToggleFloatingPanel('pathfinder')}
+                          className="p-0.5 rounded text-[#A0A0A0] hover:text-white hover:bg-[#323232]"
+                        >
+                          <X className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                      <div className="p-2.5">
+                        <PathfinderPanel
+                          nonTextSelectedCount={selectedObjects.filter((o) => o.type !== 'text').length}
+                          selectionCount={selectedObjects.length}
+                          primary={selectedObjects[0] ?? null}
+                          onPathfinder={handlePathfinder}
+                          onCreateCompoundShape={handleCreateCompoundShape}
+                          onUpdateCompoundShapeOp={handleUpdateCompoundShapeOp}
+                          onExpandCompoundShape={handleExpandCompoundShape}
+                          onOpenOuterOutline={() => handleOpenOffsetPathModal('path', 'silhouette')}
+                        />
+                      </div>
+                    </div>
+                  );
+                }
 
-              {floatingPanels.appearance && (
-                <div className="bg-[#1E1E1E]/95 backdrop-blur-sm border border-[#454545] rounded-lg shadow-2xl overflow-hidden">
-                  <div className="px-2.5 py-1.5 bg-[#252525] border-b border-[#383838] flex items-center justify-between">
-                    <span className="text-[11px] font-semibold text-[#F2F2F2] flex items-center gap-1.5">
-                      <Sparkles className="w-3.5 h-3.5 text-[#FF9A00]" /> Appearance
-                    </span>
-                    <button
-                      type="button"
-                      aria-label="Tutup Panel Appearance"
-                      onClick={() => handleToggleFloatingPanel('appearance')}
-                      className="p-0.5 rounded text-[#A0A0A0] hover:text-white hover:bg-[#323232]"
+                if (panelId === 'appearance') {
+                  return (
+                    <div
+                      key={panelId}
+                      data-testid="floating-panel-appearance"
+                      className="shrink-0 bg-[#1E1E1E]/95 backdrop-blur-sm border border-[#454545] rounded shadow-2xl overflow-hidden"
                     >
-                      <X className="w-3.5 h-3.5" />
-                    </button>
-                  </div>
-                  <div className="p-2.5 max-h-72 overflow-y-auto">
-                    {selectedObjects[0] ? (
-                      <AppearancePanel
-                        primary={selectedObjects[0]}
-                        onUpdatePrimary={(updater, label) => {
-                          commitObjects(
-                            doc.objects.map((o) => (selectedIds.includes(o.id) ? updater(o) : o)),
-                            undefined,
-                            label
-                          );
-                        }}
-                        onExpandAppearance={handleExpandAppearance}
-                      />
-                    ) : (
-                      <p className="text-[11px] text-[#9CA3AF] py-2 text-center">
-                        Pilih objek pada kanvas untuk mengedit tumpukan Fill, Stroke &amp; FX.
-                      </p>
-                    )}
-                  </div>
-                </div>
-              )}
+                      <div className="px-2.5 py-1.5 bg-[#252525] border-b border-[#383838] flex items-center justify-between">
+                        <span className="text-[11px] font-semibold text-[#F2F2F2] flex items-center gap-1.5">
+                          <Sparkles className="w-3.5 h-3.5 text-[#FF9A00]" /> Appearance
+                        </span>
+                        <button
+                          type="button"
+                          aria-label="Tutup Panel Appearance"
+                          onClick={() => handleToggleFloatingPanel('appearance')}
+                          className="p-0.5 rounded text-[#A0A0A0] hover:text-white hover:bg-[#323232]"
+                        >
+                          <X className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                      <div className="p-2.5 max-h-72 overflow-y-auto">
+                        {selectedObjects[0] ? (
+                          <AppearancePanel
+                            primary={selectedObjects[0]}
+                            onUpdatePrimary={(updater, label) => {
+                              commitObjects(
+                                doc.objects.map((o) => (selectedIds.includes(o.id) ? updater(o) : o)),
+                                undefined,
+                                label
+                              );
+                            }}
+                            onExpandAppearance={handleExpandAppearance}
+                          />
+                        ) : (
+                          <p className="text-[11px] text-[#9CA3AF] py-2 text-center">
+                            Pilih objek pada kanvas untuk mengedit tumpukan Fill, Stroke &amp; FX.
+                          </p>
+                        )}
+                      </div>
+                    </div>
+                  );
+                }
 
-              {floatingPanels.navigator && (
-                <div className="bg-[#1E1E1E]/95 backdrop-blur-sm border border-[#454545] rounded-lg shadow-2xl overflow-hidden">
-                  <div className="px-2.5 py-1.5 bg-[#252525] border-b border-[#383838] flex items-center justify-between">
-                    <span className="text-[11px] font-semibold text-[#F2F2F2] flex items-center gap-1.5">
-                      <Compass className="w-3.5 h-3.5 text-[#FF9A00]" /> Navigator ({Math.round(zoom * 100)}%)
-                    </span>
-                    <button
-                      type="button"
-                      aria-label="Tutup Panel Navigator"
-                      onClick={() => handleToggleFloatingPanel('navigator')}
-                      className="p-0.5 rounded text-[#A0A0A0] hover:text-white hover:bg-[#323232]"
+                if (panelId === 'navigator') {
+                  const abX = activeArtboardItem.x;
+                  const abY = activeArtboardItem.y;
+                  const abW = Math.max(100, activeArtboardItem.width);
+                  const abH = Math.max(100, activeArtboardItem.height);
+                  const pad = Math.max(abW, abH) * 0.25;
+                  const vbX = abX - pad;
+                  const vbY = abY - pad;
+                  const vbW = abW + pad * 2;
+                  const vbH = abH + pad * 2;
+                  const estViewW = 860;
+                  const estViewH = 620;
+                  const viewWorldX = -pan.x / Math.max(0.05, zoom);
+                  const viewWorldY = -pan.y / Math.max(0.05, zoom);
+                  const viewWorldW = estViewW / Math.max(0.05, zoom);
+                  const viewWorldH = estViewH / Math.max(0.05, zoom);
+                  return (
+                    <div
+                      key={panelId}
+                      data-testid="floating-panel-navigator"
+                      className="shrink-0 bg-[#1E1E1E]/95 backdrop-blur-sm border border-[#454545] rounded shadow-2xl overflow-hidden"
                     >
-                      <X className="w-3.5 h-3.5" />
-                    </button>
-                  </div>
-                  <div className="p-2.5 space-y-2">
-                    {(() => {
-                      const abX = activeArtboardItem.x;
-                      const abY = activeArtboardItem.y;
-                      const abW = Math.max(100, activeArtboardItem.width);
-                      const abH = Math.max(100, activeArtboardItem.height);
-                      const pad = Math.max(abW, abH) * 0.25;
-                      const vbX = abX - pad;
-                      const vbY = abY - pad;
-                      const vbW = abW + pad * 2;
-                      const vbH = abH + pad * 2;
-                      const estViewW = 860;
-                      const estViewH = 620;
-                      const viewWorldX = -pan.x / Math.max(0.05, zoom);
-                      const viewWorldY = -pan.y / Math.max(0.05, zoom);
-                      const viewWorldW = estViewW / Math.max(0.05, zoom);
-                      const viewWorldH = estViewH / Math.max(0.05, zoom);
-                      return (
+                      <div className="px-2.5 py-1.5 bg-[#252525] border-b border-[#383838] flex items-center justify-between">
+                        <span className="text-[11px] font-semibold text-[#F2F2F2] flex items-center gap-1.5">
+                          <Compass className="w-3.5 h-3.5 text-[#FF9A00]" /> Navigator ({Math.round(zoom * 100)}%)
+                        </span>
+                        <button
+                          type="button"
+                          aria-label="Tutup Panel Navigator"
+                          onClick={() => handleToggleFloatingPanel('navigator')}
+                          className="p-0.5 rounded text-[#A0A0A0] hover:text-white hover:bg-[#323232]"
+                        >
+                          <X className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                      <div className="p-2.5 space-y-2">
                         <svg
                           role="img"
                           aria-label="Floating Navigator Minimap"
@@ -5996,67 +6599,117 @@ export default function App() {
                             strokeWidth={Math.max(2, vbW / 110)}
                           />
                         </svg>
-                      );
-                    })()}
-                    <div className="flex items-center gap-2">
-                      <span className="text-[10px] font-mono-num text-[#9CA3AF]">10%</span>
-                      <input
-                        aria-label="Floating Navigator Zoom"
-                        type="range"
-                        min={0.1}
-                        max={8}
-                        step={0.05}
-                        value={Math.min(8, Math.max(0.1, zoom))}
-                        onChange={(e) => setZoom(Number(e.target.value))}
-                        className="flex-1 accent-[#2680EB]"
-                      />
-                      <span className="text-[10px] font-mono-num text-[#9CA3AF]">800%</span>
+                        <div className="flex items-center gap-2">
+                          <span className="text-[10px] font-mono-num text-[#9CA3AF]">10%</span>
+                          <input
+                            aria-label="Floating Navigator Zoom"
+                            type="range"
+                            min={0.1}
+                            max={8}
+                            step={0.05}
+                            value={Math.min(8, Math.max(0.1, zoom))}
+                            onChange={(e) => setZoom(Number(e.target.value))}
+                            className="flex-1 accent-[#2680EB]"
+                          />
+                          <span className="text-[10px] font-mono-num text-[#9CA3AF]">800%</span>
+                        </div>
+                      </div>
                     </div>
-                  </div>
-                </div>
-              )}
+                  );
+                }
 
-              {floatingPanels.history && (
-                <div className="bg-[#1E1E1E]/95 backdrop-blur-sm border border-[#454545] rounded-lg shadow-2xl overflow-hidden">
-                  <div className="px-2.5 py-1.5 bg-[#252525] border-b border-[#383838] flex items-center justify-between">
-                    <span className="text-[11px] font-semibold text-[#F2F2F2] flex items-center gap-1.5">
-                      <History className="w-3.5 h-3.5 text-[#60A5FA]" /> History ({activeHist.idx + 1}/{activeHist.stack.length})
-                    </span>
-                    <button
-                      type="button"
-                      aria-label="Tutup Panel History"
-                      onClick={() => handleToggleFloatingPanel('history')}
-                      className="p-0.5 rounded text-[#A0A0A0] hover:text-white hover:bg-[#323232]"
+                if (panelId === 'history') {
+                  return (
+                    <div
+                      key={panelId}
+                      data-testid="floating-panel-history"
+                      className="shrink-0 bg-[#1E1E1E]/95 backdrop-blur-sm border border-[#454545] rounded shadow-2xl overflow-hidden"
                     >
-                      <X className="w-3.5 h-3.5" />
-                    </button>
-                  </div>
-                  <div className="p-1.5 max-h-48 overflow-y-auto space-y-0.5">
-                    {activeHist.stack.map((entry, idx) => {
-                      const isCurrent = idx === activeHist.idx;
-                      const isFuture = idx > activeHist.idx;
-                      return (
+                      <div className="px-2.5 py-1.5 bg-[#252525] border-b border-[#383838] flex items-center justify-between">
+                        <span className="text-[11px] font-semibold text-[#F2F2F2] flex items-center gap-1.5">
+                          <History className="w-3.5 h-3.5 text-[#60A5FA]" /> History ({activeHist.idx + 1}/{activeHist.stack.length})
+                        </span>
                         <button
-                          key={entry.id}
                           type="button"
-                          onClick={() => handleJumpToHistory(idx)}
-                          className={`w-full px-2 py-1 rounded text-left text-[11px] flex items-center justify-between gap-2 transition-colors ${
-                            isCurrent
-                              ? 'bg-[#2680EB]/25 text-white font-medium'
-                              : isFuture
-                              ? 'text-[#6B7280] hover:bg-[#2B2B2B]'
-                              : 'text-[#D1D5DB] hover:bg-[#2B2B2B]'
-                          }`}
+                          aria-label="Tutup Panel History"
+                          onClick={() => handleToggleFloatingPanel('history')}
+                          className="p-0.5 rounded text-[#A0A0A0] hover:text-white hover:bg-[#323232]"
                         >
-                          <span className="truncate">
-                            {idx + 1}. {entry.label}
-                          </span>
+                          <X className="w-3.5 h-3.5" />
                         </button>
-                      );
-                    })}
-                  </div>
-                </div>
-              )}
+                      </div>
+                      <div className="p-1.5 max-h-48 overflow-y-auto space-y-0.5">
+                        {activeHist.stack.map((entry, idx) => {
+                          const isCurrent = idx === activeHist.idx;
+                          const isFuture = idx > activeHist.idx;
+                          return (
+                            <button
+                              key={entry.id}
+                              type="button"
+                              onClick={() => handleJumpToHistory(idx)}
+                              className={`w-full px-2 py-1 rounded text-left text-[11px] flex items-center justify-between gap-2 transition-colors ${
+                                isCurrent
+                                  ? 'bg-[#2680EB]/25 text-white font-medium'
+                                  : isFuture
+                                  ? 'text-[#6B7280] hover:bg-[#2B2B2B]'
+                                  : 'text-[#D1D5DB] hover:bg-[#2B2B2B]'
+                              }`}
+                            >
+                              <span className="truncate">
+                                {idx + 1}. {entry.label}
+                              </span>
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  );
+                }
+
+                return (
+                  <WindowFloatingPanel
+                    key={panelId}
+                    panelId={panelId}
+                    onClose={() => handleToggleFloatingPanel(panelId)}
+                    objects={doc.objects}
+                    selectedIds={selectedIds}
+                    activeColorTarget={activeColorTarget}
+                    onChangeColorTarget={setActiveColorTarget}
+                    activeFill={activeFill}
+                    activeStroke={activeStroke}
+                    activeStrokeWidth={activeStrokeWidth}
+                    onChangeActiveFill={setActiveFill}
+                    onChangeActiveStroke={setActiveStroke}
+                    onChangeActiveStrokeWidth={setActiveStrokeWidth}
+                    onCommitObjects={commitObjects}
+                    onAlign={handleAlign}
+                    onDistribute={handleDistribute}
+                    onFlip={handleFlipSelected}
+                    onApplySwatch={handleApplySwatch}
+                    onAddColorSwatch={handleAddColorSwatch}
+                    onApplyGradientPreset={handleApplyGradientPreset}
+                    graphicStyles={docGraphicStyles}
+                    onApplyGraphicStyle={handleApplyGraphicStyle}
+                    onSaveGraphicStyleFromSelection={handleSaveGraphicStyleFromSelection}
+                    onOutlineStroke={handleOutlineStroke}
+                    onApplyWidthProfilePreset={handleApplyWidthProfilePreset}
+                    onResetWidthProfile={handleResetWidthProfile}
+                    activeBrushPreset={activeBrushPreset}
+                    allBrushPresets={allBrushPresets}
+                    onChangeBrushPreset={setActiveBrushPreset}
+                    onApplyBrushToSelected={handleApplyBrushToSelected}
+                    onDetachBrush={handleDetachBrush}
+                    onSelectTool={setActiveTool}
+                    onOpenRecolorModal={() => setRecolorModalOpen(true)}
+                    onOpenPrintSetup={(tab = 'color') => {
+                      setPrintModalTab(tab);
+                      setPrintModalOpen(true);
+                    }}
+                    printSettings={docPrintSettings}
+                    customIccProfiles={doc.customIccProfiles ?? []}
+                  />
+                );
+              })}
             </div>
           )}
 
@@ -6173,6 +6826,7 @@ export default function App() {
             onMakeClippingMask={handleMakeClippingMask}
             onReleaseClippingMask={handleReleaseClippingMask}
             onOffsetPath={handleOffsetPath}
+            onOpenOffsetPath={() => handleOpenOffsetPathModal('path')}
             onCreateTextOutlines={handleConvertTextToOutlines}
             onExpandObjects={handleExpandAppearance}
             onOutlineStroke={handleOutlineStroke}
@@ -6304,8 +6958,60 @@ export default function App() {
             </button>
             <button
               type="button"
+              aria-label="Panel Align Mengambang"
+              title="Align (Shift+F7)"
+              onClick={() => handleToggleFloatingPanel('align')}
+              className={`w-7 h-7 rounded flex items-center justify-center transition-colors ${
+                floatingPanels.align
+                  ? 'bg-[#363636] text-[#FF9A00]'
+                  : 'text-[#B0B0B0] hover:text-[#F2F2F2] hover:bg-[#2F2F2F]'
+              }`}
+            >
+              <AlignCenterHorizontal className="w-3.5 h-3.5" />
+            </button>
+            <button
+              type="button"
+              aria-label="Panel Stroke Mengambang"
+              title="Stroke (Ctrl+F10)"
+              onClick={() => handleToggleFloatingPanel('stroke')}
+              className={`w-7 h-7 rounded flex items-center justify-center transition-colors ${
+                floatingPanels.stroke
+                  ? 'bg-[#363636] text-[#FF9A00]'
+                  : 'text-[#B0B0B0] hover:text-[#F2F2F2] hover:bg-[#2F2F2F]'
+              }`}
+            >
+              <PenLine className="w-3.5 h-3.5" />
+            </button>
+            <button
+              type="button"
+              aria-label="Panel Gradient Mengambang"
+              title="Gradient (Ctrl+F9)"
+              onClick={() => handleToggleFloatingPanel('gradient')}
+              className={`w-7 h-7 rounded flex items-center justify-center transition-colors ${
+                floatingPanels.gradient
+                  ? 'bg-[#363636] text-[#FF9A00]'
+                  : 'text-[#B0B0B0] hover:text-[#F2F2F2] hover:bg-[#2F2F2F]'
+              }`}
+            >
+              <Sliders className="w-3.5 h-3.5" />
+            </button>
+            <button
+              type="button"
+              aria-label="Panel Color Guide Mengambang"
+              title="Color Guide (Shift+F3)"
+              onClick={() => handleToggleFloatingPanel('colorGuide')}
+              className={`w-7 h-7 rounded flex items-center justify-center transition-colors ${
+                floatingPanels.colorGuide
+                  ? 'bg-[#363636] text-[#FF9A00]'
+                  : 'text-[#B0B0B0] hover:text-[#F2F2F2] hover:bg-[#2F2F2F]'
+              }`}
+            >
+              <Wand2 className="w-3.5 h-3.5" />
+            </button>
+            <button
+              type="button"
               aria-label="Panel Appearance Mengambang"
-              title="Appearance"
+              title="Appearance (Shift+F6)"
               onClick={() => handleToggleFloatingPanel('appearance')}
               className={`w-7 h-7 rounded flex items-center justify-center transition-colors ${
                 floatingPanels.appearance
@@ -6432,6 +7138,7 @@ export default function App() {
               onMakeClippingMask={handleMakeClippingMask}
               onReleaseClippingMask={handleReleaseClippingMask}
               onOffsetPath={handleOffsetPath}
+              onOpenOffsetPath={() => handleOpenOffsetPathModal('path')}
               onMakeCompoundPath={handleMakeCompoundPath}
               onReleaseCompoundPath={handleReleaseCompoundPath}
               onOutlineStroke={handleOutlineStroke}
@@ -6614,6 +7321,7 @@ export default function App() {
               onMakeClippingMask={handleMakeClippingMask}
               onReleaseClippingMask={handleReleaseClippingMask}
               onOffsetPath={handleOffsetPath}
+              onOpenOffsetPath={() => handleOpenOffsetPathModal('path')}
               onMakeCompoundPath={handleMakeCompoundPath}
               onReleaseCompoundPath={handleReleaseCompoundPath}
               onOutlineStroke={handleOutlineStroke}
@@ -7186,6 +7894,90 @@ export default function App() {
             transformPreviewBaseObjectsRef.current = null;
           }
           setTransformDialogKind(null);
+        }}
+      />
+
+      {offsetPathModalOpen && (
+        <OffsetPathModal
+          open={offsetPathModalOpen}
+          mode={offsetPathModalMode}
+          initialPreset={offsetPathModalPreset}
+          defaultUnit={docPrintSettings.unit}
+          selectionCount={selectedIds.length}
+          initialOffsetPx={
+            offsetPathModalMode === 'effect'
+              ? selectedObjects[0]?.effects?.liveOffsetPath?.offset ?? 12
+              : 12
+          }
+          initialJoins={
+            offsetPathModalMode === 'effect'
+              ? selectedObjects[0]?.effects?.liveOffsetPath?.joins ?? 'miter'
+              : 'miter'
+          }
+          initialMiterLimit={
+            offsetPathModalMode === 'effect'
+              ? selectedObjects[0]?.effects?.liveOffsetPath?.miterLimit ?? 4
+              : 4
+          }
+          onPreview={handlePreviewOffsetPathModal}
+          onApply={handleApplyOffsetPathModal}
+          onClose={() => {
+            if (offsetPathBaseObjectsRef.current) {
+              previewObjects(offsetPathBaseObjectsRef.current);
+              offsetPathBaseObjectsRef.current = null;
+            }
+            setOffsetPathModalOpen(false);
+          }}
+        />
+      )}
+
+      <PathPrecisionModals
+        kind={pathDialogKind}
+        selectionCount={selectedIds.length}
+        simplifyPointStats={simplifyStats}
+        onPathItemCount={
+          pathDialogKind === 'objectsOnPath'
+            ? resolveObjectsOnPathRoles(pathDialogBaseObjectsRef.current ?? doc.objects, selectedIds).items.length
+            : 0
+        }
+        onPathSpineName={
+          pathDialogKind === 'objectsOnPath'
+            ? resolveObjectsOnPathRoles(pathDialogBaseObjectsRef.current ?? doc.objects, selectedIds).spine?.name
+            : undefined
+        }
+        onPreview={handlePreviewPathDialog}
+        onApply={handleApplyPathDialog}
+        onClose={() => {
+          if (pathDialogBaseObjectsRef.current) {
+            previewObjects(pathDialogBaseObjectsRef.current);
+            pathDialogBaseObjectsRef.current = null;
+          }
+          setPathDialogKind(null);
+        }}
+      />
+
+      <PathPrecisionModals
+        kind={pathDialogKind}
+        selectionCount={selectedIds.length}
+        simplifyPointStats={simplifyStats}
+        onPathItemCount={
+          pathDialogKind === 'objectsOnPath'
+            ? resolveObjectsOnPathRoles(pathDialogBaseObjectsRef.current ?? doc.objects, selectedIds).items.length
+            : 0
+        }
+        onPathSpineName={
+          pathDialogKind === 'objectsOnPath'
+            ? resolveObjectsOnPathRoles(pathDialogBaseObjectsRef.current ?? doc.objects, selectedIds).spine?.name
+            : undefined
+        }
+        onPreview={handlePreviewPathDialog}
+        onApply={handleApplyPathDialog}
+        onClose={() => {
+          if (pathDialogBaseObjectsRef.current) {
+            previewObjects(pathDialogBaseObjectsRef.current);
+            pathDialogBaseObjectsRef.current = null;
+          }
+          setPathDialogKind(null);
         }}
       />
 

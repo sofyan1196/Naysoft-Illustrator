@@ -755,7 +755,12 @@ export const AppearancePanel: React.FC<AppearancePanelProps> = ({
               applyEffects({
                 liveOffsetPath: effects.liveOffsetPath?.enabled
                   ? { ...effects.liveOffsetPath, enabled: false }
-                  : { enabled: true, offset: 8 },
+                  : {
+                      enabled: true,
+                      offset: effects.liveOffsetPath?.offset ?? 12,
+                      joins: effects.liveOffsetPath?.joins ?? 'miter',
+                      miterLimit: effects.liveOffsetPath?.miterLimit ?? 4,
+                    },
               })
             }
             className={`px-1.5 py-1 rounded border whitespace-nowrap ${
@@ -835,21 +840,66 @@ export const AppearancePanel: React.FC<AppearancePanelProps> = ({
         )}
 
         {effects.liveOffsetPath?.enabled && (
-          <div className="p-1.5 rounded bg-[#1C1D21] border border-[#2A2D34] flex items-center gap-1.5 text-[9px] text-[#9CA3AF]">
-            <span>Offset (px)</span>
-            <input
-              type="range"
-              min={-30}
-              max={40}
-              value={effects.liveOffsetPath.offset}
-              onChange={(e) =>
-                applyEffects({
-                  liveOffsetPath: { ...effects.liveOffsetPath!, offset: Number(e.target.value) },
-                })
-              }
-              className="flex-1 accent-[#FF9A00]"
-            />
-            <span className="tabular-nums text-white">{effects.liveOffsetPath.offset}px</span>
+          <div className="p-1.5 rounded bg-[#1C1D21] border border-[#2A2D34] space-y-1.5 text-[9px] text-[#9CA3AF]">
+            <div className="flex items-center gap-1.5">
+              <span>Offset (px)</span>
+              <input
+                aria-label="Live Offset Path jarak px"
+                type="range"
+                min={-60}
+                max={80}
+                value={effects.liveOffsetPath.offset}
+                onChange={(e) =>
+                  applyEffects({
+                    liveOffsetPath: { ...effects.liveOffsetPath!, offset: Number(e.target.value) },
+                  })
+                }
+                className="flex-1 accent-[#FF9A00]"
+              />
+              <span className="tabular-nums text-white">{effects.liveOffsetPath.offset}px</span>
+            </div>
+            <div className="flex items-center gap-1">
+              <span>Joins</span>
+              {(['miter', 'round', 'bevel'] as const).map((j) => {
+                const activeJoin = (effects.liveOffsetPath?.joins ?? 'miter') === j;
+                return (
+                  <button
+                    key={j}
+                    type="button"
+                    onClick={() =>
+                      applyEffects({
+                        liveOffsetPath: { ...effects.liveOffsetPath!, joins: j },
+                      })
+                    }
+                    className={`flex-1 py-0.5 rounded border capitalize ${
+                      activeJoin
+                        ? 'bg-[#FF9A00]/20 border-[#FF9A00] text-white'
+                        : 'bg-[#141518] border-[#32353D] text-[#9CA3AF] hover:text-white'
+                    }`}
+                  >
+                    {j}
+                  </button>
+                );
+              })}
+              <input
+                aria-label="Live Offset Miter Limit"
+                type="number"
+                min={1}
+                max={50}
+                disabled={(effects.liveOffsetPath.joins ?? 'miter') !== 'miter'}
+                value={effects.liveOffsetPath.miterLimit ?? 4}
+                onChange={(e) =>
+                  applyEffects({
+                    liveOffsetPath: {
+                      ...effects.liveOffsetPath!,
+                      miterLimit: Math.max(1, Number(e.target.value) || 4),
+                    },
+                  })
+                }
+                title="Miter Limit"
+                className="w-10 bg-[#141518] border border-[#32353D] rounded px-1 py-0.5 text-center font-mono-num text-white disabled:opacity-40"
+              />
+            </div>
           </div>
         )}
 

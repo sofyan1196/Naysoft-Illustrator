@@ -1,9 +1,12 @@
+import polygonClipping from 'polygon-clipping';
 import {
   AlignMode,
   AnchorPoint,
   ArrangeMode,
   Artboard,
   BoundingBox,
+  OffsetJoinType,
+  OffsetPathOptions,
   VectorObject,
   VectorPath,
 } from './types';
@@ -1363,91 +1366,560 @@ export function splitPathAtSegment(path: VectorPath, segmentIdx: number): Vector
   return [first, second];
 }
 
-export function createOffsetPath(obj: VectorObject, offsetPx: number): VectorPath | null {
-  if (offsetPx === 0) return null;
-  if (obj.type === 'rect') {
-    const nextW = Math.max(4, obj.width + offsetPx * 2);
-    const nextH = Math.max(4, obj.height + offsetPx * 2);
-    const nextRx = Math.max(0, obj.rx > 0 ? obj.rx + offsetPx : offsetPx > 0 ? 0 : 0);
-    return convertObjectToPath({
-      ...obj,
-      id: uid('offset'),
-      name: `${obj.name} (Offset ${offsetPx > 0 ? '+' : ''}${offsetPx})`,
-      x: round2(obj.x - offsetPx),
-      y: round2(obj.y - offsetPx),
-      width: round2(nextW),
-      height: round2(nextH),
-      rx: round2(nextRx),
-    });
+type PolyRing = [number, number][];
+type PolyShape = PolyRing[];
+
+function sampleOffsetPolyline(
+  pts: AnchorPoint[],
+  closed: boolean,
+  curveSteps = 18
+): Array<[number, number]> {
+  if (pts.length < 2) return pts.map((p) => [p.x, p.y]);
+  const out: Array<[number, number]> = [[pts[0].x, pts[0].y]];
+
+  const pushSeg = (a: AnchorPoint, b: AnchorPoint, skipEnd: boolean) => {
+    if (a.handleOut || b.handleIn) {
+      const p0x = a.x;
+      const p0y = a.y;
+      const p1x = a.x + (a.handleOut?.dx ?? 0);
+      const p1y = a.y + (a.handleOut?.dy ?? 0);
+      const p2x = b.x + (b.handleIn?.dx ?? 0);
+      const p2y = b.y + (b.handleIn?.dy ?? 0);
+      const p3x = b.x;
+      const p3y = b.y;
+      for (let i = 1; i <= curveSteps; i++) {
+        if (skipEnd && i === curveSteps) continue;
+        const t = i / curveSteps;
+        const u = 1 - t;
+        const x =
+          u * u * u * p0x + 3 * u * u * t * p1x + 3 * u * t * t * p2x + t * t * t * p3x;
+        const y =
+          u * u * u * p0y + 3 * u * u * t * p1y + 3 * u * t * t * p2y + t * t * t * p3y;
+        out.push([x, y]);
+      }
+    } else if (!skipEnd) {
+      out.push([b.x, b.y]);
+    }
+  };
+
+  for (let i = 1; i < pts.length; i++) {
+    pushSeg(pts[i - 1], pts[i], false);
   }
-  if (obj.type === 'ellipse') {
-    return convertObjectToPath({
-      ...obj,
-      id: uid('offset'),
-      name: `${obj.name} (Offset ${offsetPx > 0 ? '+' : ''}${offsetPx})`,
-      rx: round2(Math.max(2, obj.rx + offsetPx)),
-      ry: round2(Math.max(2, obj.ry + offsetPx)),
-    });
+  if (closed) {
+    pushSeg(pts[pts.length - 1], pts[0], true);
   }
 
-  const pathObj = convertObjectToPath(obj);
-  const pts = pathObj.points;
-  if (pts.length < 3) return null;
+  const deduped: Array<[number, number]> = [out[0]];
+  for (let i = 1; i < out.length; i++) {
+    const prev = deduped[deduped.length - 1];
+    if (Math.hypot(out[i][0] - prev[0], out[i][1] - prev[1]) > 0.05) {
+      deduped.push(out[i]);
+    }
+  }
+  if (closed && deduped.length > 2) {
+    const first = deduped[0];
+    const last = deduped[deduped.length - 1];
+    if (Math.hypot(first[0] - last[0], first[1] - last[1]) < 0.05) {
+      deduped.pop();
+    }
+  }
+  return deduped;
+}
 
-  // Signed shoelace area to ensure outward normal regardless of CW/CCW winding
-  let signedArea = 0;
+function rotatePtsAroundCenter(
+  pts: AnchorPoint[],
+  cx: number,
+  cy: number,
+  deg: number
+): AnchorPoint[] {
+  if (!deg) return pts;
+  const rad = (deg * Math.PI) / 180;
+  const cos = Math.cos(rad);
+  const sin = Math.sin(rad);
+  return pts.map((p) => ({
+    ...p,
+    x: round2(cx + (p.x - cx) * cos - (p.y - cy) * sin),
+    y: round2(cy + (p.x - cx) * sin + (p.y - cy) * cos),
+    handleIn: p.handleIn
+      ? {
+          dx: round2(p.handleIn.dx * cos - p.handleIn.dy * sin),
+          dy: round2(p.handleIn.dx * sin + p.handleIn.dy * cos),
+        }
+      : undefined,
+    handleOut: p.handleOut
+      ? {
+          dx: round2(p.handleOut.dx * cos - p.handleOut.dy * sin),
+          dy: round2(p.handleOut.dx * sin + p.handleOut.dy * cos),
+        }
+      : undefined,
+  }));
+}
+
+function ringSignedAreaScreen(pts: Array<[number, number]>): number {
+  let area = 0;
   for (let i = 0; i < pts.length; i++) {
     const a = pts[i];
     const b = pts[(i + 1) % pts.length];
-    signedArea += a.x * b.y - b.x * a.y;
+    area += a[0] * b[1] - b[0] * a[1];
   }
-  // In screen coordinates (+y down), signedArea > 0 means clockwise; outward normal is (+dy, -dx)
-  const dir = signedArea >= 0 ? 1 : -1;
+  return area;
+}
 
-  const offsetPts: AnchorPoint[] = pts.map((curr, i) => {
-    const prev = pts[(i - 1 + pts.length) % pts.length];
-    const next = pts[(i + 1) % pts.length];
+function closePolyRing(ring: PolyRing): PolyRing {
+  if (ring.length === 0) return ring;
+  const first = ring[0];
+  const last = ring[ring.length - 1];
+  if (Math.hypot(first[0] - last[0], first[1] - last[1]) > 1e-6) {
+    return [...ring, [first[0], first[1]]];
+  }
+  return ring;
+}
 
-    const e1x = curr.x - prev.x;
-    const e1y = curr.y - prev.y;
-    const l1 = Math.hypot(e1x, e1y) || 1;
-    const n1x = (dir * e1y) / l1;
-    const n1y = (-dir * e1x) / l1;
+function buildOffsetJoinWedge(
+  curr: [number, number],
+  on1: [number, number],
+  on2: [number, number],
+  dist: number,
+  joins: OffsetJoinType,
+  miterLimit: number
+): PolyShape | null {
+  const pA: [number, number] = [curr[0] + on1[0] * dist, curr[1] + on1[1] * dist];
+  const pB: [number, number] = [curr[0] + on2[0] * dist, curr[1] + on2[1] * dist];
 
-    const e2x = next.x - curr.x;
-    const e2y = next.y - curr.y;
-    const l2 = Math.hypot(e2x, e2y) || 1;
-    const n2x = (dir * e2y) / l2;
-    const n2y = (-dir * e2x) / l2;
+  if (joins === 'bevel') {
+    return [closePolyRing([curr, pA, pB])];
+  }
 
-    const bx = n1x + n2x;
-    const by = n1y + n2y;
-    const bLen = Math.hypot(bx, by);
-    if (bLen < 0.001) {
-      return {
-        ...curr,
-        x: round2(curr.x + n1x * offsetPx),
-        y: round2(curr.y + n1y * offsetPx),
-      };
+  if (joins === 'round') {
+    const a1 = Math.atan2(on1[1], on1[0]);
+    const a2 = Math.atan2(on2[1], on2[0]);
+    let delta = a2 - a1;
+    while (delta > Math.PI) delta -= Math.PI * 2;
+    while (delta < -Math.PI) delta += Math.PI * 2;
+    const steps = Math.max(4, Math.min(20, Math.ceil((Math.abs(delta) / Math.PI) * 14)));
+    const fan: PolyRing = [curr, pA];
+    for (let s = 1; s < steps; s++) {
+      const ang = a1 + (delta * s) / steps;
+      fan.push([curr[0] + Math.cos(ang) * dist, curr[1] + Math.sin(ang) * dist]);
     }
-    const nx = bx / bLen;
-    const ny = by / bLen;
-    const dot = clamp(nx * n1x + ny * n1y, 0.35, 1);
-    const miterScale = offsetPx / dot;
+    fan.push(pB);
+    return [closePolyRing(fan)];
+  }
 
+  // Miter join respecting miterLimit
+  const bx = on1[0] + on2[0];
+  const by = on1[1] + on2[1];
+  const bLen = Math.hypot(bx, by);
+  if (bLen < 1e-4) {
+    return [closePolyRing([curr, pA, pB])];
+  }
+  const mx = bx / bLen;
+  const my = by / bLen;
+  const dot = mx * on1[0] + my * on1[1];
+  if (dot < 1e-4 || 1 / dot > Math.max(1, miterLimit)) {
+    return [closePolyRing([curr, pA, pB])];
+  }
+  const miterLen = dist / dot;
+  const tip: [number, number] = [curr[0] + mx * miterLen, curr[1] + my * miterLen];
+  return [closePolyRing([curr, pA, tip, pB])];
+}
+
+function buildRingOffsetSlabs(
+  pts: Array<[number, number]>,
+  dist: number,
+  expandOutward: boolean,
+  joins: OffsetJoinType,
+  miterLimit: number
+): PolyShape[] {
+  if (pts.length < 3) return [];
+  const signedArea = ringSignedAreaScreen(pts);
+  const dir = signedArea >= 0 ? 1 : -1;
+  const sideSign = expandOutward ? 1 : -1;
+  const pieces: PolyShape[] = [];
+  const n = pts.length;
+
+  for (let i = 0; i < n; i++) {
+    const a = pts[i];
+    const b = pts[(i + 1) % n];
+    const dx = b[0] - a[0];
+    const dy = b[1] - a[1];
+    const len = Math.hypot(dx, dy);
+    if (len < 1e-4) continue;
+    const nx = (sideSign * dir * dy) / len;
+    const ny = (sideSign * -dir * dx) / len;
+    pieces.push([
+      closePolyRing([
+        a,
+        b,
+        [b[0] + nx * dist, b[1] + ny * dist],
+        [a[0] + nx * dist, a[1] + ny * dist],
+      ]),
+    ]);
+  }
+
+  for (let i = 0; i < n; i++) {
+    const prev = pts[(i - 1 + n) % n];
+    const curr = pts[i];
+    const next = pts[(i + 1) % n];
+    const d1x = curr[0] - prev[0];
+    const d1y = curr[1] - prev[1];
+    const l1 = Math.hypot(d1x, d1y);
+    const d2x = next[0] - curr[0];
+    const d2y = next[1] - curr[1];
+    const l2 = Math.hypot(d2x, d2y);
+    if (l1 < 1e-4 || l2 < 1e-4) continue;
+    const u1x = d1x / l1;
+    const u1y = d1y / l1;
+    const u2x = d2x / l2;
+    const u2y = d2y / l2;
+    const cross = u1x * u2y - u1y * u2x;
+    if (dir * cross * sideSign <= 1e-4) continue;
+
+    const on1: [number, number] = [sideSign * dir * u1y, sideSign * -dir * u1x];
+    const on2: [number, number] = [sideSign * dir * u2y, sideSign * -dir * u2x];
+    const wedge = buildOffsetJoinWedge(curr, on1, on2, dist, joins, miterLimit);
+    if (wedge) pieces.push(wedge);
+  }
+
+  return pieces;
+}
+
+function sanitizePolyShapeForClip(shape: PolyShape, scale = 100): PolyShape {
+  return shape
+    .map((ring) => {
+      const cleaned: PolyRing = [];
+      for (const pt of ring) {
+        const x = Math.round(pt[0] * scale) / scale;
+        const y = Math.round(pt[1] * scale) / scale;
+        const prev = cleaned[cleaned.length - 1];
+        if (!prev || prev[0] !== x || prev[1] !== y) {
+          cleaned.push([x, y]);
+        }
+      }
+      if (cleaned.length >= 2) {
+        const first = cleaned[0];
+        const last = cleaned[cleaned.length - 1];
+        if (first[0] !== last[0] || first[1] !== last[1]) {
+          cleaned.push([first[0], first[1]]);
+        }
+      }
+      return cleaned;
+    })
+    .filter((r) => r.length >= 4);
+}
+
+function unionPolyShapes(shapes: PolyShape[]): PolyShape[] {
+  const sanitized = shapes.map((s) => sanitizePolyShapeForClip(s, 100)).filter((s) => s.length > 0);
+  if (sanitized.length === 0) return [];
+  let acc: PolyShape[] = [sanitized[0]];
+  for (let i = 1; i < sanitized.length; i++) {
+    if (acc.length === 0) {
+      acc = [sanitized[i]];
+    } else {
+      try {
+        acc = polygonClipping.union(acc[0], ...acc.slice(1), sanitized[i]);
+      } catch {
+        try {
+          const coarseAcc = acc.map((s) => sanitizePolyShapeForClip(s, 10)).filter((s) => s.length > 0);
+          const coarseNext = sanitizePolyShapeForClip(sanitized[i], 10);
+          if (coarseAcc.length > 0 && coarseNext.length > 0) {
+            acc = polygonClipping.union(coarseAcc[0], ...coarseAcc.slice(1), coarseNext);
+          }
+        } catch {
+          // Keep existing union accumulator if a degenerate micro-wedge fails
+        }
+      }
+    }
+  }
+  return acc;
+}
+
+function cleanOffsetRingToAnchors(ring: PolyRing): AnchorPoint[] {
+  if (ring.length < 3) return [];
+  const first = ring[0];
+  const last = ring[ring.length - 1];
+  const trimmed =
+    Math.hypot(first[0] - last[0], first[1] - last[1]) < 0.05 ? ring.slice(0, -1) : ring;
+  if (trimmed.length < 3) return [];
+  return fitPolygonToCubicAnchors(
+    trimmed.map(([x, y]) => ({ x, y })),
+    true,
+    { errorTolerance: 0.65, cornerAngleDeg: 22, maxCornerEdgePx: 26 }
+  );
+}
+
+/**
+ * Generates offset path(s) matching Adobe Illustrator Object -> Path -> Offset Path:
+ * supports Miter (with Miter Limit), Round, and Bevel joins, positive outward & negative inward offsets,
+ * open paths (bidirectional capsule/ribbon outline), curved Bezier spans, and compound holes.
+ */
+export function createOffsetPaths(
+  obj: VectorObject,
+  offsetPx: number,
+  options: OffsetPathOptions = {}
+): VectorPath[] {
+  if (Math.abs(offsetPx) < 0.05) return [];
+  const joins: OffsetJoinType = options.joins ?? 'miter';
+  const miterLimit = Math.max(1, options.miterLimit ?? 4);
+  const labelSuffix = `(Offset ${offsetPx > 0 ? '+' : ''}${round2(offsetPx)})`;
+
+  if (obj.type === 'rect') {
+    const d = offsetPx;
+    const nextW = obj.width + d * 2;
+    const nextH = obj.height + d * 2;
+    if (nextW <= 0.5 || nextH <= 0.5) return [];
+    const r = Math.min(Math.max(0, obj.rx), obj.width / 2, obj.height / 2);
+
+    if (d > 0 && r <= 0.5 && joins === 'bevel') {
+      return [
+        {
+          id: uid('offset'),
+          type: 'path',
+          name: `${obj.name} ${labelSuffix}`,
+          points: [
+            { x: round2(obj.x), y: round2(obj.y - d), smooth: false },
+            { x: round2(obj.x + obj.width), y: round2(obj.y - d), smooth: false },
+            { x: round2(obj.x + obj.width + d), y: round2(obj.y), smooth: false },
+            { x: round2(obj.x + obj.width + d), y: round2(obj.y + obj.height), smooth: false },
+            { x: round2(obj.x + obj.width), y: round2(obj.y + obj.height + d), smooth: false },
+            { x: round2(obj.x), y: round2(obj.y + obj.height + d), smooth: false },
+            { x: round2(obj.x - d), y: round2(obj.y + obj.height), smooth: false },
+            { x: round2(obj.x - d), y: round2(obj.y), smooth: false },
+          ],
+          closed: true,
+          fill: obj.fill,
+          gradient: obj.gradient ?? null,
+          freeformGradient: obj.freeformGradient ?? null,
+          patternId: obj.patternId ?? null,
+          stroke: obj.stroke,
+          strokeGradient: obj.strokeGradient ?? null,
+          strokeWidth: obj.strokeWidth,
+          strokeDash: obj.strokeDash,
+          strokeCap: obj.strokeCap,
+          strokeJoin: obj.strokeJoin,
+          strokeAlign: obj.strokeAlign,
+          appearance: obj.appearance ?? null,
+          blendMode: obj.blendMode,
+          effects: obj.effects,
+          opacity: obj.opacity,
+          rotation: obj.rotation,
+          visible: obj.visible,
+          locked: obj.locked,
+          layerId: obj.layerId,
+          groupId: obj.groupId ?? null,
+        },
+      ];
+    }
+
+    const nextRx =
+      d > 0 && r <= 0.5
+        ? joins === 'round'
+          ? d
+          : 0
+        : Math.max(0, r + d);
+
+    return [
+      convertObjectToPath({
+        ...obj,
+        id: uid('offset'),
+        name: `${obj.name} ${labelSuffix}`,
+        x: round2(obj.x - d),
+        y: round2(obj.y - d),
+        width: round2(nextW),
+        height: round2(nextH),
+        rx: round2(nextRx),
+      }),
+    ];
+  }
+
+  if (obj.type === 'ellipse') {
+    const nextRx = obj.rx + offsetPx;
+    const nextRy = obj.ry + offsetPx;
+    if (nextRx <= 0.5 || nextRy <= 0.5) return [];
+    return [
+      convertObjectToPath({
+        ...obj,
+        id: uid('offset'),
+        name: `${obj.name} ${labelSuffix}`,
+        rx: round2(nextRx),
+        ry: round2(nextRy),
+      }),
+    ];
+  }
+
+  const rawPath = convertObjectToPath(obj);
+  const pathObj: VectorPath = (() => {
+    if (!obj.rotation) return { ...rawPath, rotation: 0 };
+    const b = getObjectBounds(obj);
+    const cx = b.x + b.width / 2;
+    const cy = b.y + b.height / 2;
     return {
-      ...curr,
-      x: round2(curr.x + nx * miterScale),
-      y: round2(curr.y + ny * miterScale),
+      ...rawPath,
+      rotation: 0,
+      points: rotatePtsAroundCenter(rawPath.points, cx, cy, obj.rotation),
+      holes: rawPath.holes?.map((h) => rotatePtsAroundCenter(h, cx, cy, obj.rotation)),
     };
-  });
+  })();
 
-  return {
-    ...pathObj,
-    id: uid('offset'),
-    name: `${obj.name} (Offset ${offsetPx > 0 ? '+' : ''}${offsetPx})`,
-    points: offsetPts,
-  };
+  const d = Math.abs(offsetPx);
+
+  // Open paths: Adobe Illustrator offsets both sides and caps ends using selected Join style
+  if (!pathObj.closed) {
+    const polyPts = sampleOffsetPolyline(pathObj.points, false, 18);
+    if (polyPts.length < 2) return [];
+    const pieces: PolyShape[] = [];
+    for (let i = 0; i < polyPts.length - 1; i++) {
+      const a = polyPts[i];
+      const b = polyPts[i + 1];
+      const dx = b[0] - a[0];
+      const dy = b[1] - a[1];
+      const len = Math.hypot(dx, dy);
+      if (len < 1e-4) continue;
+      const nx = (-dy / len) * d;
+      const ny = (dx / len) * d;
+      pieces.push([
+        closePolyRing([
+          [a[0] + nx, a[1] + ny],
+          [b[0] + nx, b[1] + ny],
+          [b[0] - nx, b[1] - ny],
+          [a[0] - nx, a[1] - ny],
+        ]),
+      ]);
+    }
+    for (let i = 1; i < polyPts.length - 1; i++) {
+      const prev = polyPts[i - 1];
+      const curr = polyPts[i];
+      const next = polyPts[i + 1];
+      const d1x = curr[0] - prev[0];
+      const d1y = curr[1] - prev[1];
+      const l1 = Math.hypot(d1x, d1y);
+      const d2x = next[0] - curr[0];
+      const d2y = next[1] - curr[1];
+      const l2 = Math.hypot(d2x, d2y);
+      if (l1 < 1e-4 || l2 < 1e-4) continue;
+      const u1x = d1x / l1;
+      const u1y = d1y / l1;
+      const u2x = d2x / l2;
+      const u2y = d2y / l2;
+      const cross = u1x * u2y - u1y * u2x;
+      if (Math.abs(cross) < 1e-4) continue;
+      const sign = cross > 0 ? -1 : 1;
+      const wedge = buildOffsetJoinWedge(
+        curr,
+        [sign * -u1y, sign * u1x],
+        [sign * -u2y, sign * u2x],
+        d,
+        joins,
+        miterLimit
+      );
+      if (wedge) pieces.push(wedge);
+    }
+    if (joins === 'round') {
+      for (const tip of [polyPts[0], polyPts[polyPts.length - 1]]) {
+        const capRing: PolyRing = [];
+        for (let s = 0; s < 16; s++) {
+          const ang = (Math.PI * 2 * s) / 16;
+          capRing.push([tip[0] + Math.cos(ang) * d, tip[1] + Math.sin(ang) * d]);
+        }
+        pieces.push([closePolyRing(capRing)]);
+      }
+    }
+    const unioned = unionPolyShapes(pieces);
+    const results: VectorPath[] = [];
+    for (const poly of unioned) {
+      if (ringSignedAreaScreen(poly[0]) === 0) continue;
+      const outer = cleanOffsetRingToAnchors(poly[0]);
+      if (outer.length < 3) continue;
+      const holes = poly
+        .slice(1)
+        .map(cleanOffsetRingToAnchors)
+        .filter((h) => h.length >= 3);
+      results.push({
+        ...pathObj,
+        id: uid('offset'),
+        name: `${obj.name} ${labelSuffix}`,
+        closed: true,
+        points: outer,
+        holes: holes.length > 0 ? holes : undefined,
+        fillRule: holes.length > 0 ? 'evenodd' : undefined,
+        effects: undefined,
+      });
+    }
+    return results;
+  }
+
+  // Closed paths (including curves & holes)
+  const outerPts = sampleOffsetPolyline(pathObj.points, true, 18);
+  if (outerPts.length < 3) return [];
+
+  const holePolysPts = (pathObj.holes ?? [])
+    .map((h) => sampleOffsetPolyline(h, true, 18))
+    .filter((h) => h.length >= 3);
+
+  const basePoly: PolyShape = [
+    closePolyRing(outerPts),
+    ...holePolysPts.map((h) => closePolyRing(h)),
+  ];
+
+  let resultPolys: PolyShape[] = [basePoly];
+  if (offsetPx > 0) {
+    const outerSlabs = buildRingOffsetSlabs(outerPts, d, true, joins, miterLimit);
+    const holeSlabs = holePolysPts.flatMap((holePts) =>
+      buildRingOffsetSlabs(holePts, d, false, joins, miterLimit)
+    );
+    resultPolys = unionPolyShapes([basePoly, ...outerSlabs, ...holeSlabs]);
+  } else {
+    const outerSlabs = buildRingOffsetSlabs(outerPts, d, false, joins, miterLimit);
+    const holeSlabs = holePolysPts.flatMap((holePts) =>
+      buildRingOffsetSlabs(holePts, d, true, joins, miterLimit)
+    );
+    const erodeUnion = unionPolyShapes([...outerSlabs, ...holeSlabs]);
+    if (erodeUnion.length > 0) {
+      resultPolys = polygonClipping.difference(basePoly, ...erodeUnion);
+    }
+  }
+
+  const outPaths: VectorPath[] = [];
+  for (let idx = 0; idx < resultPolys.length; idx++) {
+    const poly = resultPolys[idx];
+    if (!poly || poly.length === 0) continue;
+    const outer = cleanOffsetRingToAnchors(poly[0]);
+    if (outer.length < 3) continue;
+    const holes = poly
+      .slice(1)
+      .map(cleanOffsetRingToAnchors)
+      .filter((h) => h.length >= 3);
+    outPaths.push({
+      ...pathObj,
+      id: uid('offset'),
+      name:
+        resultPolys.length > 1
+          ? `${obj.name} ${labelSuffix} #${idx + 1}`
+          : `${obj.name} ${labelSuffix}`,
+      closed: true,
+      points: outer,
+      holes: holes.length > 0 ? holes : undefined,
+      fillRule: holes.length > 0 ? 'evenodd' : undefined,
+      effects: undefined,
+    });
+  }
+  return outPaths;
+}
+
+export function createOffsetPath(
+  obj: VectorObject,
+  offsetPx: number,
+  options: OffsetPathOptions = {}
+): VectorPath | null {
+  const res = createOffsetPaths(obj, offsetPx, options);
+  if (res.length === 0) return null;
+  if (res.length === 1) return res[0];
+  // Return largest resulting ring for single-path callers
+  return res.reduce((best, cur) => {
+    const bBest = getPointsBounds(best.points);
+    const bCur = getPointsBounds(cur.points);
+    return bCur.width * bCur.height > bBest.width * bBest.height ? cur : best;
+  });
 }
 
 function perpendicularDistance(

@@ -267,9 +267,26 @@ export interface ZigZagEffect {
   pointType: 'corner' | 'smooth';
 }
 
+export type OffsetJoinType = 'miter' | 'round' | 'bevel';
+
+export type OffsetOutlineStyle = 'preserve' | 'stroke' | 'solid';
+
+export interface OffsetPathOptions {
+  joins?: OffsetJoinType;
+  miterLimit?: number;
+  copies?: number;
+  uniteSilhouette?: boolean;
+  outlineStyle?: OffsetOutlineStyle;
+  outlineColor?: string;
+  outlineStrokeWidth?: number;
+  groupResult?: boolean;
+}
+
 export interface LiveOffsetPathEffect {
   enabled: boolean;
-  offset: number; // -60..60 px
+  offset: number; // -200..200 px
+  joins?: OffsetJoinType;
+  miterLimit?: number;
 }
 
 export interface RepeaterConfig {

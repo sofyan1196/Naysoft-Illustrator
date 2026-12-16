@@ -408,7 +408,10 @@ export function applyLiveGeometryEffects(obj: VectorObject): VectorPath {
   let path = convertObjectToPath(obj);
   const liveOffset: LiveOffsetPathEffect | undefined = obj.effects?.liveOffsetPath;
   if (liveOffset?.enabled && liveOffset.offset !== 0) {
-    const offsetRes = createOffsetPath(path, liveOffset.offset);
+    const offsetRes = createOffsetPath(path, liveOffset.offset, {
+      joins: liveOffset.joins ?? 'miter',
+      miterLimit: liveOffset.miterLimit ?? 4,
+    });
     if (offsetRes) path = offsetRes;
   }
   if (obj.effects?.roughen?.enabled) {

@@ -3,22 +3,27 @@ import { PathfinderOp, VectorObject } from '../vector/types';
 
 interface PathfinderPanelProps {
   nonTextSelectedCount: number;
+  selectionCount?: number;
   primary?: VectorObject | null;
   onPathfinder: (op: PathfinderOp) => void;
   onCreateCompoundShape?: (op?: PathfinderOp) => void;
   onUpdateCompoundShapeOp?: (objectId: string, op: PathfinderOp) => void;
   onExpandCompoundShape?: (objectId: string) => void;
+  onOpenOuterOutline?: () => void;
 }
 
 export const PathfinderPanel: React.FC<PathfinderPanelProps> = ({
   nonTextSelectedCount,
+  selectionCount,
   primary,
   onPathfinder,
   onCreateCompoundShape,
   onUpdateCompoundShapeOp,
   onExpandCompoundShape,
+  onOpenOuterOutline,
 }) => {
   const canOperate = nonTextSelectedCount >= 2;
+  const hasAnySelection = (selectionCount ?? nonTextSelectedCount) >= 1;
 
   return (
     <div className="space-y-3 select-none" data-testid="floating-pathfinder-panel">
@@ -197,6 +202,18 @@ export const PathfinderPanel: React.FC<PathfinderPanelProps> = ({
           className="w-full py-1.5 px-2 rounded bg-[#2680EB]/20 hover:bg-[#2680EB]/35 border border-[#2680EB]/50 text-[10.5px] font-medium text-[#93C5FD] transition-colors"
         >
           Make Compound Shape (Non-Destructive)
+        </button>
+      )}
+
+      {onOpenOuterOutline && (
+        <button
+          type="button"
+          disabled={!hasAnySelection}
+          onClick={onOpenOuterOutline}
+          title="Gabungkan objek multi-warna jadi 1 siluet lalu beri 1 outline warna seragam di belakangnya"
+          className="w-full py-1.5 px-2 rounded bg-[#FF9A00]/15 hover:bg-[#FF9A00]/25 border border-[#FF9A00]/45 disabled:opacity-40 text-[10.5px] font-medium text-[#FCD34D] transition-colors"
+        >
+          Outer Outline (1 Warna Siluet)...
         </button>
       )}
 

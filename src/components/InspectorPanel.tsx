@@ -196,6 +196,7 @@ interface InspectorPanelProps {
   onMakeClippingMask: () => void;
   onReleaseClippingMask: () => void;
   onOffsetPath: (offsetPx: number) => void;
+  onOpenOffsetPath?: () => void;
   onMakeCompoundPath: () => void;
   onReleaseCompoundPath: () => void;
   onOutlineStroke: () => void;
@@ -454,6 +455,7 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
   onMakeClippingMask,
   onReleaseClippingMask,
   onOffsetPath,
+  onOpenOffsetPath,
   onMakeCompoundPath,
   onReleaseCompoundPath,
   onOutlineStroke,
@@ -4441,8 +4443,18 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                         onClick={() => onOffsetPath(offsetPx)}
                         className="flex-1 py-1 px-2 rounded bg-[#25272C] hover:bg-[#32353D] text-[11px] text-[#E5E7EB]"
                       >
-                        Offset Path ({offsetPx >= 0 ? `+${offsetPx}` : offsetPx}px)
+                        Offset ({offsetPx >= 0 ? `+${offsetPx}` : offsetPx}px)
                       </button>
+                      {onOpenOffsetPath && (
+                        <button
+                          type="button"
+                          onClick={onOpenOffsetPath}
+                          title="Buka Dialog Offset Path (Joins, Miter Limit & Preview)"
+                          className="py-1 px-2 rounded bg-[#FF9A00]/20 hover:bg-[#FF9A00]/30 border border-[#FF9A00]/50 text-[11px] text-[#FDBA74]"
+                        >
+                          Opsi...
+                        </button>
+                      )}
                     </div>
                   )}
 

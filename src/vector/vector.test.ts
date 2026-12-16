@@ -7,9 +7,11 @@ import {
   cmykToHex,
   convertObjectToPath,
   createOffsetPath,
+  createOffsetPaths,
   deleteAnchorPoint,
   flipObjects,
   getObjectBounds,
+  getPointsBounds,
   getRotatedObjectAABB,
   insertAnchorPoint,
   joinSelectedPaths,
@@ -123,6 +125,15 @@ import {
   instantiateSymbol,
   resolveSymbolItemsTransformed,
 } from './assets';
+import {
+  applyStrokePatchToObjects,
+  buildColorGuidePalette,
+  createGradientFromBase,
+  createInitialFloatingPanelsState,
+  hasAnyOpenFloatingPanel,
+  reverseGradientStops,
+  toggleFloatingPanelState,
+} from './windowPanels';
 import { computeEffectiveDpi, traceRasterBufferToPaths } from './imageTrace';
 import { buildDocumentAssetManifest, migrateVectorDocument, serializeProjectDocument } from './documentSerializer';
 import {
@@ -171,7 +182,7 @@ import {
   snapAngle45,
   undoPenDraft,
 } from './penTool';
-import { CURRENT_DOCUMENT_SCHEMA_VERSION, VectorText } from './types';
+import { CURRENT_DOCUMENT_SCHEMA_VERSION, VectorObject, VectorPath, VectorText } from './types';
 import {
   applyTintToHex,
   buildSyntheticIccProfileBytes,
@@ -248,12 +259,23 @@ import {
   applyScaleTransformDialog,
   applyShearTransformDialog,
   computeSelectionDelta,
+  cleanUpObjects,
+  convertObjectsToTargetShape,
   createDimensionCalloutObjects,
+  createUnifiedSilhouetteOutline,
   distributeObjects,
+  executeOffsetPathObjects,
   formatDocumentTabTitle,
   generateContourSeries,
   getSelectionTypeLabel,
+  pasteObjectsAtTarget,
+  placeObjectsOnPath,
   scaleProportionalDimensions,
+  selectSameFillAndStroke,
+  selectSameOpacity,
+  selectSameStrokeWeight,
+  simplifyPathWithOptions,
+  splitObjectsIntoGrid,
   transformEachObjects,
 } from './precisionTools';
 import {
@@ -4494,5 +4516,680 @@ test('precisionTools: Adobe Illustrator document tab formatting and Control Bar 
     'Anchor Point'
   );
   assert.equal(getSelectionTypeLabel([rectObj, textObj], false, 0), 'Mixed Objects');
+});
+
+test('windowPanels: floating panel ordering, stroke patching, gradient manipulation, and color guide', () => {
+  let state = createInitialFloatingPanelsState();
+  assert.equal(hasAnyOpenFloatingPanel(state), false);
+
+  state = toggleFloatingPanelState(state, 'align');
+  assert.equal(state.open.align, true);
+  assert.deepEqual(state.order, ['align']);
+  assert.equal(hasAnyOpenFloatingPanel(state), true);
+
+  state = toggleFloatingPanelState(state, 'stroke');
+  state = toggleFloatingPanelState(state, 'gradient');
+  assert.deepEqual(state.order, ['gradient', 'stroke', 'align']);
+
+  state = toggleFloatingPanelState(state, 'stroke');
+  assert.equal(state.open.stroke, false);
+  assert.deepEqual(state.order, ['gradient', 'align']);
+
+  const sampleDoc = createStarterDocument();
+  const rectObj = sampleDoc.objects.find((o) => o.type === 'rect');
+  assert.ok(rectObj);
+
+  const patched = applyStrokePatchToObjects([rectObj], [rectObj.id], {
+    strokeWidth: 4.5,
+    strokeCap: 'square',
+    strokeJoin: 'bevel',
+    strokeDash: 'dashed',
+  }, '#FF9A00');
+  assert.equal(patched[0].strokeWidth, 4.5);
+  assert.equal(patched[0].strokeCap, 'square');
+  assert.equal(patched[0].strokeJoin, 'bevel');
+  assert.equal(patched[0].strokeDash, 'dashed');
+  assert.ok(patched[0].stroke !== null);
+
+  const cleared = applyStrokePatchToObjects(patched, [rectObj.id], { strokeWidth: 0 });
+  assert.equal(cleared[0].stroke, null);
+  assert.equal(cleared[0].strokeWidth, 0);
+
+  const grad = createGradientFromBase('linear', null, '#FF9A00');
+  assert.equal(grad.type, 'linear');
+  assert.equal(grad.stops[0].color, '#FF9A00');
+  const rev = reverseGradientStops(grad);
+  assert.equal(rev.stops[0].color, grad.stops[1].color);
+
+  const guide = buildColorGuidePalette('#FF9A00', 'triadic');
+  assert.equal(guide.baseHex, '#FF9A00');
+  assert.equal(guide.harmony.length, 5);
+  assert.equal(guide.tints.length, 4);
+  assert.equal(guide.shades.length, 4);
+});
+
+test('Adobe Illustrator Offset Path: Miter (with Miter Limit), Round, Bevel, Open Paths, Holes, Copies & Text', () => {
+  const baseRect: VectorObject = {
+    id: 'r_off_1',
+    type: 'rect',
+    name: 'Box',
+    x: 100,
+    y: 100,
+    width: 120,
+    height: 80,
+    rx: 0,
+    fill: '#FF9A00',
+    stroke: '#111827',
+    strokeWidth: 2,
+    opacity: 1,
+    rotation: 0,
+    visible: true,
+    locked: false,
+    layerId: 'l1',
+  };
+
+  // 1. Rect +15px with Miter, Round, and Bevel joins
+  const miterRect = createOffsetPath(baseRect, 15, { joins: 'miter', miterLimit: 4 })!;
+  assert.ok(miterRect);
+  assert.equal(miterRect.points.length, 4, 'Miter offset on sharp rect stays 4-corner rect');
+  const bMiter = getObjectBounds(miterRect);
+  assert.equal(bMiter.x, 85);
+  assert.equal(bMiter.width, 150);
+
+  const roundRect = createOffsetPath(baseRect, 15, { joins: 'round' })!;
+  assert.ok(roundRect);
+  assert.equal(roundRect.points.length, 8, 'Round offset on sharp rect creates 8 rounded corner anchors');
+  assert.ok(roundRect.points.some((p) => p.handleOut || p.handleIn), 'Round offset corners have cubic handles');
+
+  const bevelRect = createOffsetPath(baseRect, 15, { joins: 'bevel' })!;
+  assert.ok(bevelRect);
+  assert.equal(bevelRect.points.length, 8, 'Bevel offset on sharp rect creates 8-point chamfered octagon');
+  assert.ok(bevelRect.points.every((p) => !p.handleOut && !p.handleIn), 'Bevel offset corners are sharp lines');
+
+  // Extreme inward shrink collapses cleanly to null
+  assert.equal(createOffsetPath(baseRect, -45, { joins: 'miter' }), null);
+
+  // 2. Acute triangle Miter Limit fallback to Bevel
+  const sharpTri: VectorPath = {
+    id: 'tri_acute',
+    type: 'path',
+    name: 'Acute',
+    points: [
+      { x: 100, y: 200 },
+      { x: 300, y: 180 },
+      { x: 300, y: 220 },
+    ],
+    closed: true,
+    fill: '#2680EB',
+    stroke: null,
+    strokeWidth: 0,
+    opacity: 1,
+    rotation: 0,
+    visible: true,
+    locked: false,
+    layerId: 'l1',
+  };
+  const miterHigh = createOffsetPath(sharpTri, 20, { joins: 'miter', miterLimit: 12 })!;
+  const miterLow = createOffsetPath(sharpTri, 20, { joins: 'miter', miterLimit: 2 })!;
+  const bHigh = getObjectBounds(miterHigh);
+  const bLow = getObjectBounds(miterLow);
+  assert.ok(bHigh.x < bLow.x - 20, 'High miterLimit extends acute spike farther than beveled low miterLimit');
+
+  // 3. Open path bidirectional closed ribbon
+  const openLine: VectorPath = {
+    id: 'open_seg',
+    type: 'path',
+    name: 'Line',
+    points: [
+      { x: 50, y: 50 },
+      { x: 150, y: 50 },
+    ],
+    closed: false,
+    fill: null,
+    stroke: '#111827',
+    strokeWidth: 2,
+    opacity: 1,
+    rotation: 0,
+    visible: true,
+    locked: false,
+    layerId: 'l1',
+  };
+  const openFlat = createOffsetPath(openLine, 10, { joins: 'bevel' })!;
+  assert.equal(openFlat.closed, true);
+  assert.equal(Math.round(getObjectBounds(openFlat).width), 100);
+  assert.equal(Math.round(getObjectBounds(openFlat).height), 20);
+
+  const openRound = createOffsetPath(openLine, 10, { joins: 'round' })!;
+  assert.equal(openRound.closed, true);
+  assert.ok(getObjectBounds(openRound).width > 118, 'Round join open-path offset includes end semicircular caps');
+
+  // 4. Compound path with hole: positive shrinks hole, negative enlarges hole
+  const donut: VectorPath = {
+    id: 'donut_off',
+    type: 'path',
+    name: 'Donut',
+    points: [
+      { x: 0, y: 0 },
+      { x: 200, y: 0 },
+      { x: 200, y: 200 },
+      { x: 0, y: 200 },
+    ],
+    holes: [
+      [
+        { x: 60, y: 60 },
+        { x: 60, y: 140 },
+        { x: 140, y: 140 },
+        { x: 140, y: 60 },
+      ],
+    ],
+    closed: true,
+    fill: '#FF9A00',
+    stroke: null,
+    strokeWidth: 0,
+    opacity: 1,
+    rotation: 0,
+    visible: true,
+    locked: false,
+    layerId: 'l1',
+  };
+  const donutExpand = createOffsetPath(donut, 10, { joins: 'miter' })!;
+  assert.ok(donutExpand.holes && donutExpand.holes.length === 1);
+  const expHoleW = getPointsBounds(donutExpand.holes![0]).width;
+  assert.ok(expHoleW < 65, `Positive offset should shrink hole from 80 to ~60 (got ${expHoleW})`);
+
+  const donutShrink = createOffsetPath(donut, -10, { joins: 'miter' })!;
+  assert.ok(donutShrink.holes && donutShrink.holes.length === 1);
+  const shrHoleW = getPointsBounds(donutShrink.holes![0]).width;
+  assert.ok(shrHoleW > 95, `Negative offset should enlarge hole from 80 to ~100 (got ${shrHoleW})`);
+
+  // 5. executeOffsetPathObjects: stacking order, multi-copies & text support
+  const posRes = executeOffsetPathObjects([baseRect], [baseRect.id], 10, {
+    joins: 'round',
+    copies: 2,
+  });
+  assert.equal(posRes.newIds.length, 2);
+  assert.equal(posRes.objects[posRes.objects.length - 1].id, baseRect.id, 'Positive offset places source on top');
+
+  const negRes = executeOffsetPathObjects([baseRect], [baseRect.id], -8, {
+    joins: 'miter',
+    copies: 1,
+  });
+  assert.equal(negRes.objects[0].id, baseRect.id, 'Negative offset places inner copy on top');
+
+  // 6. Live Offset Path effect applies Bevel join cleanly
+  const liveBevelObj: VectorObject = {
+    ...baseRect,
+    effects: {
+      liveOffsetPath: { enabled: true, offset: 12, joins: 'bevel', miterLimit: 4 },
+    },
+  };
+  const liveGeom = applyLiveGeometryEffects(liveBevelObj);
+  assert.equal(liveGeom.points.length, 8);
+});
+
+test('Adobe Illustrator Parity: Paste in Front/Back/Place, Simplify, Split Into Grid, Objects on Path, Clean Up, Select Same & Convert to Shape', () => {
+  const makeBox = (id: string, x: number, y: number, fill = '#FF9A00', stroke = '#111827', sw = 2, opacity = 1): VectorObject => ({
+    id,
+    type: 'rect',
+    name: id,
+    x,
+    y,
+    width: 60,
+    height: 40,
+    rx: 0,
+    fill,
+    stroke,
+    strokeWidth: sw,
+    opacity,
+    rotation: 0,
+    visible: true,
+    locked: false,
+    layerId: 'l1',
+  });
+
+  // 1. Paste in Front / Paste in Back / Paste in Place / Paste Normal
+  const stack: VectorObject[] = [makeBox('b0', 0, 0), makeBox('b1', 20, 20), makeBox('b2', 40, 40)];
+  const clip = [makeBox('c0', 20, 20, '#2680EB')];
+
+  const frontRes = pasteObjectsAtTarget(stack, clip, 'front', 'l1', ['b1']);
+  assert.equal(frontRes.objects.length, 4);
+  assert.equal(frontRes.objects[2].id, frontRes.newIds[0], 'Paste in Front inserts immediately above selected b1');
+  assert.equal((frontRes.objects[2] as any).x, 20, 'Paste in Front keeps exact X coordinate');
+
+  const backRes = pasteObjectsAtTarget(stack, clip, 'back', 'l1', ['b1']);
+  assert.equal(backRes.objects[1].id, backRes.newIds[0], 'Paste in Back inserts immediately below selected b1');
+  assert.equal(backRes.objects[2].id, 'b1');
+  assert.equal((backRes.objects[1] as any).x, 20, 'Paste in Back keeps exact X coordinate');
+
+  const normalRes = pasteObjectsAtTarget(stack, clip, 'normal', 'l1', ['b1']);
+  assert.equal(normalRes.objects[3].id, normalRes.newIds[0], 'Normal Paste places on top');
+  assert.equal((normalRes.objects[3] as any).x, 44, 'Normal Paste offsets +24px');
+
+  // 2. Simplify Path with precision % and straightLines
+  const wavy: VectorPath = {
+    id: 'wavy_1',
+    type: 'path',
+    name: 'Wavy',
+    closed: false,
+    points: Array.from({ length: 16 }, (_, i) => ({
+      x: i * 12,
+      y: 100 + Math.sin(i * 0.7) * 6,
+      smooth: true,
+    })),
+    fill: null,
+    stroke: '#111827',
+    strokeWidth: 2,
+    opacity: 1,
+    rotation: 0,
+    visible: true,
+    locked: false,
+    layerId: 'l1',
+  };
+  const simplifiedLo = simplifyPathWithOptions(wavy, {
+    curvePrecisionPct: 25,
+    angleThresholdDeg: 135,
+    straightLines: false,
+  });
+  assert.ok(simplifiedLo.points.length < wavy.points.length, 'Simplify should reduce dense anchor points');
+
+  const simplifiedStraight = simplifyPathWithOptions(wavy, {
+    curvePrecisionPct: 70,
+    angleThresholdDeg: 135,
+    straightLines: true,
+  });
+  assert.ok(
+    simplifiedStraight.points.every((p) => !p.handleIn && !p.handleOut),
+    'Straight Lines option strips Bezier handles'
+  );
+
+  // 3. Split Into Grid (3x2 with gutter + guides)
+  const bigBox = makeBox('grid_src', 100, 50);
+  (bigBox as any).width = 220;
+  (bigBox as any).height = 110;
+  const gridRes = splitObjectsIntoGrid([bigBox], ['grid_src'], {
+    rows: 2,
+    cols: 2,
+    rowGutter: 10,
+    colGutter: 20,
+    addGuides: true,
+  });
+  assert.equal(gridRes.newIds.length, 4);
+  assert.equal((gridRes.objects[0] as any).width, 100);
+  assert.equal((gridRes.objects[0] as any).height, 50);
+  assert.equal((gridRes.objects[3] as any).x, 220);
+  assert.equal((gridRes.objects[3] as any).y, 110);
+  assert.ok(gridRes.guides.length >= 6);
+
+  // 4. Clean Up (stray point, unpainted, empty text)
+  const stray: VectorPath = {
+    id: 'stray_1',
+    type: 'path',
+    name: 'Stray',
+    points: [{ x: 10, y: 10 }],
+    closed: false,
+    fill: null,
+    stroke: '#000000',
+    strokeWidth: 1,
+    opacity: 1,
+    rotation: 0,
+    visible: true,
+    locked: false,
+    layerId: 'l1',
+  };
+  const unpainted = makeBox('unpainted_1', 0, 0, null as unknown as string, null as unknown as string, 0, 1);
+  const emptyTxt: VectorText = {
+    id: 'empty_txt',
+    type: 'text',
+    name: 'Empty',
+    x: 0,
+    y: 0,
+    text: '   ',
+    fontSize: 16,
+    fontFamily: 'Inter',
+    fontWeight: '400',
+    fill: '#000000',
+    stroke: null,
+    strokeWidth: 0,
+    opacity: 1,
+    rotation: 0,
+    visible: true,
+    locked: false,
+    layerId: 'l1',
+  };
+  const validBox = makeBox('valid_1', 10, 10);
+  const cleanRes = cleanUpObjects([stray, unpainted, emptyTxt, validBox], {
+    strayPoints: true,
+    unpaintedObjects: true,
+    emptyTextPaths: true,
+  });
+  assert.equal(cleanRes.removedCount, 3);
+  assert.deepEqual(cleanRes.objects.map((o) => o.id), ['valid_1']);
+
+  // 5. Objects on Path (distributes items + repeat mode + tangent rotation)
+  const spine: VectorPath = {
+    id: 'spine_1',
+    type: 'path',
+    name: 'Spine',
+    points: [
+      { x: 0, y: 100 },
+      { x: 200, y: 100 },
+    ],
+    closed: false,
+    fill: null,
+    stroke: '#111827',
+    strokeWidth: 2,
+    opacity: 1,
+    rotation: 0,
+    visible: true,
+    locked: false,
+    layerId: 'l1',
+  };
+  const dot = makeBox('dot_1', 500, 500);
+  const onPathRes = placeObjectsOnPath([spine, dot], ['spine_1', 'dot_1'], {
+    followTangent: true,
+    repeatCount: 5,
+    keepSpine: true,
+  });
+  assert.equal(onPathRes.placedCount, 5);
+  assert.equal(onPathRes.objects.length, 6); // 1 spine + 5 placed dots
+
+  // 6. Select Same Fill & Stroke / Stroke Weight / Opacity & Convert to Shape
+  const s1 = makeBox('s1', 0, 0, '#FF9A00', '#000000', 3, 0.8);
+  const s2 = makeBox('s2', 80, 0, '#FF9A00', '#000000', 5, 0.8);
+  const s3 = makeBox('s3', 160, 0, '#FF9A00', '#FFFFFF', 3, 1);
+  assert.deepEqual(selectSameFillAndStroke([s1, s2, s3], ['s1']), ['s1', 's2']);
+  assert.deepEqual(selectSameStrokeWeight([s1, s2, s3], ['s1']), ['s1', 's3']);
+  assert.deepEqual(selectSameOpacity([s1, s2, s3], ['s1']), ['s1', 's2']);
+
+  const convEll = convertObjectsToTargetShape([s1], ['s1'], 'ellipse');
+  assert.equal(convEll.objects[0].type, 'ellipse');
+  const convRound = convertObjectsToTargetShape(convEll.objects, ['s1'], 'roundedRect', 14);
+  assert.equal(convRound.objects[0].type, 'rect');
+  assert.equal((convRound.objects[0] as any).rx, 14);
+});
+
+test('createUnifiedSilhouetteOutline merges multi-color objects into 1 single-color outer outline behind artwork', () => {
+  const redPart: VectorObject = {
+    id: 'mc_red',
+    type: 'rect',
+    name: 'Red Part',
+    x: 40,
+    y: 40,
+    width: 80,
+    height: 80,
+    rx: 0,
+    fill: '#EF4444',
+    stroke: null,
+    strokeWidth: 0,
+    opacity: 1,
+    rotation: 0,
+    visible: true,
+    locked: false,
+    layerId: 'l1',
+  };
+  const bluePart: VectorObject = {
+    id: 'mc_blue',
+    type: 'ellipse',
+    name: 'Blue Part',
+    cx: 130,
+    cy: 80,
+    rx: 45,
+    ry: 45,
+    fill: '#2680EB',
+    stroke: null,
+    strokeWidth: 0,
+    opacity: 1,
+    rotation: 0,
+    visible: true,
+    locked: false,
+    layerId: 'l1',
+  };
+  const goldPart: VectorObject = {
+    id: 'mc_gold',
+    type: 'rect',
+    name: 'Gold Part',
+    x: 100,
+    y: 95,
+    width: 70,
+    height: 55,
+    rx: 8,
+    fill: '#FF9A00',
+    stroke: null,
+    strokeWidth: 0,
+    opacity: 1,
+    rotation: 0,
+    visible: true,
+    locked: false,
+    layerId: 'l1',
+  };
+
+  // 1. Hugging outer stroke (offset 0, single black stroke, grouped with intact multi-color fills)
+  const strokeSil = executeOffsetPathObjects(
+    [redPart, bluePart, goldPart],
+    ['mc_red', 'mc_blue', 'mc_gold'],
+    0,
+    {
+      uniteSilhouette: true,
+      outlineStyle: 'stroke',
+      outlineColor: '#111827',
+      outlineStrokeWidth: 6,
+      joins: 'round',
+      groupResult: true,
+    }
+  );
+  assert.equal(strokeSil.newIds.length, 1, 'Overlapping multi-color shapes unite into 1 outer outline path');
+  assert.equal(strokeSil.objects.length, 4);
+  assert.equal(strokeSil.objects[0].id, strokeSil.newIds[0], 'Unified outline is placed behind artwork');
+  const outlinePath = strokeSil.objects[0] as VectorPath;
+  assert.equal(outlinePath.fill, null);
+  assert.equal(outlinePath.stroke, '#111827');
+  assert.equal(outlinePath.strokeWidth, 6);
+  assert.ok(strokeSil.groupId, 'Creates unified groupId');
+  assert.ok(
+    strokeSil.objects.every((o) => o.groupId === strokeSil.groupId),
+    'Original multi-color objects and unified outline share 1 groupId'
+  );
+  // Original colors remain untouched
+  assert.equal(strokeSil.objects.find((o) => o.id === 'mc_red')?.fill, '#EF4444');
+  assert.equal(strokeSil.objects.find((o) => o.id === 'mc_blue')?.fill, '#2680EB');
+  assert.equal(strokeSil.objects.find((o) => o.id === 'mc_gold')?.fill, '#FF9A00');
+
+  // 2. Outward sticker backing (solid 1-color contour bridging slightly spaced shapes)
+  const nearA: VectorObject = { ...redPart, id: 'near_a', x: 0, y: 0, width: 50, height: 50 };
+  const nearB: VectorObject = { ...redPart, id: 'near_b', x: 56, y: 0, width: 50, height: 50, fill: '#10B981' };
+  const stickerRes = createUnifiedSilhouetteOutline([nearA, nearB], ['near_a', 'near_b'], 10, {
+    joins: 'round',
+    outlineStyle: 'solid',
+    outlineColor: '#FFFFFF',
+    groupResult: false,
+  });
+  assert.equal(stickerRes.newIds.length, 1, 'Outward +10px offset bridges 6px gap into 1 continuous sticker border');
+  const stickerPath = stickerRes.objects[0] as VectorPath;
+  assert.equal(stickerPath.fill, '#FFFFFF');
+  assert.equal(stickerPath.stroke, null);
+  assert.equal(stickerRes.groupId, null);
+});
+
+
+
+test('Adobe Illustrator Parity: Paste in Front/Back/Place, Simplify, Split Into Grid, Objects on Path, Clean Up, Select Same & Convert to Shape', () => {
+  const makeBox = (id: string, x: number, y: number, fill = '#FF9A00', stroke = '#111827', sw = 2, opacity = 1): VectorObject => ({
+    id,
+    type: 'rect',
+    name: id,
+    x,
+    y,
+    width: 60,
+    height: 40,
+    rx: 0,
+    fill,
+    stroke,
+    strokeWidth: sw,
+    opacity,
+    rotation: 0,
+    visible: true,
+    locked: false,
+    layerId: 'l1',
+  });
+
+  // 1. Paste in Front / Paste in Back / Paste in Place / Paste Normal
+  const stack: VectorObject[] = [makeBox('b0', 0, 0), makeBox('b1', 20, 20), makeBox('b2', 40, 40)];
+  const clip = [makeBox('c0', 20, 20, '#2680EB')];
+
+  const frontRes = pasteObjectsAtTarget(stack, clip, 'front', 'l1', ['b1']);
+  assert.equal(frontRes.objects.length, 4);
+  assert.equal(frontRes.objects[2].id, frontRes.newIds[0], 'Paste in Front inserts immediately above selected b1');
+  assert.equal((frontRes.objects[2] as any).x, 20, 'Paste in Front keeps exact X coordinate');
+
+  const backRes = pasteObjectsAtTarget(stack, clip, 'back', 'l1', ['b1']);
+  assert.equal(backRes.objects[1].id, backRes.newIds[0], 'Paste in Back inserts immediately below selected b1');
+  assert.equal(backRes.objects[2].id, 'b1');
+  assert.equal((backRes.objects[1] as any).x, 20, 'Paste in Back keeps exact X coordinate');
+
+  const normalRes = pasteObjectsAtTarget(stack, clip, 'normal', 'l1', ['b1']);
+  assert.equal(normalRes.objects[3].id, normalRes.newIds[0], 'Normal Paste places on top');
+  assert.equal((normalRes.objects[3] as any).x, 44, 'Normal Paste offsets +24px');
+
+  // 2. Simplify Path with precision % and straightLines
+  const wavy: VectorPath = {
+    id: 'wavy_1',
+    type: 'path',
+    name: 'Wavy',
+    closed: false,
+    points: Array.from({ length: 16 }, (_, i) => ({
+      x: i * 12,
+      y: 100 + Math.sin(i * 0.7) * 6,
+      smooth: true,
+    })),
+    fill: null,
+    stroke: '#111827',
+    strokeWidth: 2,
+    opacity: 1,
+    rotation: 0,
+    visible: true,
+    locked: false,
+    layerId: 'l1',
+  };
+  const simplifiedLo = simplifyPathWithOptions(wavy, {
+    curvePrecisionPct: 25,
+    angleThresholdDeg: 135,
+    straightLines: false,
+  });
+  assert.ok(simplifiedLo.points.length < wavy.points.length, 'Simplify should reduce dense anchor points');
+
+  const simplifiedStraight = simplifyPathWithOptions(wavy, {
+    curvePrecisionPct: 70,
+    angleThresholdDeg: 135,
+    straightLines: true,
+  });
+  assert.ok(
+    simplifiedStraight.points.every((p) => !p.handleIn && !p.handleOut),
+    'Straight Lines option strips Bezier handles'
+  );
+
+  // 3. Split Into Grid (3x2 with gutter + guides)
+  const bigBox = makeBox('grid_src', 100, 50);
+  (bigBox as any).width = 220;
+  (bigBox as any).height = 110;
+  const gridRes = splitObjectsIntoGrid([bigBox], ['grid_src'], {
+    rows: 2,
+    cols: 2,
+    rowGutter: 10,
+    colGutter: 20,
+    addGuides: true,
+  });
+  assert.equal(gridRes.newIds.length, 4);
+  assert.equal((gridRes.objects[0] as any).width, 100);
+  assert.equal((gridRes.objects[0] as any).height, 50);
+  assert.equal((gridRes.objects[3] as any).x, 220);
+  assert.equal((gridRes.objects[3] as any).y, 110);
+  assert.ok(gridRes.guides.length >= 6);
+
+  // 4. Clean Up (stray point, unpainted, empty text)
+  const stray: VectorPath = {
+    id: 'stray_1',
+    type: 'path',
+    name: 'Stray',
+    points: [{ x: 10, y: 10 }],
+    closed: false,
+    fill: null,
+    stroke: '#000000',
+    strokeWidth: 1,
+    opacity: 1,
+    rotation: 0,
+    visible: true,
+    locked: false,
+    layerId: 'l1',
+  };
+  const unpainted = makeBox('unpainted_1', 0, 0, null as unknown as string, null as unknown as string, 0, 1);
+  const emptyTxt: VectorText = {
+    id: 'empty_txt',
+    type: 'text',
+    name: 'Empty',
+    x: 0,
+    y: 0,
+    text: '   ',
+    fontSize: 16,
+    fontFamily: 'Inter',
+    fontWeight: '400',
+    fill: '#000000',
+    stroke: null,
+    strokeWidth: 0,
+    opacity: 1,
+    rotation: 0,
+    visible: true,
+    locked: false,
+    layerId: 'l1',
+  };
+  const validBox = makeBox('valid_1', 10, 10);
+  const cleanRes = cleanUpObjects([stray, unpainted, emptyTxt, validBox], {
+    strayPoints: true,
+    unpaintedObjects: true,
+    emptyTextPaths: true,
+  });
+  assert.equal(cleanRes.removedCount, 3);
+  assert.deepEqual(cleanRes.objects.map((o) => o.id), ['valid_1']);
+
+  // 5. Objects on Path (distributes items + repeat mode + tangent rotation)
+  const spine: VectorPath = {
+    id: 'spine_1',
+    type: 'path',
+    name: 'Spine',
+    points: [
+      { x: 0, y: 100 },
+      { x: 200, y: 100 },
+    ],
+    closed: false,
+    fill: null,
+    stroke: '#111827',
+    strokeWidth: 2,
+    opacity: 1,
+    rotation: 0,
+    visible: true,
+    locked: false,
+    layerId: 'l1',
+  };
+  const dot = makeBox('dot_1', 500, 500);
+  const onPathRes = placeObjectsOnPath([spine, dot], ['spine_1', 'dot_1'], {
+    followTangent: true,
+    repeatCount: 5,
+    keepSpine: true,
+  });
+  assert.equal(onPathRes.placedCount, 5);
+  assert.equal(onPathRes.objects.length, 6); // 1 spine + 5 placed dots
+
+  // 6. Select Same Fill & Stroke / Stroke Weight / Opacity & Convert to Shape
+  const s1 = makeBox('s1', 0, 0, '#FF9A00', '#000000', 3, 0.8);
+  const s2 = makeBox('s2', 80, 0, '#FF9A00', '#000000', 5, 0.8);
+  const s3 = makeBox('s3', 160, 0, '#FF9A00', '#FFFFFF', 3, 1);
+  assert.deepEqual(selectSameFillAndStroke([s1, s2, s3], ['s1']), ['s1', 's2']);
+  assert.deepEqual(selectSameStrokeWeight([s1, s2, s3], ['s1']), ['s1', 's3']);
+  assert.deepEqual(selectSameOpacity([s1, s2, s3], ['s1']), ['s1', 's2']);
+
+  const convEll = convertObjectsToTargetShape([s1], ['s1'], 'ellipse');
+  assert.equal(convEll.objects[0].type, 'ellipse');
+  const convRound = convertObjectsToTargetShape(convEll.objects, ['s1'], 'roundedRect', 14);
+  assert.equal(convRound.objects[0].type, 'rect');
+  assert.equal((convRound.objects[0] as any).rx, 14);
 });
 

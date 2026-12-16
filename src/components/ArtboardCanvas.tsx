@@ -225,6 +225,7 @@ interface ArtboardCanvasProps {
   onMakeClippingMask: () => void;
   onReleaseClippingMask: () => void;
   onOffsetPath: (offsetPx: number) => void;
+  onOpenOffsetPath?: () => void;
   onNotify?: (msg: string) => void;
   selectedAnchor: { objectId: string; pointIdx: number } | null;
   onSelectAnchor: (anchor: { objectId: string; pointIdx: number } | null) => void;
@@ -677,6 +678,7 @@ export const ArtboardCanvas: React.FC<ArtboardCanvasProps> = ({
   onMakeClippingMask,
   onReleaseClippingMask,
   onOffsetPath,
+  onOpenOffsetPath,
   onNotify,
   selectedAnchor,
   onSelectAnchor,
@@ -833,7 +835,21 @@ export const ArtboardCanvas: React.FC<ArtboardCanvasProps> = ({
   const [penDraft, setPenDraft] = useState<PenDraftHistoryState>(createEmptyPenDraftState);
   const penPoints = penDraft.points;
   const penDraftRef = useRef(penDraft);
-  penDraftRef.current = penDraft;
+  const updatePenDraft = useCallback(
+    (
+      nextOrUpdater:
+        | PenDraftHistoryState
+        | ((prev: PenDraftHistoryState) => PenDraftHistoryState)
+    ) => {
+      const next =
+        typeof nextOrUpdater === 'function'
+          ? nextOrUpdater(penDraftRef.current)
+          : nextOrUpdater;
+      penDraftRef.current = next;
+      setPenDraft(next);
+    },
+    []
+  );
   const continuingPathIdRef = useRef<string | null>(null);
   const [penCursor, setPenCursor] = useState<{ x: number; y: number } | null>(null);
   const [penModifiers, setPenModifiers] = useState<{ shift: boolean; alt: boolean }>({
@@ -1254,19 +1270,19 @@ export const ArtboardCanvas: React.FC<ArtboardCanvasProps> = ({
       canRedo: () => penDraftRef.current.redoStack.length > 0,
       undo: () => {
         if (penDraftRef.current.undoStack.length === 0) return false;
-        setPenDraft((prev) => undoPenDraft(prev));
+        updatePenDraft((prev) => undoPenDraft(prev));
         return true;
       },
       redo: () => {
         if (penDraftRef.current.redoStack.length === 0) return false;
-        setPenDraft((prev) => redoPenDraft(prev));
+        updatePenDraft((prev) => redoPenDraft(prev));
         return true;
       },
     };
     return () => {
       penHistoryRef.current = null;
     };
-  }, [penHistoryRef]);
+  }, [penHistoryRef, updatePenDraft]);
 
   const finishPenPath = useCallback(
     (closed: boolean, overridePoints?: AnchorPoint[]) => {
@@ -1289,7 +1305,7 @@ export const ArtboardCanvas: React.FC<ArtboardCanvasProps> = ({
               [contId]
             );
             continuingPathIdRef.current = null;
-            setPenDraft(createEmptyPenDraftState());
+            updatePenDraft(createEmptyPenDraftState());
             setPenCursor(null);
             return;
           }
@@ -1312,10 +1328,10 @@ export const ArtboardCanvas: React.FC<ArtboardCanvasProps> = ({
         onCommitObjects([...objects, newPath], [newPath.id]);
       }
       continuingPathIdRef.current = null;
-      setPenDraft(createEmptyPenDraftState());
+      updatePenDraft(createEmptyPenDraftState());
       setPenCursor(null);
     },
-    [activeTool, objects, activeFill, activeStroke, activeStrokeWidth, activeLayerId, onCommitObjects]
+    [activeTool, objects, activeFill, activeStroke, activeStrokeWidth, activeLayerId, onCommitObjects, updatePenDraft]
   );
 
   useEffect(() => {
@@ -1358,11 +1374,11 @@ export const ArtboardCanvas: React.FC<ArtboardCanvasProps> = ({
           } else if (e.key === 'Escape') {
             e.preventDefault();
             continuingPathIdRef.current = null;
-            setPenDraft(createEmptyPenDraftState());
+            updatePenDraft(createEmptyPenDraftState());
             setPenCursor(null);
           } else if ((e.key === 'Backspace' || e.key === 'Delete') && !e.metaKey && !e.ctrlKey) {
             e.preventDefault();
-            setPenDraft((prev) => undoPenDraft(prev));
+            updatePenDraft((prev) => undoPenDraft(prev));
           }
         }
       }
@@ -1377,7 +1393,7 @@ export const ArtboardCanvas: React.FC<ArtboardCanvasProps> = ({
       window.removeEventListener('keydown', onKeyDown, { capture: true });
       window.removeEventListener('keyup', onKeyUp);
     };
-  }, [activeTool, finishPenPath]);
+  }, [activeTool, finishPenPath, updatePenDraft]);
 
   useEffect(() => {
     if (activeTool !== 'pen' && activeTool !== 'curvature') {
@@ -1386,7 +1402,7 @@ export const ArtboardCanvas: React.FC<ArtboardCanvasProps> = ({
         finishPenPath(false, curPts);
       } else if (curPts.length > 0 || penDraftRef.current.redoStack.length > 0) {
         continuingPathIdRef.current = null;
-        setPenDraft(createEmptyPenDraftState());
+        updatePenDraft(createEmptyPenDraftState());
         setPenCursor(null);
       }
     }
@@ -1408,6 +1424,7 @@ export const ArtboardCanvas: React.FC<ArtboardCanvasProps> = ({
   }, [
     activeTool,
     finishPenPath,
+    updatePenDraft,
     blendFirstId,
     hoveredRegionId,
     hoveredLiveFaceId,
@@ -1485,7 +1502,7 @@ export const ArtboardCanvas: React.FC<ArtboardCanvasProps> = ({
 
     if (activeTool === 'pen' || activeTool === 'curvature') {
       const hitRadius = 10 / Math.max(0.1, zoom);
-      const basePoints = cloneAnchorPoints(penPoints);
+      const basePoints = cloneAnchorPoints(penDraftRef.current.points);
 
       // 1. Close loop if clicking first point when path has >= 2 points
       if (basePoints.length >= 2) {
@@ -1513,7 +1530,7 @@ export const ArtboardCanvas: React.FC<ArtboardCanvasProps> = ({
         const last = basePoints[lastIdx];
         if (Math.hypot(pt.x - last.x, pt.y - last.y) <= 8 / Math.max(0.1, zoom)) {
           const retracted = retractLastPenHandleOut(basePoints);
-          setPenDraft((prev) => ({ ...prev, points: retracted }));
+          updatePenDraft((prev) => ({ ...prev, points: retracted }));
           setDrag({
             type: 'penDrag',
             pointIdx: lastIdx,
@@ -1546,7 +1563,7 @@ export const ArtboardCanvas: React.FC<ArtboardCanvasProps> = ({
               : cloneAnchorPoints(openSelected.points);
             continuingPathIdRef.current = openSelected.id;
             const seeded = { points: ordered, undoStack: [[]] as AnchorPoint[][], redoStack: [] };
-            setPenDraft(seeded);
+            updatePenDraft(seeded);
             setDrag({
               type: 'penDrag',
               pointIdx: ordered.length - 1,
@@ -1567,10 +1584,10 @@ export const ArtboardCanvas: React.FC<ArtboardCanvasProps> = ({
           : pt;
       const nextRaw = [...basePoints, { x: placedPt.x, y: placedPt.y, smooth: false }];
       if (activeTool === 'curvature') {
-        setPenDraft((prev) => commitPenDraftPoints(prev, fitCurvatureAnchors(nextRaw, false)));
+        updatePenDraft((prev) => commitPenDraftPoints(prev, fitCurvatureAnchors(nextRaw, false)));
         return;
       }
-      setPenDraft((prev) => ({ ...prev, points: nextRaw }));
+      updatePenDraft((prev) => ({ ...prev, points: nextRaw }));
       setDrag({
         type: 'penDrag',
         pointIdx: nextRaw.length - 1,
@@ -2509,12 +2526,12 @@ export const ArtboardCanvas: React.FC<ArtboardCanvasProps> = ({
     }
 
     if (drag.type === 'penDrag') {
-      const anchor = penPoints[drag.pointIdx];
+      const anchor = penDraftRef.current.points[drag.pointIdx];
       if (!anchor) return;
       if (spacePressed && !drag.isClosingFirst) {
         const dxShift = pt.x - drag.lastPt.x;
         const dyShift = pt.y - drag.lastPt.y;
-        setPenDraft((prev) => ({
+        updatePenDraft((prev) => ({
           ...prev,
           points: prev.points.map((p, idx) =>
             idx === drag.pointIdx ? { ...p, x: round2(p.x + dxShift), y: round2(p.y + dyShift) } : p
@@ -2530,7 +2547,7 @@ export const ArtboardCanvas: React.FC<ArtboardCanvasProps> = ({
         dragThreshold: 2.5 / Math.max(0.2, zoom),
       });
       if (nextAnchor.handleOut || nextAnchor.handleIn) {
-        setPenDraft((prev) => ({
+        updatePenDraft((prev) => ({
           ...prev,
           points: prev.points.map((p, idx) => (idx === drag.pointIdx ? nextAnchor : p)),
         }));
@@ -3902,16 +3919,16 @@ export const ArtboardCanvas: React.FC<ArtboardCanvasProps> = ({
         const hadOut = Boolean(drag.basePoints[drag.pointIdx]?.handleOut);
         if (!drag.didDrag && !hadOut) {
           // Clicking a corner last anchor without dragging does not duplicate it
-          setPenDraft((prev) => ({ ...prev, points: drag.basePoints }));
+          updatePenDraft((prev) => ({ ...prev, points: drag.basePoints }));
         } else {
-          setPenDraft((prev) => ({
+          updatePenDraft((prev) => ({
             points: cloneAnchorPoints(latestPts),
             undoStack: [...prev.undoStack, cloneAnchorPoints(drag.basePoints)],
             redoStack: [],
           }));
         }
       } else {
-        setPenDraft((prev) => ({
+        updatePenDraft((prev) => ({
           points: cloneAnchorPoints(latestPts),
           undoStack: [...prev.undoStack, cloneAnchorPoints(drag.basePoints)],
           redoStack: [],
@@ -8728,8 +8745,10 @@ export const ArtboardCanvas: React.FC<ArtboardCanvasProps> = ({
               caretColor: 'transparent',
               fontSize: Math.max(12, Math.min(36, tObj.fontSize * zoom)),
               fontFamily: tObj.fontFamily,
+              userSelect: 'text',
+              WebkitUserSelect: 'text',
             }}
-            className="absolute z-40 focus:outline-none"
+            className="absolute z-40 focus:outline-none select-text"
           />
         );
       })()}
@@ -8872,12 +8891,12 @@ export const ArtboardCanvas: React.FC<ArtboardCanvasProps> = ({
               {selectedIds.length === 1 && !expandInfo.hasText && !expandInfo.canExpand && (
                 <button
                   type="button"
-                  title="Offset Path (+12 px)"
-                  onClick={() => onOffsetPath(12)}
+                  title="Offset Path... (Object → Path → Offset Path)"
+                  onClick={() => (onOpenOffsetPath ? onOpenOffsetPath() : onOffsetPath(12))}
                   className="px-1.5 py-1 rounded hover:bg-[#323232] flex items-center gap-1 whitespace-nowrap"
                 >
                   <Layers className="w-3.5 h-3.5 text-[#A78BFA]" />
-                  <span>Offset</span>
+                  <span>Offset...</span>
                 </button>
               )}
               <button
@@ -9273,16 +9292,17 @@ export const ArtboardCanvas: React.FC<ArtboardCanvasProps> = ({
                   Lepas Clipping Mask (Ctrl+Alt+7)
                 </button>
               )}
-              {selectedIds.length === 1 && (
+              {selectedIds.length >= 1 && (
                 <button
                   type="button"
                   onClick={() => {
                     setContextMenu(null);
-                    onOffsetPath(12);
+                    if (onOpenOffsetPath) onOpenOffsetPath();
+                    else onOffsetPath(12);
                   }}
                   className="w-full px-3 py-1.5 text-left hover:bg-[#2680EB] hover:text-white"
                 >
-                  Offset Path (+12 px)
+                  Offset Path...
                 </button>
               )}
               <div className="my-1 border-t border-[#454545]" />

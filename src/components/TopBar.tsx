@@ -29,6 +29,7 @@ import type { DistributeMode } from '../vector/precisionTools';
 import { ILLUSTRATOR_FONT_SIZE_PRESETS, TextCharacterPatch } from '../vector/typography';
 import { WORKSPACE_PRESETS, WorkspacePresetId } from './WorkspaceModals';
 import { BrandLogo } from './BrandLogo';
+import type { FloatingPanelId, FloatingPanelsMap } from '../vector/windowPanels';
 
 interface TopBarProps {
   title: string;
@@ -63,6 +64,7 @@ interface TopBarProps {
   onMakeClippingMask: () => void;
   onReleaseClippingMask: () => void;
   onOffsetPath: (offsetPx: number) => void;
+  onOpenOffsetPath?: (mode?: 'path' | 'effect', preset?: 'offset' | 'silhouette') => void;
   hasCompoundPath: boolean;
   onMakeCompoundPath: () => void;
   onReleaseCompoundPath: () => void;
@@ -181,8 +183,8 @@ interface TopBarProps {
   onOpenRotateModal?: () => void;
   onOpenTransformDialog?: (kind: 'move' | 'scale' | 'reflect' | 'shear') => void;
   onOpenGlyphsModal?: () => void;
-  floatingPanels?: { navigator: boolean; history: boolean; appearance: boolean; pathfinder?: boolean };
-  onToggleFloatingPanel?: (panel: 'navigator' | 'history' | 'appearance' | 'pathfinder') => void;
+  floatingPanels?: Partial<FloatingPanelsMap>;
+  onToggleFloatingPanel?: (panel: FloatingPanelId) => void;
   onSaveDocument?: () => void;
   onQuickExportPng?: () => void;
   onCloseActiveDoc?: () => void;
@@ -206,6 +208,19 @@ interface TopBarProps {
   onSelectDoc?: (id: string) => void;
   smartGuides?: boolean;
   onToggleSmartGuides?: () => void;
+  onPasteInFront?: () => void;
+  onPasteInBack?: () => void;
+  onOpenSimplifyModal?: () => void;
+  onOpenAverageModal?: () => void;
+  onOpenSplitGridModal?: () => void;
+  onOpenObjectsOnPathModal?: () => void;
+  onOpenCleanUpModal?: () => void;
+  onSelectSameFillAndStroke?: () => void;
+  onSelectSameStrokeWeight?: () => void;
+  onSelectSameOpacity?: () => void;
+  onApplyLastEffect?: () => void;
+  lastEffectLabel?: string | null;
+  onConvertToTargetShape?: (shape: 'rect' | 'roundedRect' | 'ellipse') => void;
 }
 
 type MenuKey =
@@ -404,6 +419,7 @@ export const TopBar: React.FC<TopBarProps> = ({
   onMakeClippingMask,
   onReleaseClippingMask,
   onOffsetPath,
+  onOpenOffsetPath,
   hasCompoundPath,
   onMakeCompoundPath,
   onReleaseCompoundPath,
@@ -547,6 +563,19 @@ export const TopBar: React.FC<TopBarProps> = ({
   onSelectDoc,
   smartGuides = true,
   onToggleSmartGuides,
+  onPasteInFront,
+  onPasteInBack,
+  onOpenSimplifyModal,
+  onOpenAverageModal,
+  onOpenSplitGridModal,
+  onOpenObjectsOnPathModal,
+  onOpenCleanUpModal,
+  onSelectSameFillAndStroke,
+  onSelectSameStrokeWeight,
+  onSelectSameOpacity,
+  onApplyLastEffect,
+  lastEffectLabel = null,
+  onConvertToTargetShape,
 }) => {
   const [openMenu, setOpenMenu] = useState<MenuKey>(null);
   const [editingTitle, setEditingTitle] = useState(false);
@@ -723,8 +752,8 @@ export const TopBar: React.FC<TopBarProps> = ({
                 <MenuItem label="Cut" shortcut="Ctrl+X" disabled={!hasSelection} onClick={() => { setOpenMenu(null); onCutSelected(); }} />
                 <MenuItem label="Copy" shortcut="Ctrl+C" disabled={!hasSelection} onClick={() => { setOpenMenu(null); onCopySelected(); }} />
                 <MenuItem label="Paste" shortcut="Ctrl+V" disabled={!canPaste} onClick={() => { setOpenMenu(null); onPaste(); }} />
-                <MenuItem label="Paste in Front" shortcut="Ctrl+F" disabled={!canPaste} onClick={() => { setOpenMenu(null); (onPasteInPlace ?? onPaste)(); }} />
-                <MenuItem label="Paste in Back" shortcut="Ctrl+B" disabled={!canPaste} onClick={() => { setOpenMenu(null); (onPasteInPlace ?? onPaste)(); }} />
+                <MenuItem label="Paste in Front" shortcut="Ctrl+F" disabled={!canPaste} onClick={() => { setOpenMenu(null); (onPasteInFront ?? onPasteInPlace ?? onPaste)(); }} />
+                <MenuItem label="Paste in Back" shortcut="Ctrl+B" disabled={!canPaste} onClick={() => { setOpenMenu(null); (onPasteInBack ?? onPasteInPlace ?? onPaste)(); }} />
                 <MenuItem label="Paste in Place" shortcut="Shift+Ctrl+V" disabled={!canPaste} onClick={() => { setOpenMenu(null); (onPasteInPlace ?? onPaste)(); }} />
                 <MenuItem label="Duplicate" shortcut="Ctrl+D" disabled={!hasSelection} onClick={() => { setOpenMenu(null); onDuplicateSelected(); }} />
                 <MenuItem label="Clear" shortcut="Del" disabled={!hasSelection} onClick={() => { setOpenMenu(null); onDeleteSelected(); }} />
@@ -817,9 +846,15 @@ export const TopBar: React.FC<TopBarProps> = ({
                 <MenuSep />
                 <SubMenu label="Path">
                   <MenuItem label="Join" shortcut="Ctrl+J" disabled={!hasSelection} onClick={() => { setOpenMenu(null); onJoinPaths(); }} />
+                  <MenuItem label="Average..." shortcut="Alt+Ctrl+J" disabled={!hasSelection} onClick={() => { setOpenMenu(null); (onOpenAverageModal ?? onSimplifyPath)(); }} />
                   <MenuItem label="Outline Stroke" disabled={!hasSelection} onClick={() => { setOpenMenu(null); onOutlineStroke(); }} />
-                  <MenuItem label="Offset Path (+12 px)" disabled={!hasSelection} onClick={() => { setOpenMenu(null); onOffsetPath(12); }} />
-                  <MenuItem label="Simplify..." disabled={!hasSelection} onClick={() => { setOpenMenu(null); onSimplifyPath(); }} />
+                  <MenuItem label="Offset Path..." disabled={!hasSelection} onClick={() => { setOpenMenu(null); if (onOpenOffsetPath) onOpenOffsetPath('path', 'offset'); else onOffsetPath(12); }} />
+                  <MenuItem label="Outer Outline (1 Siluet)..." disabled={!hasSelection} onClick={() => { setOpenMenu(null); onOpenOffsetPath?.('path', 'silhouette'); }} />
+                  <MenuItem label="Simplify..." disabled={!hasSelection} onClick={() => { setOpenMenu(null); (onOpenSimplifyModal ?? onSimplifyPath)(); }} />
+                  <MenuItem label="Split Into Grid..." disabled={!hasSelection} onClick={() => { setOpenMenu(null); onOpenSplitGridModal?.(); }} />
+                  <MenuItem label="Objects on Path..." disabled={!canClippingMask} onClick={() => { setOpenMenu(null); onOpenObjectsOnPathModal?.(); }} />
+                  <MenuItem label="Clean Up..." onClick={() => { setOpenMenu(null); onOpenCleanUpModal?.(); }} />
+                  <MenuSep />
                   <MenuItem label="Reverse Path Direction" disabled={!hasSelection} onClick={() => { setOpenMenu(null); onReversePath(); }} />
                   <MenuItem label="Close / Open Path" disabled={!hasSelection} onClick={() => { setOpenMenu(null); onToggleCloseOpenPath(); }} />
                   <MenuSep />
@@ -961,8 +996,11 @@ export const TopBar: React.FC<TopBarProps> = ({
                 <MenuItem label="Inverse" onClick={() => { setOpenMenu(null); onInvertSelection?.(); }} />
                 <MenuSep />
                 <SubMenu label="Same" disabled={!hasSelection}>
+                  <MenuItem label="Fill & Stroke" onClick={() => { setOpenMenu(null); (onSelectSameFillAndStroke ?? onSelectSameFill)?.(); }} />
                   <MenuItem label="Fill Color" onClick={() => { setOpenMenu(null); onSelectSameFill?.(); }} />
                   <MenuItem label="Stroke Color" onClick={() => { setOpenMenu(null); onSelectSameStroke?.(); }} />
+                  <MenuItem label="Stroke Weight" onClick={() => { setOpenMenu(null); onSelectSameStrokeWeight?.(); }} />
+                  <MenuItem label="Opacity" onClick={() => { setOpenMenu(null); onSelectSameOpacity?.(); }} />
                 </SubMenu>
                 <SubMenu label="Object">
                   <MenuItem label="All Text Objects" onClick={() => { setOpenMenu(null); onSelectAllText?.(); }} />
@@ -988,7 +1026,12 @@ export const TopBar: React.FC<TopBarProps> = ({
             </button>
             {openMenu === 'effect' && (
               <div className="absolute left-0 top-full mt-0.5 w-60 bg-[#F4F4F4] border border-[#BFBFBF] rounded-[2px] shadow-[0_8px_24px_rgba(0,0,0,0.4)] py-1 z-50">
-                <MenuItem label="Apply Last Effect" shortcut="Shift+Ctrl+E" disabled={!hasSelection} onClick={() => { setOpenMenu(null); onQuickDropShadow?.(); }} />
+                <MenuItem
+                  label={lastEffectLabel ? `Apply ${lastEffectLabel}` : 'Apply Last Effect'}
+                  shortcut="Shift+Ctrl+E"
+                  disabled={!hasSelection}
+                  onClick={() => { setOpenMenu(null); (onApplyLastEffect ?? onQuickDropShadow)?.(); }}
+                />
                 <MenuItem label="Clear All Effects" disabled={!hasSelection} onClick={() => { setOpenMenu(null); onClearEffects?.(); }} />
                 <MenuSep />
                 <MenuItem label="Document Raster Effects Settings..." onClick={() => { setOpenMenu(null); onOpenPrintSetup?.('setup'); }} />
@@ -998,6 +1041,10 @@ export const TopBar: React.FC<TopBarProps> = ({
                   <MenuItem label="Extrude & Bevel..." onClick={() => { setOpenMenu(null); onToggle3DExtrude?.(); }} />
                 </SubMenu>
                 <SubMenu label="Convert to Shape" disabled={!hasSelection}>
+                  <MenuItem label="Rectangle..." onClick={() => { setOpenMenu(null); onConvertToTargetShape?.('rect'); }} />
+                  <MenuItem label="Rounded Rectangle..." onClick={() => { setOpenMenu(null); onConvertToTargetShape?.('roundedRect'); }} />
+                  <MenuItem label="Ellipse..." onClick={() => { setOpenMenu(null); onConvertToTargetShape?.('ellipse'); }} />
+                  <MenuSep />
                   <MenuItem label="Convert to Bezier Path" onClick={() => { setOpenMenu(null); onConvertToPath(); }} />
                 </SubMenu>
                 <MenuItem label="Crop Marks" disabled={!hasSelection} onClick={() => { setOpenMenu(null); onGenerateContour?.('outward', 3, 8); }} />
@@ -1008,7 +1055,7 @@ export const TopBar: React.FC<TopBarProps> = ({
                   <MenuItem label="Repeat (Radial / Grid / Mirror)" disabled={!hasSelection} onClick={() => { setOpenMenu(null); onToggleLiveRepeater?.(); }} />
                 </SubMenu>
                 <SubMenu label="Path" disabled={!hasSelection}>
-                  <MenuItem label="Offset Path (+12 px)" onClick={() => { setOpenMenu(null); onOffsetPath(12); }} />
+                  <MenuItem label="Offset Path..." onClick={() => { setOpenMenu(null); if (onOpenOffsetPath) onOpenOffsetPath('effect'); else onOffsetPath(12); }} />
                   <MenuItem label="Outline Stroke" onClick={() => { setOpenMenu(null); onOutlineStroke(); }} />
                 </SubMenu>
                 <SubMenu label="Pathfinder" disabled={!canClippingMask}>
@@ -1137,18 +1184,18 @@ export const TopBar: React.FC<TopBarProps> = ({
                 </SubMenu>
                 <MenuSep />
                 <MenuItem label="Actions" onClick={() => { setOpenMenu(null); onOpenMacroModal?.(); }} />
-                <MenuItem label="Align" shortcut="Shift+F7" onClick={() => { setOpenMenu(null); onFocusInspectorTab?.('properties'); }} />
+                <MenuItem label="Align" shortcut="Shift+F7" checked={Boolean(floatingPanels?.align)} onClick={() => { setOpenMenu(null); onToggleFloatingPanel?.('align'); }} />
                 <MenuItem label="Appearance" shortcut="Shift+F6" checked={Boolean(floatingPanels?.appearance)} onClick={() => { setOpenMenu(null); onToggleFloatingPanel?.('appearance'); }} />
-                <MenuItem label="Artboards" onClick={() => { setOpenMenu(null); onFocusInspectorTab?.('properties'); }} />
+                <MenuItem label="Artboards" onClick={() => { setOpenMenu(null); onDeselectAll?.(); onFocusInspectorTab?.('properties'); }} />
                 <MenuItem label="Asset Export" onClick={() => { setOpenMenu(null); onOpenExportModal(); }} />
-                <MenuItem label="Brushes" shortcut="F5" onClick={() => { setOpenMenu(null); onSelectTool('brush'); }} />
-                <MenuItem label="Color" shortcut="F6" onClick={() => { setOpenMenu(null); onFocusInspectorTab?.('swatches'); }} />
-                <MenuItem label="Color Guide / Themes" shortcut="Shift+F3" onClick={() => { setOpenMenu(null); onFocusInspectorTab?.('swatches'); }} />
-                <MenuItem label="Gradient" shortcut="Ctrl+F9" onClick={() => { setOpenMenu(null); onSelectTool('gradient'); }} />
-                <MenuItem label="Graphic Styles" shortcut="Shift+F5" onClick={() => { setOpenMenu(null); onFocusInspectorTab?.('assets'); }} />
+                <MenuItem label="Brushes" shortcut="F5" checked={Boolean(floatingPanels?.brushes)} onClick={() => { setOpenMenu(null); onToggleFloatingPanel?.('brushes'); }} />
+                <MenuItem label="Color" shortcut="F6" checked={Boolean(floatingPanels?.color)} onClick={() => { setOpenMenu(null); onToggleFloatingPanel?.('color'); }} />
+                <MenuItem label="Color Guide / Themes" shortcut="Shift+F3" checked={Boolean(floatingPanels?.colorGuide)} onClick={() => { setOpenMenu(null); onToggleFloatingPanel?.('colorGuide'); }} />
+                <MenuItem label="Gradient" shortcut="Ctrl+F9" checked={Boolean(floatingPanels?.gradient)} onClick={() => { setOpenMenu(null); onToggleFloatingPanel?.('gradient'); }} />
+                <MenuItem label="Graphic Styles" shortcut="Shift+F5" checked={Boolean(floatingPanels?.graphicStyles)} onClick={() => { setOpenMenu(null); onToggleFloatingPanel?.('graphicStyles'); }} />
                 <MenuItem label="History" checked={Boolean(floatingPanels?.history)} onClick={() => { setOpenMenu(null); onToggleFloatingPanel?.('history'); }} />
                 <MenuItem label="Image Trace" onClick={() => { setOpenMenu(null); onOpenImageTrace?.(); }} />
-                <MenuItem label="Info" shortcut="Ctrl+F8" onClick={() => { setOpenMenu(null); onFocusInspectorTab?.('properties'); }} />
+                <MenuItem label="Info" shortcut="Ctrl+F8" checked={Boolean(floatingPanels?.transform)} onClick={() => { setOpenMenu(null); onToggleFloatingPanel?.('transform'); }} />
                 <MenuItem label="Layers" shortcut="F7" onClick={() => { setOpenMenu(null); onFocusInspectorTab?.('layers'); }} />
                 <MenuItem label="Libraries" onClick={() => { setOpenMenu(null); onFocusInspectorTab?.('assets'); }} />
                 <MenuItem label="Magic Wand" onClick={() => { setOpenMenu(null); onSelectTool('magicWand'); }} />
@@ -1157,22 +1204,22 @@ export const TopBar: React.FC<TopBarProps> = ({
                 <MenuItem label="Pattern Options" onClick={() => { setOpenMenu(null); onOpenPatternMaker?.(); }} />
                 <MenuItem label="Properties" checked={!inspectorCollapsed} onClick={() => { setOpenMenu(null); onFocusInspectorTab?.('properties'); }} />
                 <MenuItem label="Separations Preview" checked={separationsEnabled} onClick={() => { setOpenMenu(null); onToggleSeparations?.(); }} />
-                <MenuItem label="Stroke" shortcut="Ctrl+F10" onClick={() => { setOpenMenu(null); onFocusInspectorTab?.('properties'); }} />
+                <MenuItem label="Stroke" shortcut="Ctrl+F10" checked={Boolean(floatingPanels?.stroke)} onClick={() => { setOpenMenu(null); onToggleFloatingPanel?.('stroke'); }} />
                 <MenuItem label="Swatches" onClick={() => { setOpenMenu(null); onFocusInspectorTab?.('swatches'); }} />
                 <MenuItem label="Symbols" shortcut="Shift+Ctrl+F11" onClick={() => { setOpenMenu(null); onFocusInspectorTab?.('assets'); }} />
-                <MenuItem label="Transform" shortcut="Shift+F8" onClick={() => { setOpenMenu(null); onFocusInspectorTab?.('properties'); }} />
+                <MenuItem label="Transform" shortcut="Shift+F8" checked={Boolean(floatingPanels?.transform)} onClick={() => { setOpenMenu(null); onToggleFloatingPanel?.('transform'); }} />
                 <SubMenu label="Type">
                   <MenuItem label="Character & Font Manager" shortcut="Ctrl+T" onClick={() => { setOpenMenu(null); onOpenFontManager(); }} />
                   <MenuItem label="Glyphs" shortcut="Alt+Shift+F11" onClick={() => { setOpenMenu(null); onOpenGlyphsModal?.(); }} />
                 </SubMenu>
                 <MenuSep />
                 <SubMenu label="Brush Libraries">
-                  <MenuItem label="Artistic & Calligraphy" onClick={() => { setOpenMenu(null); onSelectTool('brush'); onFocusInspectorTab?.('properties'); }} />
-                  <MenuItem label="Pattern & Scatter Brushes" onClick={() => { setOpenMenu(null); onSelectTool('brush'); onFocusInspectorTab?.('properties'); }} />
+                  <MenuItem label="Artistic & Calligraphy" onClick={() => { setOpenMenu(null); onSelectTool('brush'); onToggleFloatingPanel?.('brushes'); }} />
+                  <MenuItem label="Pattern & Scatter Brushes" onClick={() => { setOpenMenu(null); onSelectTool('brush'); onToggleFloatingPanel?.('brushes'); }} />
                 </SubMenu>
                 <SubMenu label="Graphic Style Libraries">
                   {['3D Effects', 'Artistic Effects', 'Buttons and Rollovers', 'Illuminate Styles', 'Neon Effects', 'Textures', 'Type Effects'].map((gs) => (
-                    <MenuItem key={gs} label={gs} onClick={() => { setOpenMenu(null); onFocusInspectorTab?.('assets'); }} />
+                    <MenuItem key={gs} label={gs} onClick={() => { setOpenMenu(null); onToggleFloatingPanel?.('graphicStyles'); }} />
                   ))}
                 </SubMenu>
                 <SubMenu label="Swatch Libraries">
