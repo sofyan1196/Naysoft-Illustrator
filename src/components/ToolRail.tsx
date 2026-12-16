@@ -4,6 +4,8 @@ import {
   AlignJustify,
   Blend,
   Brush,
+  ChevronsLeft,
+  ChevronsRight,
   Circle,
   Combine,
   Crop,
@@ -14,7 +16,9 @@ import {
   Lasso,
   Layers2,
   LayoutGrid,
+  Maximize,
   Minus,
+  MoreHorizontal,
   MoveHorizontal,
   PaintBucket,
   Paintbrush,
@@ -198,6 +202,12 @@ interface ToolRailProps {
   onClearActiveColor: () => void;
   hiddenTools?: ToolId[];
   onDoubleClickTool?: (tool: ToolId) => void;
+  drawMode?: 'normal' | 'behind';
+  onToggleDrawMode?: () => void;
+  onToggleScreenMode?: () => void;
+  onApplySolidColor?: () => void;
+  onApplyGradientColor?: () => void;
+  onOpenToolbarSettings?: () => void;
 }
 
 interface ToolDef {
@@ -682,6 +692,7 @@ const EXPANDED_GROUPS: Array<{ title: string; tools: ToolId[] }> = [
 ];
 
 const TOOLBAR_MODE_KEY = 'vektorai_toolrail_mode';
+const TOOLBAR_COLS_KEY = 'vektorai_toolrail_cols';
 
 export const ToolRail: React.FC<ToolRailProps> = ({
   activeTool,
@@ -695,6 +706,12 @@ export const ToolRail: React.FC<ToolRailProps> = ({
   onClearActiveColor,
   hiddenTools = [],
   onDoubleClickTool,
+  drawMode = 'normal',
+  onToggleDrawMode,
+  onToggleScreenMode,
+  onApplySolidColor,
+  onApplyGradientColor,
+  onOpenToolbarSettings,
 }) => {
   const hiddenSet = useMemo(() => new Set(hiddenTools), [hiddenTools]);
   const [layoutMode, setLayoutMode] = useState<'grouped' | 'all'>(() => {
@@ -703,6 +720,14 @@ export const ToolRail: React.FC<ToolRailProps> = ({
       return saved === 'all' ? 'all' : 'grouped';
     } catch {
       return 'grouped';
+    }
+  });
+  const [cols, setCols] = useState<1 | 2>(() => {
+    try {
+      const saved = localStorage.getItem(TOOLBAR_COLS_KEY);
+      return saved === '1' ? 1 : 2;
+    } catch {
+      return 2;
     }
   });
 
@@ -747,6 +772,14 @@ export const ToolRail: React.FC<ToolRailProps> = ({
       // ignore storage errors
     }
   }, [layoutMode]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(TOOLBAR_COLS_KEY, String(cols));
+    } catch {
+      // ignore storage errors
+    }
+  }, [cols]);
 
   useEffect(() => {
     if (!flyout) return;
@@ -832,34 +865,56 @@ export const ToolRail: React.FC<ToolRailProps> = ({
     <aside
       data-tour="toolrail"
       aria-label="Alat Menggambar Vektor"
-      className="w-12 sm:w-[70px] bg-[#1C1D21] border-r border-[#32353D] flex flex-col items-center shrink-0 select-none z-30 h-full overflow-hidden"
+      className={`${
+        cols === 1 ? 'w-10' : 'w-10 sm:w-[64px]'
+      } bg-[#1E1E1E] border-r border-[#454545] flex flex-col items-center shrink-0 select-none z-30 h-full overflow-hidden transition-[width] duration-150`}
     >
-      {/* Top Toolbar Header: Mode Toggle (Ai Grouped vs All) */}
-      <div className="w-full px-1.5 pt-1.5 pb-1 border-b border-[#2A2D34] flex items-center justify-center shrink-0">
+      {/* Top Toolbar Handle: Illustrator 1-Col / 2-Col Collapse (« / ») + View All Toggle */}
+      <div className="w-full px-1 py-1 border-b border-[#383838] flex items-center justify-between gap-0.5 shrink-0">
+        <button
+          type="button"
+          onClick={() => {
+            setFlyout(null);
+            setCols((c) => (c === 2 ? 1 : 2));
+          }}
+          aria-label={cols === 2 ? 'Ciutkan Toolbar 1 Kolom' : 'Lebarkan Toolbar 2 Kolom'}
+          title={cols === 2 ? 'Toolbar 1 Kolom («)' : 'Toolbar 2 Kolom (»)'}
+          className="hidden sm:flex h-5 flex-1 rounded items-center justify-center text-[#A0A0A0] hover:text-[#F2F2F2] hover:bg-[#323232] transition-colors"
+        >
+          {cols === 2 ? (
+            <ChevronsLeft className="w-3.5 h-3.5" />
+          ) : (
+            <ChevronsRight className="w-3.5 h-3.5" />
+          )}
+        </button>
         <button
           type="button"
           onClick={() => {
             setFlyout(null);
             setLayoutMode((prev) => (prev === 'grouped' ? 'all' : 'grouped'));
           }}
+          aria-label={layoutMode === 'grouped' ? 'Tampilkan Semua Alat' : 'Mode Grup Flyout Ai'}
           title={
             layoutMode === 'grouped'
-              ? 'Mode Toolbar Grup Ai (Klik untuk lihat semua 50 ikon sekaligus)'
+              ? 'Mode Grup Flyout Ai (Klik untuk tampilkan seluruh alat sekaligus)'
               : 'Mode Semua Alat (Klik untuk kembali ke Grup Flyout Ai)'
           }
-          className="w-full h-5 rounded text-[9px] font-medium tracking-wide uppercase flex items-center justify-center gap-1 text-[#A0A0A0] hover:text-[#F2F2F2] hover:bg-[#323232] transition-colors"
+          className={`h-5 w-5 rounded flex items-center justify-center transition-colors shrink-0 ${
+            layoutMode === 'all'
+              ? 'bg-[#2680EB]/25 text-[#60A5FA]'
+              : 'text-[#A0A0A0] hover:text-[#F2F2F2] hover:bg-[#323232]'
+          }`}
         >
-          <LayoutGrid className="w-2.5 h-2.5 shrink-0" />
-          <span className="hidden sm:inline">{layoutMode === 'grouped' ? 'Grup Ai' : 'Semua'}</span>
+          <LayoutGrid className="w-3 h-3" />
         </button>
       </div>
 
       {/* Scrollable Tool Grid */}
-      <div className="w-full flex-1 min-h-0 overflow-y-auto px-1.5 py-2 space-y-2">
+      <div className="w-full flex-1 min-h-0 overflow-y-auto px-1 py-1.5 space-y-1.5">
         {layoutMode === 'grouped'
           ? groupedSections.map((section, sIdx) => (
-              <div key={`sec-${sIdx}`} className={sIdx > 0 ? 'pt-1.5 border-t border-[#2A2D34]' : ''}>
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-1">
+              <div key={`sec-${sIdx}`} className={sIdx > 0 ? 'pt-1.5 border-t border-[#323232]' : ''}>
+                <div className={`grid gap-0.5 ${cols === 1 ? 'grid-cols-1' : 'grid-cols-1 sm:grid-cols-2'}`}>
                   {section.map((slot) => {
                     const tool = TOOL_DEFS[slot.primary];
                     const isActive = slot.tools.includes(activeTool);
@@ -903,10 +958,10 @@ export const ToolRail: React.FC<ToolRailProps> = ({
                             clearHoverCard();
                           }}
                           onMouseEnter={(e) => scheduleHoverCard(tool, e.currentTarget)}
-                          className={`w-full h-7 rounded flex items-center justify-center relative transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2680EB] ${
+                          className={`w-full h-[26px] rounded-[3px] flex items-center justify-center relative transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2680EB] ${
                             isActive
-                              ? 'bg-[#FF9A00] text-[#1E1E1E] shadow-sm'
-                              : 'text-[#A0A0A0] hover:bg-[#323232] hover:text-[#F2F2F2]'
+                              ? 'bg-[#121212] text-white shadow-inner ring-1 ring-[#FF9A00]/80'
+                              : 'text-[#B5B5B5] hover:bg-[#323232] hover:text-[#F2F2F2]'
                           }`}
                         >
                           {tool.icon}
@@ -926,7 +981,7 @@ export const ToolRail: React.FC<ToolRailProps> = ({
                                   }
                                 }
                               }}
-                              className="absolute bottom-0.5 right-0.5 w-2 h-2 flex items-end justify-end opacity-80 hover:opacity-100"
+                              className="absolute bottom-[1px] right-[1px] w-2 h-2 flex items-end justify-end opacity-75 hover:opacity-100"
                             >
                               <svg viewBox="0 0 6 6" className="w-1.5 h-1.5 fill-current" aria-hidden="true">
                                 <polygon points="6,1 6,6 1,6" />
@@ -946,11 +1001,13 @@ export const ToolRail: React.FC<ToolRailProps> = ({
                 .map((id) => TOOL_DEFS[id]);
               if (visibleItems.length === 0) return null;
               return (
-                <div key={grp.title} className={gIdx > 0 ? 'pt-1.5 border-t border-[#2A2D34]' : ''}>
-                  <div className="hidden sm:block text-[8px] uppercase tracking-wider text-[#6B7280] text-center mb-1 truncate">
-                    {grp.title}
-                  </div>
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-1">
+                <div key={grp.title} className={gIdx > 0 ? 'pt-1.5 border-t border-[#323232]' : ''}>
+                  {cols === 2 && (
+                    <div className="hidden sm:block text-[8px] uppercase tracking-wider text-[#7A7A7A] text-center mb-1 truncate">
+                      {grp.title}
+                    </div>
+                  )}
+                  <div className={`grid gap-0.5 ${cols === 1 ? 'grid-cols-1' : 'grid-cols-1 sm:grid-cols-2'}`}>
                     {visibleItems.map((tool) => {
                       const isActive = activeTool === tool.id;
                       return (
@@ -964,10 +1021,10 @@ export const ToolRail: React.FC<ToolRailProps> = ({
                           onDoubleClick={() => onDoubleClickTool?.(tool.id)}
                           onMouseEnter={(e) => scheduleHoverCard(tool, e.currentTarget)}
                           onMouseLeave={clearHoverCard}
-                          className={`h-7 rounded flex items-center justify-center transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2680EB] ${
+                          className={`h-[26px] rounded-[3px] flex items-center justify-center transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2680EB] ${
                             isActive
-                              ? 'bg-[#FF9A00] text-[#1E1E1E] shadow-sm'
-                              : 'text-[#A0A0A0] hover:bg-[#323232] hover:text-[#F2F2F2]'
+                              ? 'bg-[#121212] text-white shadow-inner ring-1 ring-[#FF9A00]/80'
+                              : 'text-[#B5B5B5] hover:bg-[#323232] hover:text-[#F2F2F2]'
                           }`}
                         >
                           {tool.icon}
@@ -978,18 +1035,64 @@ export const ToolRail: React.FC<ToolRailProps> = ({
                 </div>
               );
             })}
+
+        {/* Edit Toolbar (...) Illustrator Button */}
+        {onOpenToolbarSettings && (
+          <div className="pt-1 border-t border-[#323232] flex justify-center">
+            <button
+              type="button"
+              aria-label="Edit Toolbar (...)"
+              title="Edit Toolbar — Tampilkan/Sembunyikan Alat (...)"
+              onClick={onOpenToolbarSettings}
+              className="w-full h-5 rounded-[3px] flex items-center justify-center text-[#A0A0A0] hover:text-[#F2F2F2] hover:bg-[#323232] transition-colors"
+            >
+              <MoreHorizontal className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        )}
       </div>
 
-      {/* Pinned Classic Illustrator Fill / Stroke Box + Swap / Default / None */}
-      <div className="toolrail-color-footer flex flex-col items-center gap-2 py-2.5 border-t border-[#454545] w-full px-1.5 shrink-0 bg-[#202020]">
+      {/* Pinned Classic Illustrator Fill / Stroke Box + Color/Gradient/None + Draw Mode + Screen Mode */}
+      <div className="toolrail-color-footer flex flex-col items-center gap-1.5 py-2 border-t border-[#454545] w-full px-1 shrink-0 bg-[#202020]">
+        {/* Classic Fill / Stroke Square with Top-Right Swap & Bottom-Left Default */}
         <div className="relative w-9 h-9">
+          {/* Swap Fill & Stroke (Top-Right corner like Illustrator) */}
+          <button
+            type="button"
+            aria-label="Tukar Fill dan Stroke"
+            title="Tukar Fill & Stroke (Shift+X)"
+            onClick={onSwapFillStroke}
+            className="absolute -top-0.5 -right-0.5 w-3.5 h-3.5 rounded-[2px] flex items-center justify-center text-[#A0A0A0] hover:text-[#F2F2F2] hover:bg-[#323232] transition-colors z-20"
+          >
+            <svg viewBox="0 0 14 14" className="w-3 h-3" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+              <path d="M4.2 3.2H9.6C10.5 3.2 11 3.7 11 4.6V9.8" />
+              <polyline points="5.9,1.6 3.8,3.2 5.9,4.8" />
+              <polyline points="9.4,8.1 11,10.2 12.6,8.1" />
+            </svg>
+          </button>
+
+          {/* Default Fill/Stroke (Bottom-Left corner like Illustrator) */}
+          <button
+            type="button"
+            aria-label="Reset Warna Default"
+            title="Default Fill Putih & Stroke Hitam (D)"
+            onClick={onResetColors}
+            className="absolute -bottom-0.5 -left-0.5 w-3.5 h-3.5 rounded-[2px] flex items-center justify-center hover:bg-[#323232] transition-colors z-20"
+          >
+            <svg viewBox="0 0 16 16" className="w-3 h-3" aria-hidden="true">
+              <rect x="6" y="6" width="8" height="8" rx="0.8" fill="none" stroke="#111111" strokeWidth="2.2" />
+              <rect x="6" y="6" width="8" height="8" rx="0.8" fill="none" stroke="#A0A0A0" strokeWidth="0.7" />
+              <rect x="2" y="2" width="8" height="8" rx="0.8" fill="#FFFFFF" stroke="#525252" strokeWidth="1" />
+            </svg>
+          </button>
+
           {/* Stroke Square (Hollow Frame like Adobe Illustrator) */}
           <button
             type="button"
             aria-label="Pilih Warna Stroke"
             title="Warna Stroke (X)"
             onClick={() => onSetColorTarget('stroke')}
-            className={`absolute bottom-0 right-0 w-5 h-5 rounded-[2px] flex items-center justify-center overflow-hidden transition-transform ${
+            className={`absolute bottom-0.5 right-0.5 w-[19px] h-[19px] rounded-[2px] flex items-center justify-center overflow-hidden transition-transform ${
               activeColorTarget === 'stroke'
                 ? 'ring-2 ring-[#2680EB] z-10 scale-105'
                 : 'ring-1 ring-[#707070] z-0 hover:ring-[#A0A0A0]'
@@ -1000,10 +1103,10 @@ export const ToolRail: React.FC<ToolRailProps> = ({
           >
             {!activeStroke && (
               <svg viewBox="0 0 20 20" className="absolute inset-0 w-full h-full pointer-events-none" aria-hidden="true">
-                <line x1="2" y1="18" x2="18" y2="2" stroke="#EF4444" strokeWidth="2.2" />
+                <line x1="2" y1="18" x2="18" y2="2" stroke="#EF4444" strokeWidth="2.4" />
               </svg>
             )}
-            <span className="toolrail-stroke-cutout relative w-2.5 h-2.5 rounded-[1px] bg-[#202020] ring-1 ring-[#454545]/70 pointer-events-none" />
+            <span className="toolrail-stroke-cutout relative w-2 h-2 rounded-[1px] bg-[#202020] ring-1 ring-[#454545]/70 pointer-events-none" />
           </button>
 
           {/* Fill Square (Solid Foreground Swatch) */}
@@ -1012,7 +1115,7 @@ export const ToolRail: React.FC<ToolRailProps> = ({
             aria-label="Pilih Warna Fill"
             title="Warna Fill (X)"
             onClick={() => onSetColorTarget('fill')}
-            className={`absolute top-0 left-0 w-5 h-5 rounded-[2px] overflow-hidden transition-transform ${
+            className={`absolute top-0.5 left-0.5 w-[19px] h-[19px] rounded-[2px] overflow-hidden transition-transform ${
               activeColorTarget === 'fill'
                 ? 'ring-2 ring-[#2680EB] z-10 scale-105'
                 : 'ring-1 ring-[#A0A0A0] z-0 hover:ring-[#F2F2F2]'
@@ -1023,49 +1126,91 @@ export const ToolRail: React.FC<ToolRailProps> = ({
           >
             {!activeFill && (
               <svg viewBox="0 0 20 20" className="w-full h-full pointer-events-none" aria-hidden="true">
-                <line x1="2" y1="18" x2="18" y2="2" stroke="#EF4444" strokeWidth="2.2" />
+                <line x1="2" y1="18" x2="18" y2="2" stroke="#EF4444" strokeWidth="2.4" />
               </svg>
             )}
           </button>
         </div>
 
-        <div className="flex items-center gap-1">
+        {/* Illustrator Color (,) | Gradient (.) | None (/) 3-Square Strip */}
+        <div className={`flex items-center ${cols === 1 ? 'gap-0.5' : 'gap-1'}`}>
           <button
             type="button"
-            aria-label="Tukar Fill dan Stroke"
-            title="Tukar Fill & Stroke (Shift+X)"
-            onClick={onSwapFillStroke}
-            className="p-0.5 rounded text-[#A0A0A0] hover:text-[#F2F2F2] hover:bg-[#323232] transition-colors"
-          >
-            <svg viewBox="0 0 14 14" className="w-3.5 h-3.5" fill="none" stroke="currentColor" strokeWidth="1.35" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-              <path d="M4.2 3.2H9.6C10.5 3.2 11 3.7 11 4.6V9.8" />
-              <polyline points="5.9,1.6 3.8,3.2 5.9,4.8" />
-              <polyline points="9.4,8.1 11,10.2 12.6,8.1" />
-            </svg>
-          </button>
+            aria-label="Terapkan Warna Solid (,)"
+            title="Color — Terapkan Warna Solid (,)"
+            onClick={() => onApplySolidColor?.()}
+            className="w-3.5 h-3.5 rounded-[2px] border border-[#707070] hover:border-[#F2F2F2] transition-colors"
+            style={{
+              backgroundColor:
+                (activeColorTarget === 'stroke' ? activeStroke : activeFill) ?? '#2680EB',
+            }}
+          />
           <button
             type="button"
-            aria-label="Reset Warna Default"
-            title="Default Fill Putih & Stroke Hitam (D)"
-            onClick={onResetColors}
-            className="w-4 h-4 rounded-[2px] flex items-center justify-center hover:bg-[#323232] transition-colors"
-          >
-            <svg viewBox="0 0 16 16" className="w-3.5 h-3.5" aria-hidden="true">
-              <rect x="6" y="6" width="8" height="8" rx="0.8" fill="none" stroke="#111111" strokeWidth="2.2" />
-              <rect x="6" y="6" width="8" height="8" rx="0.8" fill="none" stroke="#A0A0A0" strokeWidth="0.7" />
-              <rect x="2" y="2" width="8" height="8" rx="0.8" fill="#FFFFFF" stroke="#525252" strokeWidth="1" />
-            </svg>
-          </button>
+            aria-label="Terapkan Gradien (.)"
+            title="Gradient — Terapkan Gradien Linear (.)"
+            onClick={() => onApplyGradientColor?.()}
+            className="w-3.5 h-3.5 rounded-[2px] border border-[#707070] hover:border-[#F2F2F2] transition-colors"
+            style={{
+              background: 'linear-gradient(135deg, #FFFFFF 0%, #323232 100%)',
+            }}
+          />
           <button
             type="button"
             aria-label="Hapus Warna Aktif (None)"
-            title="Tanpa Warna / None (/)"
+            title="None — Tanpa Warna (/)"
             onClick={onClearActiveColor}
-            className="w-4 h-4 rounded-[2px] border border-[#707070] bg-white flex items-center justify-center hover:border-[#F2F2F2] overflow-hidden"
+            className="w-3.5 h-3.5 rounded-[2px] border border-[#707070] bg-white flex items-center justify-center hover:border-[#F2F2F2] overflow-hidden"
           >
             <svg viewBox="0 0 16 16" className="w-full h-full" aria-hidden="true">
-              <line x1="2" y1="14" x2="14" y2="2" stroke="#EF4444" strokeWidth="2.1" />
+              <line x1="2" y1="14" x2="14" y2="2" stroke="#EF4444" strokeWidth="2.2" />
             </svg>
+          </button>
+        </div>
+
+        {/* Draw Mode (Shift+D) & Change Screen Mode (F) */}
+        <div
+          className={`w-full pt-1 border-t border-[#323232] flex items-center justify-center ${
+            cols === 1 ? 'flex-col gap-0.5' : 'gap-1'
+          }`}
+        >
+          <button
+            type="button"
+            aria-label={`Draw Mode: ${drawMode === 'behind' ? 'Draw Behind' : 'Draw Normal'}`}
+            title={
+              drawMode === 'behind'
+                ? 'Draw Behind Aktif — Objek baru ditempatkan di belakang (Shift+D untuk Draw Normal)'
+                : 'Draw Normal — Klik untuk ubah ke Draw Behind (Shift+D)'
+            }
+            onClick={() => onToggleDrawMode?.()}
+            className={`w-6 h-5 rounded-[3px] flex items-center justify-center transition-colors ${
+              drawMode === 'behind'
+                ? 'bg-[#2680EB]/25 text-[#60A5FA] ring-1 ring-[#2680EB]/60'
+                : 'text-[#A0A0A0] hover:text-[#F2F2F2] hover:bg-[#323232]'
+            }`}
+          >
+            <svg viewBox="0 0 16 16" className="w-3.5 h-3.5" fill="none" stroke="currentColor" strokeWidth="1.25" aria-hidden="true">
+              {drawMode === 'behind' ? (
+                <>
+                  <rect x="6" y="6" width="7" height="7" rx="1" fill="currentColor" fillOpacity="0.3" />
+                  <rect x="3" y="3" width="7" height="7" rx="1" fill="#202020" />
+                </>
+              ) : (
+                <>
+                  <rect x="3" y="3" width="7" height="7" rx="1" />
+                  <rect x="6" y="6" width="7" height="7" rx="1" fill="currentColor" fillOpacity="0.28" />
+                </>
+              )}
+            </svg>
+          </button>
+          <button
+            type="button"
+            aria-label="Ubah Mode Layar (Screen Mode)"
+            title="Change Screen Mode — Normal / Full Screen (F)"
+            onClick={() => onToggleScreenMode?.()}
+            className="w-6 h-5 rounded-[3px] flex items-center justify-center text-[#A0A0A0] hover:text-[#F2F2F2] hover:bg-[#323232] transition-colors"
+          >
+            <Maximize className="w-3 h-3" />
           </button>
         </div>
       </div>

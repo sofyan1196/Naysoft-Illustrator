@@ -7,23 +7,23 @@
     --font-mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, monospace;
 
     /* NAYSOFT VECTA Centralized Design Tokens */
-    --nv-bg-primary: #252525;
-    --nv-panel-main: #1E1E1E;
-    --nv-panel-secondary: #323232;
-    --nv-toolbar: #202020;
-    --nv-elevated: #2B2B2B;
-    --nv-border: #454545;
+    --nv-bg-primary: #262626;
+    --nv-panel-main: #1F1F1F;
+    --nv-panel-secondary: #303030;
+    --nv-toolbar: #222222;
+    --nv-elevated: #2C2C2C;
+    --nv-border: #404040;
     --nv-accent: #FF9A00;
     --nv-accent-secondary: #FF5A1F;
     --nv-selection: #2680EB;
     --nv-text-primary: #F2F2F2;
-    --nv-text-secondary: #A0A0A0;
+    --nv-text-secondary: #A6A6A6;
     --nv-text-disabled: #707070;
     --nv-artboard: #FFFFFF;
-    --nv-canvas-outside: #383838;
-    --nv-light-bg: #F2F2F2;
-    --nv-light-panel: #FFFFFF;
-    --nv-light-text: #252525;
+    --nv-canvas-outside: #2B2B2B;
+    --nv-light-bg: #EBEBEB;
+    --nv-light-panel: #F5F5F5;
+    --nv-light-text: #222222;
   }
 
   html, body, #root {
@@ -71,80 +71,110 @@
 }
 
 /* =========================================================================
-   NAYSOFT VECTA CHARCOAL THEME (html.theme-illustrator — Default Dark)
+   NAYSOFT VECTA CHARCOAL & MEDIUM DARK THEMES (Adobe Illustrator CC Parity)
    ========================================================================= */
+html.theme-medium-dark {
+  --nv-bg-primary: #535353;
+  --nv-panel-main: #484848;
+  --nv-panel-secondary: #5C5C5C;
+  --nv-toolbar: #444444;
+  --nv-elevated: #565656;
+  --nv-border: #6B6B6B;
+  --nv-text-primary: #F2F2F2;
+  --nv-text-secondary: #D4D4D4;
+  --nv-text-disabled: #9C9C9C;
+  --nv-canvas-outside: #626262;
+}
+
 html.theme-illustrator body,
-html.theme-illustrator .studio-shell {
+html.theme-illustrator .studio-shell,
+html.theme-medium-dark body,
+html.theme-medium-dark .studio-shell {
   background-color: var(--nv-bg-primary) !important;
   color: var(--nv-text-primary) !important;
 }
 
-html.theme-illustrator ::-webkit-scrollbar-thumb {
+html.theme-illustrator ::-webkit-scrollbar-thumb,
+html.theme-medium-dark ::-webkit-scrollbar-thumb {
   background: #525252;
 }
 
-html.theme-illustrator ::-webkit-scrollbar-thumb:hover {
+html.theme-illustrator ::-webkit-scrollbar-thumb:hover,
+html.theme-medium-dark ::-webkit-scrollbar-thumb:hover {
   background: #6E6E6E;
 }
 
 /* Top Bar, Control Bar, ToolRail, Right Inspector */
 html.theme-illustrator header,
 html.theme-illustrator .controlbar-shell,
-html.theme-illustrator .controlbar-options {
+html.theme-illustrator .controlbar-options,
+html.theme-medium-dark header,
+html.theme-medium-dark .controlbar-shell,
+html.theme-medium-dark .controlbar-options {
   background-color: var(--nv-bg-primary) !important;
   border-color: var(--nv-border) !important;
   color: var(--nv-text-primary) !important;
 }
 
-html.theme-illustrator aside[aria-label="Alat Menggambar Vektor"] {
+html.theme-illustrator aside[aria-label="Alat Menggambar Vektor"],
+html.theme-medium-dark aside[aria-label="Alat Menggambar Vektor"] {
   background-color: var(--nv-toolbar) !important;
   border-color: var(--nv-border) !important;
   color: var(--nv-text-primary) !important;
 }
 
-html.theme-illustrator aside:not([aria-label="Alat Menggambar Vektor"]) {
+html.theme-illustrator aside:not([aria-label="Alat Menggambar Vektor"]),
+html.theme-medium-dark aside:not([aria-label="Alat Menggambar Vektor"]) {
   background-color: var(--nv-panel-main) !important;
   border-color: var(--nv-border) !important;
   color: var(--nv-text-primary) !important;
 }
 
 /* Document Tab Strip */
-html.theme-illustrator .controlbar-tabs {
+html.theme-illustrator .controlbar-tabs,
+html.theme-medium-dark .controlbar-tabs {
   background-color: var(--nv-panel-main) !important;
   border-color: var(--nv-border) !important;
 }
 
-html.theme-illustrator .controlbar-tab-active {
+html.theme-illustrator .controlbar-tab-active,
+html.theme-medium-dark .controlbar-tab-active {
   background-color: var(--nv-bg-primary) !important;
   border-color: var(--nv-border) !important;
   color: var(--nv-text-primary) !important;
 }
 
-html.theme-illustrator .controlbar-tab-idle {
+html.theme-illustrator .controlbar-tab-idle,
+html.theme-medium-dark .controlbar-tab-idle {
   background-color: var(--nv-panel-main) !important;
   color: var(--nv-text-secondary) !important;
 }
 
-html.theme-illustrator .controlbar-tab-idle:hover {
+html.theme-illustrator .controlbar-tab-idle:hover,
+html.theme-medium-dark .controlbar-tab-idle:hover {
   background-color: var(--nv-elevated) !important;
   color: var(--nv-text-primary) !important;
 }
 
 /* Footer status bar */
-html.theme-illustrator footer {
+html.theme-illustrator footer,
+html.theme-medium-dark footer {
   background-color: var(--nv-toolbar) !important;
   border-color: var(--nv-border) !important;
   color: var(--nv-text-secondary) !important;
 }
 
-/* Main Workspace / Canvas Outside Artboard (#383838) */
+/* Main Workspace / Canvas Outside Artboard */
 html.theme-illustrator main,
-html.theme-illustrator main > div.bg-\[\#141518\] {
+html.theme-illustrator main > div.bg-\[\#141518\],
+html.theme-medium-dark main,
+html.theme-medium-dark main > div.bg-\[\#141518\] {
   background-color: var(--nv-canvas-outside) !important;
 }
 
 /* Rulers on canvas */
-html.theme-illustrator main .bg-\[\#1C1D21\] {
+html.theme-illustrator main .bg-\[\#1C1D21\],
+html.theme-medium-dark main .bg-\[\#1C1D21\] {
   background-color: var(--nv-toolbar) !important;
   border-color: var(--nv-border) !important;
 }
@@ -152,7 +182,10 @@ html.theme-illustrator main .bg-\[\#1C1D21\] {
 /* Floating HUDs & menus on canvas */
 html.theme-illustrator main .bg-\[\#141518\]\/95,
 html.theme-illustrator main .bg-\[\#1C1D21\]\/95,
-html.theme-illustrator main .bg-\[\#23252B\] {
+html.theme-illustrator main .bg-\[\#23252B\],
+html.theme-medium-dark main .bg-\[\#141518\]\/95,
+html.theme-medium-dark main .bg-\[\#1C1D21\]\/95,
+html.theme-medium-dark main .bg-\[\#23252B\] {
   background-color: var(--nv-elevated) !important;
   border-color: var(--nv-border) !important;
   color: var(--nv-text-primary) !important;
@@ -163,7 +196,12 @@ html.theme-illustrator header .bg-\[\#23252B\],
 html.theme-illustrator aside .bg-\[\#23252B\],
 html.theme-illustrator aside .bg-\[\#1C1D21\],
 html.theme-illustrator aside .bg-\[\#18191D\],
-html.theme-illustrator aside .bg-\[\#141518\] {
+html.theme-illustrator aside .bg-\[\#141518\],
+html.theme-medium-dark header .bg-\[\#23252B\],
+html.theme-medium-dark aside .bg-\[\#23252B\],
+html.theme-medium-dark aside .bg-\[\#1C1D21\],
+html.theme-medium-dark aside .bg-\[\#18191D\],
+html.theme-medium-dark aside .bg-\[\#141518\] {
   background-color: var(--nv-panel-secondary) !important;
   border-color: var(--nv-border) !important;
 }
@@ -177,7 +215,16 @@ html.theme-illustrator aside select,
 html.theme-illustrator aside textarea,
 html.theme-illustrator .controlbar-shell input:not([type="color"]),
 html.theme-illustrator .controlbar-shell select,
-html.theme-illustrator footer select {
+html.theme-illustrator footer select,
+html.theme-medium-dark header .bg-\[\#141518\],
+html.theme-medium-dark .controlbar-shell .bg-\[\#141518\],
+html.theme-medium-dark footer .bg-\[\#141518\],
+html.theme-medium-dark aside input:not([type="color"]):not([type="range"]):not([type="checkbox"]),
+html.theme-medium-dark aside select,
+html.theme-medium-dark aside textarea,
+html.theme-medium-dark .controlbar-shell input:not([type="color"]),
+html.theme-medium-dark .controlbar-shell select,
+html.theme-medium-dark footer select {
   background-color: var(--nv-panel-main) !important;
   border-color: var(--nv-border) !important;
   color: var(--nv-text-primary) !important;
@@ -187,7 +234,11 @@ html.theme-illustrator footer select {
 html.theme-illustrator header .bg-\[\#25272C\],
 html.theme-illustrator .controlbar-shell .bg-\[\#25272C\],
 html.theme-illustrator aside .bg-\[\#25272C\],
-html.theme-illustrator aside .bg-\[\#2A2D34\] {
+html.theme-illustrator aside .bg-\[\#2A2D34\],
+html.theme-medium-dark header .bg-\[\#25272C\],
+html.theme-medium-dark .controlbar-shell .bg-\[\#25272C\],
+html.theme-medium-dark aside .bg-\[\#25272C\],
+html.theme-medium-dark aside .bg-\[\#2A2D34\] {
   background-color: var(--nv-elevated) !important;
   border-color: var(--nv-border) !important;
   color: var(--nv-text-primary) !important;
@@ -195,21 +246,60 @@ html.theme-illustrator aside .bg-\[\#2A2D34\] {
 
 html.theme-illustrator header .bg-\[\#25272C\]:hover,
 html.theme-illustrator .controlbar-shell .bg-\[\#25272C\]:hover,
-html.theme-illustrator aside .bg-\[\#25272C\]:hover {
+html.theme-illustrator aside .bg-\[\#25272C\]:hover,
+html.theme-medium-dark header .bg-\[\#25272C\]:hover,
+html.theme-medium-dark .controlbar-shell .bg-\[\#25272C\]:hover,
+html.theme-medium-dark aside .bg-\[\#25272C\]:hover {
   background-color: var(--nv-panel-secondary) !important;
 }
 
-/* Active Tool button on ToolRail uses Orange Identity (#FF9A00) */
+/* Active Tool button on ToolRail uses Illustrator recessed well + warm accent indicator */
 html.theme-illustrator aside[aria-label="Alat Menggambar Vektor"] button[aria-pressed="true"] {
-  background-color: var(--nv-accent) !important;
-  color: var(--nv-panel-main) !important;
+  background-color: #121212 !important;
+  color: #FFFFFF !important;
+  box-shadow: inset 0 1px 2px rgba(0, 0, 0, 0.7), inset 2px 0 0 var(--nv-accent) !important;
 }
 
-html.theme-illustrator aside[aria-label="Alat Menggambar Vektor"] button[aria-pressed="false"] {
+html.theme-medium-dark aside[aria-label="Alat Menggambar Vektor"] button[aria-pressed="true"] {
+  background-color: #313131 !important;
+  color: #FFFFFF !important;
+  box-shadow: inset 0 1px 2px rgba(0, 0, 0, 0.45), inset 2px 0 0 var(--nv-accent) !important;
+}
+
+html.theme-illustrator aside[aria-label="Alat Menggambar Vektor"] button[aria-pressed="false"],
+html.theme-medium-dark aside[aria-label="Alat Menggambar Vektor"] button[aria-pressed="false"] {
   color: var(--nv-text-secondary) !important;
 }
 
-html.theme-illustrator aside[aria-label="Alat Menggambar Vektor"] button[aria-pressed="false"]:hover {
+html.theme-illustrator aside[aria-label="Alat Menggambar Vektor"] button[aria-pressed="false"]:hover,
+html.theme-medium-dark aside[aria-label="Alat Menggambar Vektor"] button[aria-pressed="false"]:hover {
+  background-color: var(--nv-elevated) !important;
+  color: var(--nv-text-primary) !important;
+}
+
+/* Illustrator Flush Folder Tabs on Right Inspector */
+html.theme-illustrator .nv-panel-tabbar,
+html.theme-medium-dark .nv-panel-tabbar {
+  background-color: var(--nv-toolbar) !important;
+  border-color: var(--nv-border) !important;
+}
+
+html.theme-illustrator .nv-panel-tab-active,
+html.theme-medium-dark .nv-panel-tab-active {
+  background-color: var(--nv-panel-main) !important;
+  color: var(--nv-text-primary) !important;
+  border-top: 2px solid var(--nv-accent) !important;
+}
+
+html.theme-illustrator .nv-panel-tab-idle,
+html.theme-medium-dark .nv-panel-tab-idle {
+  background-color: transparent !important;
+  color: var(--nv-text-secondary) !important;
+  border-top: 2px solid transparent !important;
+}
+
+html.theme-illustrator .nv-panel-tab-idle:hover,
+html.theme-medium-dark .nv-panel-tab-idle:hover {
   background-color: var(--nv-elevated) !important;
   color: var(--nv-text-primary) !important;
 }
@@ -219,7 +309,12 @@ html.theme-illustrator aside .text-\[\#9CA3AF\],
 html.theme-illustrator header .text-\[\#9CA3AF\],
 html.theme-illustrator .controlbar-shell .text-\[\#9CA3AF\],
 html.theme-illustrator footer .text-\[\#9CA3AF\],
-html.theme-illustrator aside .text-\[\#6B7280\] {
+html.theme-illustrator aside .text-\[\#6B7280\],
+html.theme-medium-dark aside .text-\[\#9CA3AF\],
+html.theme-medium-dark header .text-\[\#9CA3AF\],
+html.theme-medium-dark .controlbar-shell .text-\[\#9CA3AF\],
+html.theme-medium-dark footer .text-\[\#9CA3AF\],
+html.theme-medium-dark aside .text-\[\#6B7280\] {
   color: var(--nv-text-secondary) !important;
 }
 
@@ -227,7 +322,12 @@ html.theme-illustrator aside .border-\[\#32353D\],
 html.theme-illustrator aside .border-\[\#2A2D34\],
 html.theme-illustrator header .border-\[\#32353D\],
 html.theme-illustrator .controlbar-shell .border-\[\#32353D\],
-html.theme-illustrator .controlbar-shell .bg-\[\#32353D\] {
+html.theme-illustrator .controlbar-shell .bg-\[\#32353D\],
+html.theme-medium-dark aside .border-\[\#32353D\],
+html.theme-medium-dark aside .border-\[\#2A2D34\],
+html.theme-medium-dark header .border-\[\#32353D\],
+html.theme-medium-dark .controlbar-shell .border-\[\#32353D\],
+html.theme-medium-dark .controlbar-shell .bg-\[\#32353D\] {
   border-color: var(--nv-border) !important;
 }
 
@@ -235,37 +335,52 @@ html.theme-illustrator .controlbar-shell .bg-\[\#32353D\] {
 html.theme-illustrator div.fixed.inset-0 > div.bg-\[\#1C1D21\],
 html.theme-illustrator div.fixed.inset-0 > div.bg-\[\#1C1D22\],
 html.theme-illustrator div.fixed.inset-0 > div.bg-\[\#1E2025\],
-html.theme-illustrator div.fixed.inset-0 > div.bg-\[\#18191D\] {
+html.theme-illustrator div.fixed.inset-0 > div.bg-\[\#18191D\],
+html.theme-medium-dark div.fixed.inset-0 > div.bg-\[\#1C1D21\],
+html.theme-medium-dark div.fixed.inset-0 > div.bg-\[\#1C1D22\],
+html.theme-medium-dark div.fixed.inset-0 > div.bg-\[\#1E2025\],
+html.theme-medium-dark div.fixed.inset-0 > div.bg-\[\#18191D\] {
   background-color: var(--nv-elevated) !important;
   border-color: var(--nv-border) !important;
   color: var(--nv-text-primary) !important;
 }
 
 html.theme-illustrator div.fixed.inset-0 .bg-\[\#17181C\],
-html.theme-illustrator div.fixed.inset-0 .bg-\[\#141518\] {
+html.theme-illustrator div.fixed.inset-0 .bg-\[\#141518\],
+html.theme-medium-dark div.fixed.inset-0 .bg-\[\#17181C\],
+html.theme-medium-dark div.fixed.inset-0 .bg-\[\#141518\] {
   background-color: var(--nv-panel-main) !important;
   border-color: var(--nv-border) !important;
 }
 
 html.theme-illustrator div.fixed.inset-0 .bg-\[\#23252B\],
-html.theme-illustrator div.fixed.inset-0 .bg-\[\#25272C\] {
+html.theme-illustrator div.fixed.inset-0 .bg-\[\#25272C\],
+html.theme-medium-dark div.fixed.inset-0 .bg-\[\#23252B\],
+html.theme-medium-dark div.fixed.inset-0 .bg-\[\#25272C\] {
   background-color: var(--nv-panel-secondary) !important;
   border-color: var(--nv-border) !important;
 }
 
 html.theme-illustrator div.fixed.inset-0 input:not([type="color"]):not([type="range"]):not([type="checkbox"]),
 html.theme-illustrator div.fixed.inset-0 select,
-html.theme-illustrator div.fixed.inset-0 textarea {
+html.theme-illustrator div.fixed.inset-0 textarea,
+html.theme-medium-dark div.fixed.inset-0 input:not([type="color"]):not([type="range"]):not([type="checkbox"]),
+html.theme-medium-dark div.fixed.inset-0 select,
+html.theme-medium-dark div.fixed.inset-0 textarea {
   background-color: var(--nv-panel-main) !important;
   border-color: var(--nv-border) !important;
   color: var(--nv-text-primary) !important;
 }
 
-/* ToolRail color widget & rulers in Charcoal theme */
+/* ToolRail color widget & rulers */
 html.theme-illustrator .toolrail-color-footer,
 html.theme-illustrator .toolrail-stroke-cutout,
 html.theme-illustrator .studio-ruler,
-html.theme-illustrator .studio-ruler-corner {
+html.theme-illustrator .studio-ruler-corner,
+html.theme-medium-dark .toolrail-color-footer,
+html.theme-medium-dark .toolrail-stroke-cutout,
+html.theme-medium-dark .studio-ruler,
+html.theme-medium-dark .studio-ruler-corner {
   background-color: var(--nv-toolbar) !important;
   border-color: var(--nv-border) !important;
 }
@@ -274,11 +389,20 @@ html.theme-illustrator .ruler-artboard-band {
   background-color: #2E2E2E !important;
 }
 
+html.theme-medium-dark .ruler-artboard-band {
+  background-color: #555555 !important;
+}
+
 html.theme-illustrator .footer-zoom-menu,
 html.theme-illustrator .nv-tool-portal-flyout,
 html.theme-illustrator .nv-tool-portal-card,
 html.theme-illustrator .nv-font-picker-popover,
-html.theme-illustrator header [class*="bg-[#2B2B2B]"] {
+html.theme-illustrator header [class*="bg-[#2B2B2B]"],
+html.theme-medium-dark .footer-zoom-menu,
+html.theme-medium-dark .nv-tool-portal-flyout,
+html.theme-medium-dark .nv-tool-portal-card,
+html.theme-medium-dark .nv-font-picker-popover,
+html.theme-medium-dark header [class*="bg-[#2B2B2B]"] {
   background-color: var(--nv-elevated) !important;
   border-color: var(--nv-border) !important;
   color: var(--nv-text-primary) !important;
@@ -502,4 +626,27 @@ html.theme-light .ruler-tick {
 
 html.theme-light .ruler-subtick {
   border-color: #B8B8B8 !important;
+}
+
+html.theme-light aside[aria-label="Alat Menggambar Vektor"] button[aria-pressed="true"] {
+  background-color: #D4D4D4 !important;
+  color: #111111 !important;
+  box-shadow: inset 0 1px 2px rgba(0, 0, 0, 0.16), inset 2px 0 0 #2680EB !important;
+}
+
+html.theme-light .nv-panel-tabbar {
+  background-color: #E5E5E5 !important;
+  border-color: #CCCCCC !important;
+}
+
+html.theme-light .nv-panel-tab-active {
+  background-color: #FFFFFF !important;
+  color: #1E1E1E !important;
+  border-top: 2px solid #2680EB !important;
+}
+
+html.theme-light .nv-panel-tab-idle {
+  background-color: transparent !important;
+  color: #555555 !important;
+  border-top: 2px solid transparent !important;
 }

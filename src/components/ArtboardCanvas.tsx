@@ -16,6 +16,7 @@ import {
   pointsToSvgPath,
   rotateObjectsAroundPivot,
   round2,
+  roundCornerAtAnchor,
   scaleObjectToBounds,
   snapVal,
   splitPathAtSegment,
@@ -308,6 +309,7 @@ interface ArtboardCanvasProps {
   activeTextAlign?: 'left' | 'center' | 'right' | 'justify';
   onChangeTextCharacter?: (patch: TextCharacterPatch) => void;
   onOpenFontManager?: () => void;
+  onCycleUnit?: () => void;
 }
 
 type DragMode =
@@ -419,6 +421,16 @@ type DragMode =
       rectH: number;
       corner: 'nw' | 'ne' | 'se' | 'sw';
       initialObjects: VectorObject[];
+    }
+  | {
+      type: 'pathCornerRadius';
+      objectId: string;
+      pointIdx: number;
+      vertex: { x: number; y: number };
+      bisector: { ux: number; uy: number };
+      maxRadius: number;
+      initialObjects: VectorObject[];
+      basePath: VectorPath;
     }
   | {
       type: 'pencil';
@@ -725,6 +737,7 @@ export const ArtboardCanvas: React.FC<ArtboardCanvasProps> = ({
   activeTextAlign = 'left',
   onChangeTextCharacter,
   onOpenFontManager,
+  onCycleUnit,
 }) => {
   const printSettings = printSettingsProp ?? DEFAULT_PRINT_SETTINGS;
   const swatches = swatchesProp ?? DEFAULT_SWATCHES;
@@ -757,6 +770,8 @@ export const ArtboardCanvas: React.FC<ArtboardCanvasProps> = ({
     [printSettings, swatches, customIccProfiles]
   );
   const containerRef = useRef<HTMLDivElement>(null);
+  const [editingAbId, setEditingAbId] = useState<string | null>(null);
+  const [editingAbName, setEditingAbName] = useState<string>('');
   const [containerSize, setContainerSize] = useState<{ width: number; height: number }>({
     width: 1200,
     height: 800,
@@ -2734,6 +2749,24 @@ export const ArtboardCanvas: React.FC<ArtboardCanvasProps> = ({
       return;
     }
 
+    if (drag.type === 'pathCornerRadius') {
+      const dx = pt.x - drag.vertex.x;
+      const dy = pt.y - drag.vertex.y;
+      const proj = dx * drag.bisector.ux + dy * drag.bisector.uy;
+      const nextR = Math.round(Math.max(0, Math.min(drag.maxRadius, proj)));
+      onPreviewObjects(
+        drag.initialObjects.map((o) =>
+          o.id === drag.objectId && o.type === 'path'
+            ? nextR > 0
+              ? roundCornerAtAnchor(drag.basePath, drag.pointIdx, nextR)
+              : drag.basePath
+            : o
+        )
+      );
+      setHudBadge({ clientX: e.clientX, clientY: e.clientY, label: `R: ${nextR} px` });
+      return;
+    }
+
     if (drag.type === 'marquee') {
       setDrag({ ...drag, currX: pt.x, currY: pt.y });
       return;
@@ -4333,6 +4366,7 @@ export const ArtboardCanvas: React.FC<ArtboardCanvasProps> = ({
       drag.type === 'resize' ||
       drag.type === 'anchor' ||
       drag.type === 'cornerRadius' ||
+      drag.type === 'pathCornerRadius' ||
       drag.type === 'gradientBar' ||
       drag.type === 'widthEdit' ||
       drag.type === 'meshNode' ||
@@ -5896,9 +5930,16 @@ export const ArtboardCanvas: React.FC<ArtboardCanvasProps> = ({
               className="absolute left-0 right-0 top-0 h-px bg-[#FF9A00] pointer-events-none z-10 transition-opacity duration-75"
             />
           </div>
-          <div className="studio-ruler-corner absolute top-0 left-0 w-5 h-5 bg-[#202020] border-r border-b border-[#454545] z-20 pointer-events-none flex items-center justify-center text-[7px] font-mono-num text-[#A0A0A0]">
+          <button
+            type="button"
+            title="Klik untuk ganti unit penggaris (px → mm → cm → in)"
+            aria-label={`Unit Penggaris: ${UNIT_LABELS[printSettings.unit]} — Klik untuk ganti`}
+            onMouseDown={(e) => e.stopPropagation()}
+            onClick={() => onCycleUnit?.()}
+            className="studio-ruler-corner absolute top-0 left-0 w-5 h-5 bg-[#202020] hover:bg-[#323232] border-r border-b border-[#454545] z-20 flex items-center justify-center text-[7px] font-mono-num text-[#A0A0A0] hover:text-[#F2F2F2] cursor-pointer transition-colors"
+          >
             {UNIT_LABELS[printSettings.unit]}
-          </div>
+          </button>
         </>
       )}
 
@@ -6138,21 +6179,77 @@ export const ArtboardCanvas: React.FC<ArtboardCanvasProps> = ({
                   style={{ filter: 'drop-shadow(0 10px 28px rgba(0,0,0,0.28))' }}
                 />
                 {(artboards.length > 1 || activeTool === 'artboard') && (
-                  <text
-                    x={ab.x}
-                    y={ab.y - 8 / zoom}
-                    fontSize={11 / zoom}
-                    fontFamily="Inter, sans-serif"
-                    fontWeight={isAbActive ? '600' : '500'}
-                    fill={isAbActive ? '#60A5FA' : '#9CA3AF'}
-                    style={{ cursor: 'pointer' }}
-                    onMouseDown={(e) => {
-                      e.stopPropagation();
-                      onSelectArtboard(ab.id);
-                    }}
-                  >
-                    {`${String(idx + 1).padStart(2, '0')} ${ab.name}`}
-                  </text>
+                  editingAbId === ab.id ? (
+                    <foreignObject
+                      x={ab.x}
+                      y={ab.y - 24 / zoom}
+                      width={Math.max(180 / zoom, 120)}
+                      height={22 / zoom}
+                      onMouseDown={(e) => e.stopPropagation()}
+                    >
+                      <input
+                        autoFocus
+                        value={editingAbName}
+                        onChange={(e) => setEditingAbName(e.target.value)}
+                        onBlur={() => {
+                          const trimmed = editingAbName.trim();
+                          if (trimmed && trimmed !== ab.name) {
+                            onUpdateArtboards(
+                              artboards.map((item) => (item.id === ab.id ? { ...item, name: trimmed } : item)),
+                              ab.id
+                            );
+                          }
+                          setEditingAbId(null);
+                        }}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter') {
+                            const trimmed = editingAbName.trim();
+                            if (trimmed && trimmed !== ab.name) {
+                              onUpdateArtboards(
+                                artboards.map((item) => (item.id === ab.id ? { ...item, name: trimmed } : item)),
+                                ab.id
+                              );
+                            }
+                            setEditingAbId(null);
+                          } else if (e.key === 'Escape') {
+                            setEditingAbId(null);
+                          }
+                        }}
+                        style={{
+                          width: '100%',
+                          height: '100%',
+                          fontSize: `${11 / zoom}px`,
+                          background: '#1E1E1E',
+                          color: '#F2F2F2',
+                          border: '1px solid #2680EB',
+                          borderRadius: `${3 / zoom}px`,
+                          padding: `0 ${4 / zoom}px`,
+                          outline: 'none',
+                        }}
+                      />
+                    </foreignObject>
+                  ) : (
+                    <text
+                      x={ab.x}
+                      y={ab.y - 8 / zoom}
+                      fontSize={11 / zoom}
+                      fontFamily="Inter, sans-serif"
+                      fontWeight={isAbActive ? '600' : '500'}
+                      fill={isAbActive ? '#60A5FA' : '#9CA3AF'}
+                      style={{ cursor: 'pointer' }}
+                      onMouseDown={(e) => {
+                        e.stopPropagation();
+                        onSelectArtboard(ab.id);
+                      }}
+                      onDoubleClick={(e) => {
+                        e.stopPropagation();
+                        setEditingAbId(ab.id);
+                        setEditingAbName(ab.name);
+                      }}
+                    >
+                      {`${String(idx + 1).padStart(2, '0')} ${ab.name}`}
+                    </text>
+                  )
                 )}
                 {showGrid && (
                   <rect
@@ -6871,6 +6968,53 @@ export const ArtboardCanvas: React.FC<ArtboardCanvasProps> = ({
                   }}
                 />
               ))}
+              {/* Center Crosshair + Live Dimension Badge */}
+              <g className="pointer-events-none">
+                <line
+                  x1={activeAb.x + activeAb.width / 2 - 9 / zoom}
+                  y1={activeAb.y + activeAb.height / 2}
+                  x2={activeAb.x + activeAb.width / 2 + 9 / zoom}
+                  y2={activeAb.y + activeAb.height / 2}
+                  stroke="#2F80ED"
+                  strokeWidth={1.25 / zoom}
+                />
+                <line
+                  x1={activeAb.x + activeAb.width / 2}
+                  y1={activeAb.y + activeAb.height / 2 - 9 / zoom}
+                  x2={activeAb.x + activeAb.width / 2}
+                  y2={activeAb.y + activeAb.height / 2 + 9 / zoom}
+                  stroke="#2F80ED"
+                  strokeWidth={1.25 / zoom}
+                />
+                <circle
+                  cx={activeAb.x + activeAb.width / 2}
+                  cy={activeAb.y + activeAb.height / 2}
+                  r={4.5 / zoom}
+                  fill="none"
+                  stroke="#2F80ED"
+                  strokeWidth={1 / zoom}
+                />
+                <rect
+                  x={activeAb.x + activeAb.width - 116 / zoom}
+                  y={activeAb.y + activeAb.height + 6 / zoom}
+                  width={116 / zoom}
+                  height={18 / zoom}
+                  rx={3 / zoom}
+                  fill="#1E1E1E"
+                  stroke="#2F80ED"
+                  strokeWidth={1 / zoom}
+                />
+                <text
+                  x={activeAb.x + activeAb.width - 58 / zoom}
+                  y={activeAb.y + activeAb.height + 18.5 / zoom}
+                  textAnchor="middle"
+                  fontSize={10 / zoom}
+                  fontFamily="JetBrains Mono, monospace"
+                  fill="#E5E7EB"
+                >
+                  {`${Math.round(activeAb.width)} × ${Math.round(activeAb.height)} px`}
+                </text>
+              </g>
             </g>
           )}
 
@@ -6903,6 +7047,20 @@ export const ArtboardCanvas: React.FC<ArtboardCanvasProps> = ({
                   strokeWidth={1.5 / zoom}
                   className="pointer-events-none"
                 />
+                {/* Adobe Illustrator Selection Center Point Widget */}
+                {selectionBox.width * zoom >= 24 && selectionBox.height * zoom >= 24 && (
+                  <g className="pointer-events-none">
+                    <circle
+                      cx={boxCx}
+                      cy={boxCy}
+                      r={3.2 / zoom}
+                      fill="#FFFFFF"
+                      stroke="#2680EB"
+                      strokeWidth={1.25 / zoom}
+                    />
+                    <circle cx={boxCx} cy={boxCy} r={1 / zoom} fill="#2680EB" />
+                  </g>
+                )}
                 {/* Outer corner invisible rotate hit zones (just outside all 4 corners like Adobe Illustrator) */}
                 {cornerZones.map((cz) => (
                   <rect
@@ -7118,7 +7276,7 @@ export const ArtboardCanvas: React.FC<ArtboardCanvasProps> = ({
           )}
 
           {/* Live Corner Radius Widgets (Illustrator style on selected rectangle) */}
-          {(activeTool === 'select' || activeTool === 'groupSelect') && singleSelected && singleSelected.type === 'rect' && singleSelected.width > 24 && singleSelected.height > 24 && (() => {
+          {(activeTool === 'select' || activeTool === 'groupSelect' || activeTool === 'direct') && singleSelected && singleSelected.type === 'rect' && singleSelected.width > 24 && singleSelected.height > 24 && (() => {
             const offset = Math.max(11 / zoom, Math.min(singleSelected.rx + 7 / zoom, Math.min(singleSelected.width, singleSelected.height) / 2 - 4 / zoom));
             const corners: Array<{ id: 'nw' | 'ne' | 'se' | 'sw'; cx: number; cy: number }> = [
               { id: 'nw', cx: singleSelected.x + offset, cy: singleSelected.y + offset },
@@ -7316,6 +7474,81 @@ export const ArtboardCanvas: React.FC<ArtboardCanvasProps> = ({
                   </g>
                 );
               })}
+
+              {/* On-Canvas Live Corner Widgets on Sharp VectorPath Vertices */}
+              {singleSelected.points.length >= 3 &&
+                singleSelected.points.map((pt, idx) => {
+                  const n = singleSelected.points.length;
+                  if (!singleSelected.closed && (idx === 0 || idx === n - 1)) return null;
+                  if (pt.handleIn || pt.handleOut) return null;
+                  const prev = singleSelected.points[(idx - 1 + n) % n];
+                  const next = singleSelected.points[(idx + 1) % n];
+                  const v1x = prev.x - pt.x;
+                  const v1y = prev.y - pt.y;
+                  const v2x = next.x - pt.x;
+                  const v2y = next.y - pt.y;
+                  const len1 = Math.hypot(v1x, v1y);
+                  const len2 = Math.hypot(v2x, v2y);
+                  if (len1 < 12 || len2 < 12) return null;
+                  const u1x = v1x / len1;
+                  const u1y = v1y / len1;
+                  const u2x = v2x / len2;
+                  const u2y = v2y / len2;
+                  const dot = Math.max(-0.999, Math.min(0.999, u1x * u2x + u1y * u2y));
+                  const theta = Math.acos(dot);
+                  if (theta < 0.14 || Math.PI - theta < 0.14) return null;
+                  const bx = u1x + u2x;
+                  const by = u1y + u2y;
+                  const bLen = Math.hypot(bx, by);
+                  if (bLen < 0.01) return null;
+                  const ux = bx / bLen;
+                  const uy = by / bLen;
+                  const offsetPx = 14 / zoom;
+                  const wx = pt.x + ux * offsetPx;
+                  const wy = pt.y + uy * offsetPx;
+                  const maxRadius = Math.max(
+                    4,
+                    Math.round(Math.min(len1, len2) * 0.45 * Math.tan(theta / 2))
+                  );
+                  return (
+                    <g
+                      key={`path_lc_${idx}`}
+                      data-testid={`live-corner-path-${idx}`}
+                      style={{ cursor: 'pointer' }}
+                      onMouseDown={(e) => {
+                        e.stopPropagation();
+                        setDrag({
+                          type: 'pathCornerRadius',
+                          objectId: singleSelected.id,
+                          pointIdx: idx,
+                          vertex: { x: pt.x, y: pt.y },
+                          bisector: { ux, uy },
+                          maxRadius,
+                          initialObjects: objects,
+                          basePath: singleSelected,
+                        });
+                      }}
+                      onDoubleClick={(e) => {
+                        e.stopPropagation();
+                        const rounded = roundCornerAtAnchor(singleSelected, idx, Math.min(12, maxRadius));
+                        onCommitObjects(
+                          objects.map((o) => (o.id === singleSelected.id ? rounded : o)),
+                          [singleSelected.id]
+                        );
+                      }}
+                    >
+                      <circle
+                        cx={wx}
+                        cy={wy}
+                        r={4.2 / zoom}
+                        fill="#FFFFFF"
+                        stroke="#2F80ED"
+                        strokeWidth={1.35 / zoom}
+                      />
+                      <circle cx={wx} cy={wy} r={1.4 / zoom} fill="#2F80ED" />
+                    </g>
+                  );
+                })}
             </g>
           )}
 

@@ -5,8 +5,8 @@ export const BRAND_INFO = {
   tagline: 'Design Without Limits.',
   developer: 'Sofyan Hadi',
   developerCredit: 'Developed by Sofyan Hadi',
-  version: '1.0.0',
-  build: '1000',
+  version: '1.2.0',
+  build: '1200',
   copyright: '© 2026 Naysoft. All Rights Reserved.',
   aboutDescription:
     'Naysoft Vecta is a professional vector graphics editor designed for creating illustrations, logos, typography, icons, and scalable graphic designs.',

@@ -4,13 +4,21 @@ import {
   Download,
   FileImage,
   FileText,
+  Film,
   FolderOpen,
+  Globe,
+  Link2,
+  Link2Off,
+  Palette,
   Printer,
+  RectangleHorizontal,
+  RectangleVertical,
+  Smartphone,
   Upload,
   X,
 } from 'lucide-react';
 import { PrintExportOptions } from '../vector/fileExporters';
-import { PRINT_PAPER_PRESETS, UNIT_LABELS, pxToUnit, unitToPx } from '../vector/prepress';
+import { UNIT_LABELS, pxToUnit, unitToPx } from '../vector/prepress';
 import { SAMPLE_FILES } from '../vector/samples';
 import { Artboard, DocumentUnit } from '../vector/types';
 
@@ -659,50 +667,172 @@ export const ExportModal: React.FC<ExportModalProps> = ({
   );
 };
 
+type NewDocCategory = 'mobile' | 'web' | 'print' | 'film' | 'art';
+
+interface IllustratorDocPreset {
+  id: string;
+  category: NewDocCategory;
+  name: string;
+  widthPx: number;
+  heightPx: number;
+  unit: DocumentUnit;
+  bleedMm: number;
+  colorMode: 'rgb' | 'cmyk';
+  rasterPpi: 72 | 150 | 300;
+}
+
+const mm2px = (mm: number) => Math.round((mm / 25.4) * 72);
+
+const ILLUSTRATOR_DOC_PRESETS: IllustratorDocPreset[] = [
+  // Mobile
+  { id: 'mob_iphone', category: 'mobile', name: 'iPhone 16 Pro', widthPx: 1206, heightPx: 2622, unit: 'px', bleedMm: 0, colorMode: 'rgb', rasterPpi: 72 },
+  { id: 'mob_android', category: 'mobile', name: 'Android Compact', widthPx: 1080, heightPx: 2400, unit: 'px', bleedMm: 0, colorMode: 'rgb', rasterPpi: 72 },
+  { id: 'mob_ipad', category: 'mobile', name: 'iPad Pro 13"', widthPx: 2064, heightPx: 2752, unit: 'px', bleedMm: 0, colorMode: 'rgb', rasterPpi: 72 },
+  { id: 'mob_ig_story', category: 'mobile', name: 'IG / TikTok Story', widthPx: 1080, heightPx: 1920, unit: 'px', bleedMm: 0, colorMode: 'rgb', rasterPpi: 72 },
+  // Web
+  { id: 'web_common', category: 'web', name: 'Web Common', widthPx: 1366, heightPx: 768, unit: 'px', bleedMm: 0, colorMode: 'rgb', rasterPpi: 72 },
+  { id: 'web_large', category: 'web', name: 'Web Large (1920)', widthPx: 1920, heightPx: 1080, unit: 'px', bleedMm: 0, colorMode: 'rgb', rasterPpi: 72 },
+  { id: 'web_macbook', category: 'web', name: 'Desktop 1440', widthPx: 1440, heightPx: 900, unit: 'px', bleedMm: 0, colorMode: 'rgb', rasterPpi: 72 },
+  { id: 'web_social_sq', category: 'web', name: 'Social Square', widthPx: 1080, heightPx: 1080, unit: 'px', bleedMm: 0, colorMode: 'rgb', rasterPpi: 72 },
+  // Print
+  { id: 'prt_a4', category: 'print', name: 'A4', widthPx: mm2px(210), heightPx: mm2px(297), unit: 'mm', bleedMm: 3, colorMode: 'cmyk', rasterPpi: 300 },
+  { id: 'prt_a3', category: 'print', name: 'A3', widthPx: mm2px(297), heightPx: mm2px(420), unit: 'mm', bleedMm: 3, colorMode: 'cmyk', rasterPpi: 300 },
+  { id: 'prt_a5', category: 'print', name: 'A5', widthPx: mm2px(148), heightPx: mm2px(210), unit: 'mm', bleedMm: 3, colorMode: 'cmyk', rasterPpi: 300 },
+  { id: 'prt_f4', category: 'print', name: 'F4 / Folio', widthPx: mm2px(215), heightPx: mm2px(330), unit: 'mm', bleedMm: 3, colorMode: 'cmyk', rasterPpi: 300 },
+  { id: 'prt_letter', category: 'print', name: 'US Letter', widthPx: 612, heightPx: 792, unit: 'pt', bleedMm: 3, colorMode: 'cmyk', rasterPpi: 300 },
+  { id: 'prt_card', category: 'print', name: 'Kartu Nama', widthPx: mm2px(90), heightPx: mm2px(55), unit: 'mm', bleedMm: 3, colorMode: 'cmyk', rasterPpi: 300 },
+  { id: 'prt_banner', category: 'print', name: 'Spanduk 300×100cm', widthPx: mm2px(750), heightPx: mm2px(250), unit: 'cm', bleedMm: 5, colorMode: 'cmyk', rasterPpi: 150 },
+  // Film & Video
+  { id: 'vid_fhd', category: 'film', name: 'HDTV 1080p', widthPx: 1920, heightPx: 1080, unit: 'px', bleedMm: 0, colorMode: 'rgb', rasterPpi: 72 },
+  { id: 'vid_4k', category: 'film', name: '4K UHD', widthPx: 3840, heightPx: 2160, unit: 'px', bleedMm: 0, colorMode: 'rgb', rasterPpi: 72 },
+  { id: 'vid_yt', category: 'film', name: 'YouTube Thumbnail', widthPx: 1280, heightPx: 720, unit: 'px', bleedMm: 0, colorMode: 'rgb', rasterPpi: 72 },
+  // Art & Illustration
+  { id: 'art_poster', category: 'art', name: 'Poster Studio', widthPx: 900, heightPx: 640, unit: 'px', bleedMm: 3, colorMode: 'rgb', rasterPpi: 300 },
+  { id: 'art_2048', category: 'art', name: 'Kanvas Ilustrasi 2K', widthPx: 2048, heightPx: 2048, unit: 'px', bleedMm: 0, colorMode: 'rgb', rasterPpi: 300 },
+  { id: 'art_postcard', category: 'art', name: 'Postcard 6×4 in', widthPx: 432, heightPx: 288, unit: 'in', bleedMm: 3, colorMode: 'cmyk', rasterPpi: 300 },
+  { id: 'art_a4_l', category: 'art', name: 'A4 Landscape', widthPx: mm2px(297), heightPx: mm2px(210), unit: 'mm', bleedMm: 3, colorMode: 'rgb', rasterPpi: 300 },
+];
+
+export interface NewDocCreateOptions {
+  artboardCount?: number;
+  colorMode?: 'rgb' | 'cmyk';
+  rasterPpi?: 72 | 150 | 300;
+}
+
 interface NewDocModalProps {
   isOpen: boolean;
   onClose: () => void;
-  onCreate: (title: string, artboard: Artboard, unit?: DocumentUnit, bleedPx?: number) => void;
+  onCreate: (
+    title: string,
+    artboard: Artboard,
+    unit?: DocumentUnit,
+    bleedPx?: number,
+    options?: NewDocCreateOptions
+  ) => void;
 }
 
 export const NewDocModal: React.FC<NewDocModalProps> = ({ isOpen, onClose, onCreate }) => {
-  const [title, setTitle] = useState('Karya Vektor Baru');
+  const [category, setCategory] = useState<NewDocCategory>('art');
+  const [selectedPresetId, setSelectedPresetId] = useState<string>('art_poster');
+  const [title, setTitle] = useState('Untitled-1');
   const [unit, setUnit] = useState<DocumentUnit>('px');
   const [widthPx, setWidthPx] = useState(900);
   const [heightPx, setHeightPx] = useState(640);
+  const [artboardCount, setArtboardCount] = useState(1);
   const [bleedMm, setBleedMm] = useState(3);
+  const [bleedLocked, setBleedLocked] = useState(true);
+  const [colorMode, setColorMode] = useState<'rgb' | 'cmyk'>('rgb');
+  const [rasterPpi, setRasterPpi] = useState<72 | 150 | 300>(300);
   const [background, setBackground] = useState('#FFFFFF');
 
   if (!isOpen) return null;
 
+  const isLandscape = widthPx >= heightPx;
   const displayW = Number(pxToUnit(widthPx, unit).toFixed(unit === 'px' || unit === 'pt' ? 0 : 1));
   const displayH = Number(pxToUnit(heightPx, unit).toFixed(unit === 'px' || unit === 'pt' ? 0 : 1));
+  const visiblePresets = ILLUSTRATOR_DOC_PRESETS.filter((p) => p.category === category);
+
+  const selectPreset = (p: IllustratorDocPreset) => {
+    setSelectedPresetId(p.id);
+    setWidthPx(p.widthPx);
+    setHeightPx(p.heightPx);
+    setUnit(p.unit);
+    setBleedMm(p.bleedMm);
+    setColorMode(p.colorMode);
+    setRasterPpi(p.rasterPpi);
+  };
+
+  const setOrientation = (landscape: boolean) => {
+    if (landscape && widthPx < heightPx) {
+      setWidthPx(heightPx);
+      setHeightPx(widthPx);
+    } else if (!landscape && widthPx > heightPx) {
+      setWidthPx(heightPx);
+      setHeightPx(widthPx);
+    }
+  };
+
+  const categories: Array<{ id: NewDocCategory; label: string; icon: React.ReactNode }> = [
+    { id: 'mobile', label: 'Mobile', icon: <Smartphone className="w-3.5 h-3.5" /> },
+    { id: 'web', label: 'Web', icon: <Globe className="w-3.5 h-3.5" /> },
+    { id: 'print', label: 'Print', icon: <Printer className="w-3.5 h-3.5" /> },
+    { id: 'film', label: 'Film & Video', icon: <Film className="w-3.5 h-3.5" /> },
+    { id: 'art', label: 'Art & Illustration', icon: <Palette className="w-3.5 h-3.5" /> },
+  ];
 
   return (
     <div
-      className="fixed inset-0 bg-black/70 backdrop-blur-xs z-50 flex items-center justify-center p-4"
+      className="fixed inset-0 bg-black/75 backdrop-blur-xs z-50 flex items-center justify-center p-4"
       role="dialog"
       aria-modal="true"
       aria-label="Buat Dokumen Baru"
     >
-      <div className="bg-[#1C1D21] border border-[#32353D] rounded-xl w-full max-w-lg shadow-2xl overflow-hidden">
-        <div className="px-5 py-4 border-b border-[#32353D] flex items-center justify-between">
-          <h2 className="text-base font-semibold text-white">Dokumen Baru (Digital &amp; Percetakan)</h2>
-          <button
-            type="button"
-            aria-label="Tutup dialog dokumen baru"
-            onClick={onClose}
-            className="p-1.5 rounded-md text-[#9CA3AF] hover:text-white hover:bg-[#2A2D34]"
-          >
-            <X className="w-4 h-4" />
-          </button>
+      <div className="bg-[#1C1D21] border border-[#32353D] rounded-xl w-full max-w-4xl shadow-2xl overflow-hidden flex flex-col max-h-[90vh]">
+        {/* Header + Category Tabs */}
+        <div className="px-5 pt-3.5 pb-2.5 border-b border-[#32353D] flex flex-col gap-3">
+          <div className="flex items-center justify-between">
+            <h2 className="text-base font-semibold text-white">New Document</h2>
+            <button
+              type="button"
+              aria-label="Tutup dialog dokumen baru"
+              onClick={onClose}
+              className="p-1.5 rounded-md text-[#9CA3AF] hover:text-white hover:bg-[#2A2D34]"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
+          <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5">
+            {categories.map((cat) => {
+              const active = category === cat.id;
+              return (
+                <button
+                  key={cat.id}
+                  type="button"
+                  onClick={() => {
+                    setCategory(cat.id);
+                    const first = ILLUSTRATOR_DOC_PRESETS.find((p) => p.category === cat.id);
+                    if (first) selectPreset(first);
+                  }}
+                  className={`px-3 py-1.5 rounded-md text-xs font-medium flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0 ${
+                    active
+                      ? 'bg-[#2680EB] text-white'
+                      : 'bg-[#23252B] text-[#9CA3AF] hover:text-white hover:bg-[#2D3038]'
+                  }`}
+                >
+                  {cat.icon}
+                  {cat.label}
+                </button>
+              );
+            })}
+          </div>
         </div>
 
+        {/* 2-Pane Body: Preset Cards Grid (Left) + Preset Details Sidebar (Right) */}
         <form
           onSubmit={(e) => {
             e.preventDefault();
             onCreate(
-              title.trim() || 'Dokumen Baru',
+              title.trim() || 'Untitled-1',
               {
                 name: 'Artboard 1',
                 width: Math.max(100, Math.round(widthPx)),
@@ -710,145 +840,274 @@ export const NewDocModal: React.FC<NewDocModalProps> = ({ isOpen, onClose, onCre
                 background,
               },
               unit,
-              unitToPx(bleedMm, 'mm')
+              unitToPx(bleedMm, 'mm'),
+              {
+                artboardCount: Math.min(8, Math.max(1, artboardCount)),
+                colorMode,
+                rasterPpi,
+              }
             );
             onClose();
           }}
-          className="p-5 space-y-4"
+          className="flex-1 min-h-0 grid grid-cols-1 md:grid-cols-12"
         >
-          <div className="grid grid-cols-3 gap-3">
-            <div className="col-span-2">
-              <label htmlFor="new-doc-title" className="block text-xs font-medium text-[#D1D5DB] mb-1">
-                Nama Dokumen
-              </label>
-              <input
-                id="new-doc-title"
-                value={title}
-                onChange={(e) => setTitle(e.target.value)}
-                className="w-full bg-[#141518] border border-[#32353D] rounded-md px-3 py-1.5 text-xs text-white focus:border-[#2F80ED] focus:outline-none"
-              />
+          {/* Left Pane: Blank Document Presets */}
+          <div className="md:col-span-7 p-5 overflow-y-auto border-b md:border-b-0 md:border-r border-[#32353D] bg-[#17181C]">
+            <div className="text-[11px] font-semibold text-[#9CA3AF] uppercase tracking-wider mb-3">
+              Blank Document Presets — {categories.find((c) => c.id === category)?.label}
             </div>
-            <div>
-              <label htmlFor="new-doc-unit" className="block text-xs font-medium text-[#D1D5DB] mb-1">
-                Satuan
-              </label>
-              <select
-                id="new-doc-unit"
-                value={unit}
-                onChange={(e) => setUnit(e.target.value as DocumentUnit)}
-                className="w-full bg-[#141518] border border-[#32353D] rounded-md px-2.5 py-1.5 text-xs text-white"
-              >
-                <option value="px">px</option>
-                <option value="mm">mm</option>
-                <option value="cm">cm</option>
-                <option value="in">in</option>
-                <option value="pt">pt</option>
-                <option value="pica">pica</option>
-              </select>
+            <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
+              {visiblePresets.map((p) => {
+                const isSelected = selectedPresetId === p.id;
+                const aspect = p.widthPx / Math.max(1, p.heightPx);
+                const boxW = aspect >= 1 ? 54 : Math.max(24, Math.round(54 * aspect));
+                const boxH = aspect >= 1 ? Math.max(24, Math.round(54 / aspect)) : 54;
+                const pW = Number(pxToUnit(p.widthPx, p.unit).toFixed(p.unit === 'px' || p.unit === 'pt' ? 0 : 1));
+                const pH = Number(pxToUnit(p.heightPx, p.unit).toFixed(p.unit === 'px' || p.unit === 'pt' ? 0 : 1));
+                return (
+                  <button
+                    key={p.id}
+                    type="button"
+                    onClick={() => selectPreset(p)}
+                    className={`p-3 rounded-lg border text-left flex flex-col items-center justify-between gap-2.5 transition-colors ${
+                      isSelected
+                        ? 'bg-[#2680EB]/15 border-[#2680EB] text-white'
+                        : 'bg-[#23252B] border-[#32353D] text-[#D1D5DB] hover:border-[#4B5563]'
+                    }`}
+                  >
+                    <div className="h-16 flex items-center justify-center w-full">
+                      <div
+                        style={{ width: `${boxW}px`, height: `${boxH}px` }}
+                        className={`border rounded-[2px] flex items-center justify-center text-[9px] font-mono-num ${
+                          isSelected
+                            ? 'bg-white text-[#1E1E1E] border-[#2680EB]'
+                            : 'bg-[#F3F4F6]/90 text-[#374151] border-[#6B7280]'
+                        }`}
+                      >
+                        {p.colorMode.toUpperCase()}
+                      </div>
+                    </div>
+                    <div className="w-full text-center">
+                      <div className="text-xs font-medium truncate">{p.name}</div>
+                      <div className="text-[10px] text-[#9CA3AF] font-mono-num">
+                        {pW} × {pH} {UNIT_LABELS[p.unit]}
+                      </div>
+                    </div>
+                  </button>
+                );
+              })}
             </div>
           </div>
 
-          <div>
-            <span className="block text-xs font-medium text-[#D1D5DB] mb-1.5">
-              Preset Kertas &amp; Media Cetak
-            </span>
-            <div className="grid grid-cols-3 gap-1.5 max-h-40 overflow-y-auto pr-0.5">
-              {PRINT_PAPER_PRESETS.slice(0, 9).map((p) => (
-                <button
-                  key={p.id}
-                  type="button"
-                  onClick={() => {
-                    setWidthPx(p.widthPx);
-                    setHeightPx(p.heightPx);
-                    setUnit(p.defaultUnit);
-                    setBleedMm(p.recommendedBleedMm);
-                  }}
-                  className={`p-2 rounded-md border text-left transition-colors ${
-                    Math.abs(widthPx - p.widthPx) <= 2 && Math.abs(heightPx - p.heightPx) <= 2
-                      ? 'bg-[#2F80ED]/15 border-[#2F80ED] text-white'
-                      : 'bg-[#23252B] border-[#32353D] text-[#D1D5DB] hover:border-[#4B5563]'
-                  }`}
-                >
-                  <div className="text-[11px] font-medium truncate">{p.name}</div>
-                  <div className="text-[10px] text-[#9CA3AF] font-mono-num">
-                    {p.widthPx} × {p.heightPx} px
+          {/* Right Pane: Preset Details */}
+          <div className="md:col-span-5 p-5 flex flex-col justify-between gap-4 bg-[#1C1D21] overflow-y-auto">
+            <div className="space-y-3.5">
+              <div className="text-xs font-semibold text-white">Preset Details</div>
+
+              <div>
+                <label htmlFor="new-doc-title" className="block text-[11px] text-[#9CA3AF] mb-1">
+                  Name
+                </label>
+                <input
+                  id="new-doc-title"
+                  value={title}
+                  onChange={(e) => setTitle(e.target.value)}
+                  className="w-full bg-[#141518] border border-[#32353D] rounded-md px-3 py-1.5 text-xs text-white focus:border-[#2F80ED] focus:outline-none"
+                />
+              </div>
+
+              <div className="grid grid-cols-3 gap-2">
+                <div>
+                  <label htmlFor="new-doc-w" className="block text-[11px] text-[#9CA3AF] mb-1">
+                    Width
+                  </label>
+                  <input
+                    id="new-doc-w"
+                    type="number"
+                    min={10}
+                    step={unit === 'px' || unit === 'pt' ? 1 : 0.1}
+                    value={displayW}
+                    onChange={(e) => setWidthPx(Math.max(100, unitToPx(Number(e.target.value) || 0, unit)))}
+                    className="w-full bg-[#141518] border border-[#32353D] rounded-md px-2 py-1.5 text-xs font-mono-num text-white focus:border-[#2F80ED] focus:outline-none"
+                  />
+                </div>
+                <div>
+                  <label htmlFor="new-doc-h" className="block text-[11px] text-[#9CA3AF] mb-1">
+                    Height
+                  </label>
+                  <input
+                    id="new-doc-h"
+                    type="number"
+                    min={10}
+                    step={unit === 'px' || unit === 'pt' ? 1 : 0.1}
+                    value={displayH}
+                    onChange={(e) => setHeightPx(Math.max(100, unitToPx(Number(e.target.value) || 0, unit)))}
+                    className="w-full bg-[#141518] border border-[#32353D] rounded-md px-2 py-1.5 text-xs font-mono-num text-white focus:border-[#2F80ED] focus:outline-none"
+                  />
+                </div>
+                <div>
+                  <label htmlFor="new-doc-unit" className="block text-[11px] text-[#9CA3AF] mb-1">
+                    Units
+                  </label>
+                  <select
+                    id="new-doc-unit"
+                    value={unit}
+                    onChange={(e) => setUnit(e.target.value as DocumentUnit)}
+                    className="w-full bg-[#141518] border border-[#32353D] rounded-md px-2 py-1.5 text-xs text-white"
+                  >
+                    <option value="px">Pixels (px)</option>
+                    <option value="pt">Points (pt)</option>
+                    <option value="mm">Millimeters (mm)</option>
+                    <option value="cm">Centimeters (cm)</option>
+                    <option value="in">Inches (in)</option>
+                    <option value="pica">Picas (pc)</option>
+                  </select>
+                </div>
+              </div>
+
+              {/* Orientation & Artboards */}
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <span className="block text-[11px] text-[#9CA3AF] mb-1">Orientation</span>
+                  <div className="flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      aria-label="Orientation Portrait"
+                      aria-pressed={!isLandscape}
+                      onClick={() => setOrientation(false)}
+                      className={`flex-1 py-1.5 rounded border flex items-center justify-center gap-1 text-[11px] ${
+                        !isLandscape
+                          ? 'bg-[#2680EB] border-[#2680EB] text-white'
+                          : 'bg-[#141518] border-[#32353D] text-[#9CA3AF] hover:text-white'
+                      }`}
+                    >
+                      <RectangleVertical className="w-3.5 h-3.5" /> Portrait
+                    </button>
+                    <button
+                      type="button"
+                      aria-label="Orientation Landscape"
+                      aria-pressed={isLandscape}
+                      onClick={() => setOrientation(true)}
+                      className={`flex-1 py-1.5 rounded border flex items-center justify-center gap-1 text-[11px] ${
+                        isLandscape
+                          ? 'bg-[#2680EB] border-[#2680EB] text-white'
+                          : 'bg-[#141518] border-[#32353D] text-[#9CA3AF] hover:text-white'
+                      }`}
+                    >
+                      <RectangleHorizontal className="w-3.5 h-3.5" /> Landscape
+                    </button>
                   </div>
-                </button>
-              ))}
-            </div>
-          </div>
+                </div>
+                <div>
+                  <label htmlFor="new-doc-artboards" className="block text-[11px] text-[#9CA3AF] mb-1">
+                    Artboards
+                  </label>
+                  <input
+                    id="new-doc-artboards"
+                    type="number"
+                    min={1}
+                    max={8}
+                    value={artboardCount}
+                    onChange={(e) => setArtboardCount(Math.min(8, Math.max(1, Number(e.target.value) || 1)))}
+                    className="w-full bg-[#141518] border border-[#32353D] rounded-md px-2.5 py-1.5 text-xs font-mono-num text-white focus:border-[#2F80ED] focus:outline-none"
+                  />
+                </div>
+              </div>
 
-          <div className="grid grid-cols-4 gap-2.5">
-            <div>
-              <label htmlFor="new-doc-w" className="block text-[11px] text-[#9CA3AF] mb-1">
-                Lebar ({UNIT_LABELS[unit]})
-              </label>
-              <input
-                id="new-doc-w"
-                type="number"
-                min={10}
-                step={unit === 'px' || unit === 'pt' ? 1 : 0.1}
-                value={displayW}
-                onChange={(e) => setWidthPx(Math.max(100, unitToPx(Number(e.target.value) || 0, unit)))}
-                className="w-full bg-[#141518] border border-[#32353D] rounded-md px-2 py-1.5 text-xs font-mono-num text-white focus:border-[#2F80ED] focus:outline-none"
-              />
-            </div>
-            <div>
-              <label htmlFor="new-doc-h" className="block text-[11px] text-[#9CA3AF] mb-1">
-                Tinggi ({UNIT_LABELS[unit]})
-              </label>
-              <input
-                id="new-doc-h"
-                type="number"
-                min={10}
-                step={unit === 'px' || unit === 'pt' ? 1 : 0.1}
-                value={displayH}
-                onChange={(e) => setHeightPx(Math.max(100, unitToPx(Number(e.target.value) || 0, unit)))}
-                className="w-full bg-[#141518] border border-[#32353D] rounded-md px-2 py-1.5 text-xs font-mono-num text-white focus:border-[#2F80ED] focus:outline-none"
-              />
-            </div>
-            <div>
-              <label htmlFor="new-doc-bleed" className="block text-[11px] text-[#9CA3AF] mb-1">
-                Bleed (mm)
-              </label>
-              <input
-                id="new-doc-bleed"
-                type="number"
-                min={0}
-                max={25}
-                value={bleedMm}
-                onChange={(e) => setBleedMm(Math.max(0, Number(e.target.value)))}
-                className="w-full bg-[#141518] border border-[#32353D] rounded-md px-2 py-1.5 text-xs font-mono-num text-white focus:border-[#2F80ED] focus:outline-none"
-              />
-            </div>
-            <div>
-              <label htmlFor="new-doc-bg" className="block text-[11px] text-[#9CA3AF] mb-1">
-                Latar
-              </label>
-              <input
-                id="new-doc-bg"
-                type="color"
-                value={background}
-                onChange={(e) => setBackground(e.target.value)}
-                className="w-full h-[30px] bg-[#141518] border border-[#32353D] rounded-md p-0.5 cursor-pointer"
-              />
-            </div>
-          </div>
+              {/* Bleed (Linked T/B/L/R) */}
+              <div>
+                <div className="flex items-center justify-between mb-1">
+                  <label htmlFor="new-doc-bleed" className="text-[11px] text-[#9CA3AF]">
+                    Bleed (Top / Bottom / Left / Right · mm)
+                  </label>
+                  <button
+                    type="button"
+                    onClick={() => setBleedLocked((v) => !v)}
+                    title="Tautkan nilai Bleed"
+                    className="p-0.5 rounded text-[#9CA3AF] hover:text-white"
+                  >
+                    {bleedLocked ? <Link2 className="w-3.5 h-3.5 text-[#60A5FA]" /> : <Link2Off className="w-3.5 h-3.5" />}
+                  </button>
+                </div>
+                <div className="grid grid-cols-4 gap-1.5">
+                  {(['Top', 'Bottom', 'Left', 'Right'] as const).map((side, idx) => (
+                    <input
+                      key={side}
+                      id={idx === 0 ? 'new-doc-bleed' : undefined}
+                      aria-label={`Bleed ${side} mm`}
+                      type="number"
+                      min={0}
+                      max={25}
+                      step={0.5}
+                      value={bleedMm}
+                      onChange={(e) => setBleedMm(Math.max(0, Number(e.target.value) || 0))}
+                      className="w-full bg-[#141518] border border-[#32353D] rounded px-2 py-1 text-xs font-mono-num text-white"
+                    />
+                  ))}
+                </div>
+              </div>
 
-          <div className="pt-2 flex justify-end gap-2">
-            <button
-              type="button"
-              onClick={onClose}
-              className="px-3.5 py-2 rounded-md bg-[#25272C] hover:bg-[#32353D] text-xs font-medium text-[#D1D5DB]"
-            >
-              Batal
-            </button>
-            <button
-              type="submit"
-              className="px-4 py-2 rounded-md bg-[#2F80ED] hover:bg-[#2563EB] text-xs font-medium text-white"
-            >
-              Buat Artboard
-            </button>
+              {/* Advanced Options: Color Mode, Raster Effects, Background */}
+              <div className="pt-2 border-t border-[#32353D] grid grid-cols-3 gap-2">
+                <div>
+                  <label htmlFor="new-doc-colormode" className="block text-[11px] text-[#9CA3AF] mb-1">
+                    Color Mode
+                  </label>
+                  <select
+                    id="new-doc-colormode"
+                    value={colorMode}
+                    onChange={(e) => setColorMode(e.target.value as 'rgb' | 'cmyk')}
+                    className="w-full bg-[#141518] border border-[#32353D] rounded px-2 py-1.5 text-xs text-white"
+                  >
+                    <option value="rgb">RGB Color</option>
+                    <option value="cmyk">CMYK Color</option>
+                  </select>
+                </div>
+                <div>
+                  <label htmlFor="new-doc-ppi" className="block text-[11px] text-[#9CA3AF] mb-1">
+                    Raster Effects
+                  </label>
+                  <select
+                    id="new-doc-ppi"
+                    value={rasterPpi}
+                    onChange={(e) => setRasterPpi(Number(e.target.value) as 72 | 150 | 300)}
+                    className="w-full bg-[#141518] border border-[#32353D] rounded px-2 py-1.5 text-xs text-white"
+                  >
+                    <option value={300}>High (300 ppi)</option>
+                    <option value={150}>Medium (150 ppi)</option>
+                    <option value={72}>Screen (72 ppi)</option>
+                  </select>
+                </div>
+                <div>
+                  <label htmlFor="new-doc-bg" className="block text-[11px] text-[#9CA3AF] mb-1">
+                    Background
+                  </label>
+                  <input
+                    id="new-doc-bg"
+                    type="color"
+                    value={background}
+                    onChange={(e) => setBackground(e.target.value)}
+                    className="w-full h-[30px] bg-[#141518] border border-[#32353D] rounded p-0.5 cursor-pointer"
+                  />
+                </div>
+              </div>
+            </div>
+
+            <div className="pt-3 border-t border-[#32353D] flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={onClose}
+                className="px-4 py-2 rounded-md bg-[#25272C] hover:bg-[#32353D] text-xs font-medium text-[#D1D5DB]"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                className="px-5 py-2 rounded-md bg-[#2680EB] hover:bg-[#1D6FE0] text-xs font-semibold text-white"
+              >
+                Create
+              </button>
+            </div>
           </div>
         </form>
       </div>

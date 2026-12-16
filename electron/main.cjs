@@ -505,8 +505,28 @@ if (!gotSingleInstanceLock) {
       const updater = initAutoUpdater();
       if (canUseNativeAutoUpdater() && updater) {
         emitUpdaterState({ status: 'downloading', progressPercent: 0, error: undefined });
-        await updater.downloadUpdate();
-        return lastUpdaterState;
+        try {
+          await updater.downloadUpdate();
+          return lastUpdaterState;
+        } catch (err) {
+          try {
+            await updater.checkForUpdates();
+            await updater.downloadUpdate();
+            return lastUpdaterState;
+          } catch (retryErr) {
+            const targetUrl = lastUpdaterState.downloadUrl || lastUpdaterState.releaseUrl;
+            if (targetUrl) {
+              await shell.openExternal(targetUrl);
+              return emitUpdaterState({
+                status: 'available',
+                error: undefined,
+                infoMessage: 'Membuka tautan penginstal resmi dari GitHub Releases.',
+              });
+            }
+            const msg = retryErr instanceof Error ? retryErr.message : err instanceof Error ? err.message : 'Gagal mengunduh pembaruan.';
+            return emitUpdaterState({ status: 'error', error: msg });
+          }
+        }
       }
       if (lastUpdaterState.downloadUrl) {
         await shell.openExternal(lastUpdaterState.downloadUrl);

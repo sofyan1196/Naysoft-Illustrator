@@ -491,3 +491,237 @@ export const FontManagerModal: React.FC<FontManagerModalProps> = ({
     </div>
   );
 };
+
+interface GlyphsModalProps {
+  isOpen: boolean;
+  onClose: () => void;
+  activeFontFamily: string;
+  hasTextSelection: boolean;
+  onInsertGlyph: (glyph: string) => void;
+}
+
+const GLYPH_CATEGORIES: Array<{
+  id: string;
+  label: string;
+  glyphs: Array<{ char: string; name: string; code: string }>;
+}> = [
+  {
+    id: 'punctuation',
+    label: 'Tanda Baca',
+    glyphs: [
+      { char: '—', name: 'Em Dash', code: 'U+2014' },
+      { char: '–', name: 'En Dash', code: 'U+2013' },
+      { char: '…', name: 'Ellipsis', code: 'U+2026' },
+      { char: '«', name: 'Left Guillemet', code: 'U+00AB' },
+      { char: '»', name: 'Right Guillemet', code: 'U+00BB' },
+      { char: '“', name: 'Left Double Quote', code: 'U+201C' },
+      { char: '”', name: 'Right Double Quote', code: 'U+201D' },
+      { char: '‘', name: 'Left Single Quote', code: 'U+2018' },
+      { char: '’', name: 'Right Single Quote', code: 'U+2019' },
+      { char: '•', name: 'Bullet', code: 'U+2022' },
+      { char: '§', name: 'Section', code: 'U+00A7' },
+      { char: '¶', name: 'Pilcrow', code: 'U+00B6' },
+      { char: '†', name: 'Dagger', code: 'U+2020' },
+      { char: '‡', name: 'Double Dagger', code: 'U+2021' },
+      { char: '©', name: 'Copyright', code: 'U+00A9' },
+      { char: '®', name: 'Registered', code: 'U+00AE' },
+      { char: '™', name: 'Trademark', code: 'U+2122' },
+      { char: '°', name: 'Degree', code: 'U+00B0' },
+    ],
+  },
+  {
+    id: 'currency',
+    label: 'Mata Uang',
+    glyphs: [
+      { char: '$', name: 'Dollar', code: 'U+0024' },
+      { char: '€', name: 'Euro', code: 'U+20AC' },
+      { char: '£', name: 'Pound', code: 'U+00A3' },
+      { char: '¥', name: 'Yen', code: 'U+00A5' },
+      { char: '₩', name: 'Won', code: 'U+20A9' },
+      { char: '₹', name: 'Rupee', code: 'U+20B9' },
+      { char: '฿', name: 'Baht', code: 'U+0E3F' },
+      { char: '¢', name: 'Cent', code: 'U+00A2' },
+    ],
+  },
+  {
+    id: 'math',
+    label: 'Matematika',
+    glyphs: [
+      { char: '±', name: 'Plus-Minus', code: 'U+00B1' },
+      { char: '×', name: 'Multiply', code: 'U+00D7' },
+      { char: '÷', name: 'Divide', code: 'U+00F7' },
+      { char: '≠', name: 'Not Equal', code: 'U+2260' },
+      { char: '≈', name: 'Approx', code: 'U+2248' },
+      { char: '≤', name: 'Less or Equal', code: 'U+2264' },
+      { char: '≥', name: 'Greater or Equal', code: 'U+2265' },
+      { char: '∞', name: 'Infinity', code: 'U+221E' },
+      { char: '√', name: 'Square Root', code: 'U+221A' },
+      { char: 'π', name: 'Pi', code: 'U+03C0' },
+      { char: '∑', name: 'Sigma', code: 'U+2211' },
+      { char: 'Δ', name: 'Delta', code: 'U+0394' },
+      { char: '‰', name: 'Per Mille', code: 'U+2030' },
+      { char: '№', name: 'Numero', code: 'U+2116' },
+    ],
+  },
+  {
+    id: 'arrows',
+    label: 'Panah',
+    glyphs: [
+      { char: '→', name: 'Right Arrow', code: 'U+2192' },
+      { char: '←', name: 'Left Arrow', code: 'U+2190' },
+      { char: '↑', name: 'Up Arrow', code: 'U+2191' },
+      { char: '↓', name: 'Down Arrow', code: 'U+2193' },
+      { char: '↔', name: 'Left Right', code: 'U+2194' },
+      { char: '↗', name: 'North East', code: 'U+2197' },
+      { char: '↘', name: 'South East', code: 'U+2198' },
+      { char: '➜', name: 'Heavy Arrow', code: 'U+279C' },
+      { char: '➤', name: 'Arrowhead', code: 'U+27A4' },
+      { char: '↺', name: 'Counterclockwise', code: 'U+21BA' },
+      { char: '↻', name: 'Clockwise', code: 'U+21BB' },
+      { char: '✓', name: 'Checkmark', code: 'U+2713' },
+    ],
+  },
+  {
+    id: 'ornaments',
+    label: 'Geometri & Simbol',
+    glyphs: [
+      { char: '★', name: 'Filled Star', code: 'U+2605' },
+      { char: '☆', name: 'Outline Star', code: 'U+2606' },
+      { char: '✦', name: 'Four-Point Star', code: 'U+2726' },
+      { char: '◆', name: 'Diamond', code: 'U+25C6' },
+      { char: '◇', name: 'White Diamond', code: 'U+25C7' },
+      { char: '●', name: 'Black Circle', code: 'U+25CF' },
+      { char: '○', name: 'White Circle', code: 'U+25CB' },
+      { char: '◎', name: 'Bullseye', code: 'U+25CE' },
+      { char: '■', name: 'Black Square', code: 'U+25A0' },
+      { char: '▲', name: 'Triangle Up', code: 'U+25B2' },
+      { char: '♥', name: 'Heart', code: 'U+2665' },
+      { char: '☀', name: 'Sun', code: 'U+2600' },
+      { char: '⚡', name: 'Zap', code: 'U+26A1' },
+      { char: '✂', name: 'Scissors', code: 'U+2702' },
+    ],
+  },
+];
+
+export const GlyphsModal: React.FC<GlyphsModalProps> = ({
+  isOpen,
+  onClose,
+  activeFontFamily,
+  hasTextSelection,
+  onInsertGlyph,
+}) => {
+  const [catId, setCatId] = useState<string>('all');
+  const [recentGlyphs, setRecentGlyphs] = useState<string[]>(['—', '•', '©', '™', '→', '✦']);
+
+  const displayedGlyphs = useMemo(() => {
+    if (catId === 'all') return GLYPH_CATEGORIES.flatMap((c) => c.glyphs);
+    return GLYPH_CATEGORIES.find((c) => c.id === catId)?.glyphs ?? [];
+  }, [catId]);
+
+  if (!isOpen) return null;
+
+  const handlePickGlyph = (char: string) => {
+    setRecentGlyphs((prev) => [char, ...prev.filter((g) => g !== char)].slice(0, 12));
+    onInsertGlyph(char);
+  };
+
+  return (
+    <div
+      className="fixed inset-0 bg-black/70 backdrop-blur-xs z-50 flex items-center justify-center p-4"
+      role="dialog"
+      aria-modal="true"
+      aria-label="Panel Glyphs"
+    >
+      <div className="bg-[#1E1E1E] border border-[#454545] rounded-xl w-full max-w-xl shadow-2xl overflow-hidden flex flex-col max-h-[85vh]">
+        <div className="px-4 py-3 border-b border-[#383838] flex items-center justify-between shrink-0 bg-[#252525]">
+          <div className="flex items-center gap-2">
+            <Type className="w-4 h-4 text-[#FF9A00]" />
+            <div>
+              <h2 className="text-xs font-semibold text-[#F2F2F2]">Glyphs ({activeFontFamily})</h2>
+              <p className="text-[11px] text-[#A0A0A0]">
+                {hasTextSelection
+                  ? 'Klik glyph untuk menyisipkan ke teks terpilih'
+                  : 'Klik glyph untuk membuat objek teks baru di kanvas'}
+              </p>
+            </div>
+          </div>
+          <button
+            type="button"
+            aria-label="Tutup Glyphs"
+            onClick={onClose}
+            className="p-1.5 rounded text-[#A0A0A0] hover:text-white hover:bg-[#323232]"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+
+        <div className="p-4 space-y-3 overflow-y-auto">
+          {recentGlyphs.length > 0 && (
+            <div>
+              <span className="block text-[10px] font-semibold uppercase tracking-wider text-[#A0A0A0] mb-1.5">
+                Baru Digunakan
+              </span>
+              <div className="flex flex-wrap gap-1">
+                {recentGlyphs.map((g) => (
+                  <button
+                    key={`rec_${g}`}
+                    type="button"
+                    onClick={() => handlePickGlyph(g)}
+                    style={{ fontFamily: activeFontFamily }}
+                    className="w-8 h-8 rounded bg-[#2B2B2B] hover:bg-[#2680EB] border border-[#454545] hover:border-[#2680EB] text-sm text-[#F2F2F2] hover:text-white flex items-center justify-center transition-colors"
+                  >
+                    {g}
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
+
+          <div className="flex flex-wrap items-center gap-1 border-b border-[#383838] pb-2">
+            <button
+              type="button"
+              onClick={() => setCatId('all')}
+              className={`px-2.5 py-1 rounded text-[11px] font-medium transition-colors ${
+                catId === 'all'
+                  ? 'bg-[#2680EB] text-white'
+                  : 'bg-[#2B2B2B] text-[#D1D5DB] hover:bg-[#383838]'
+              }`}
+            >
+              Semua
+            </button>
+            {GLYPH_CATEGORIES.map((c) => (
+              <button
+                key={c.id}
+                type="button"
+                onClick={() => setCatId(c.id)}
+                className={`px-2.5 py-1 rounded text-[11px] font-medium transition-colors ${
+                  catId === c.id
+                    ? 'bg-[#2680EB] text-white'
+                    : 'bg-[#2B2B2B] text-[#D1D5DB] hover:bg-[#383838]'
+                }`}
+              >
+                {c.label}
+              </button>
+            ))}
+          </div>
+
+          <div className="grid grid-cols-8 sm:grid-cols-10 gap-1.5">
+            {displayedGlyphs.map((item) => (
+              <button
+                key={`${item.code}_${item.name}`}
+                type="button"
+                title={`${item.name} (${item.code})`}
+                onClick={() => handlePickGlyph(item.char)}
+                style={{ fontFamily: activeFontFamily }}
+                className="h-10 rounded bg-[#141518] hover:bg-[#2680EB] border border-[#383838] hover:border-[#2680EB] text-base text-[#F2F2F2] hover:text-white flex flex-col items-center justify-center transition-colors"
+              >
+                <span>{item.char}</span>
+              </button>
+            ))}
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+};
+

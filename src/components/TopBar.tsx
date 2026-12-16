@@ -23,7 +23,6 @@ import {
   Moon,
   PanelRightClose,
   PanelRightOpen,
-  PenTool,
   Printer,
   Redo2,
   RefreshCw,
@@ -32,7 +31,6 @@ import {
   Search,
   SlidersHorizontal,
   Sparkles,
-  Spline,
   Sun,
   Trash2,
   Type,
@@ -161,8 +159,11 @@ interface TopBarProps {
   inspectorCollapsed?: boolean;
   onToggleInspectorCollapsed?: () => void;
   onFocusInspectorTab?: (tab: 'properties' | 'layers' | 'swatches' | 'assets') => void;
-  themeMode?: 'illustrator' | 'dark' | 'light';
+  themeMode?: 'illustrator' | 'mediumDark' | 'dark' | 'light';
   onToggleThemeMode?: () => void;
+  onSelectThemeMode?: (mode: 'illustrator' | 'mediumDark' | 'dark' | 'light') => void;
+  showControlBar?: boolean;
+  onToggleControlBar?: () => void;
   onOpenCommandSearch?: () => void;
   onOpenShortcutSettings?: () => void;
   onOpenHelpModal?: () => void;
@@ -193,9 +194,23 @@ interface TopBarProps {
   onStartTutorialTour?: () => void;
   onOpenAboutModal?: () => void;
   onOpenRotateModal?: () => void;
+  onOpenGlyphsModal?: () => void;
+  floatingPanels?: { navigator: boolean; history: boolean; appearance: boolean };
+  onToggleFloatingPanel?: (panel: 'navigator' | 'history' | 'appearance') => void;
 }
 
-type MenuKey = 'file' | 'edit' | 'object' | 'path' | 'text' | 'filters' | 'view' | 'window' | 'help' | null;
+type MenuKey =
+  | 'file'
+  | 'edit'
+  | 'object'
+  | 'type'
+  | 'select'
+  | 'effect'
+  | 'view'
+  | 'window'
+  | 'help'
+  | 'workspace'
+  | null;
 
 export const TopBar: React.FC<TopBarProps> = ({
   title,
@@ -313,6 +328,9 @@ export const TopBar: React.FC<TopBarProps> = ({
   onFocusInspectorTab,
   themeMode = 'illustrator',
   onToggleThemeMode,
+  onSelectThemeMode,
+  showControlBar = true,
+  onToggleControlBar,
   onOpenCommandSearch,
   onOpenShortcutSettings,
   onOpenHelpModal,
@@ -343,11 +361,15 @@ export const TopBar: React.FC<TopBarProps> = ({
   onStartTutorialTour,
   onOpenAboutModal,
   onOpenRotateModal,
+  onOpenGlyphsModal,
+  floatingPanels,
+  onToggleFloatingPanel,
 }) => {
   const [openMenu, setOpenMenu] = useState<MenuKey>(null);
   const [editingTitle, setEditingTitle] = useState(false);
   const [draftTitle, setDraftTitle] = useState(title);
   const menuRef = useRef<HTMLDivElement>(null);
+  const workspaceRef = useRef<HTMLDivElement>(null);
   const imageInputRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
@@ -356,7 +378,10 @@ export const TopBar: React.FC<TopBarProps> = ({
 
   useEffect(() => {
     const handleOutside = (e: MouseEvent) => {
-      if (menuRef.current && !menuRef.current.contains(e.target as Node)) {
+      const target = e.target as Node;
+      const inMenu = menuRef.current && menuRef.current.contains(target);
+      const inWs = workspaceRef.current && workspaceRef.current.contains(target);
+      if (!inMenu && !inWs) {
         setOpenMenu(null);
       }
     };
@@ -372,9 +397,9 @@ export const TopBar: React.FC<TopBarProps> = ({
   };
 
   return (
-    <header data-tour="topbar" className="h-12 bg-[#202020] border-b border-[#454545] px-2.5 flex items-center justify-between gap-2 select-none shrink-0 z-30">
-      {/* Left: Brand & Studio Menus */}
-      <div className="flex items-center gap-1.5 shrink-0" ref={menuRef}>
+    <header data-tour="topbar" className="h-9 bg-[#202020] border-b border-[#454545] px-2 flex items-center justify-between gap-2 select-none shrink-0 z-30">
+      {/* Left: Brand & Illustrator 9-Menu Bar */}
+      <div className="flex items-center gap-1 shrink-0" ref={menuRef}>
         <button
           type="button"
           onClick={() => onOpenAboutModal?.()}
@@ -382,10 +407,10 @@ export const TopBar: React.FC<TopBarProps> = ({
           className="flex items-center gap-1.5 shrink-0 px-1 py-0.5 rounded hover:bg-[#2B2B2B] transition-colors"
         >
           <span className="hidden 2xl:inline-flex">
-            <BrandLogo variant="horizontal" theme={themeMode === 'light' ? 'light' : 'dark'} size={22} />
+            <BrandLogo variant="horizontal" theme={themeMode === 'light' ? 'light' : 'dark'} size={20} />
           </span>
           <span className="inline-flex 2xl:hidden">
-            <BrandLogo variant="icon" theme={themeMode === 'light' ? 'light' : 'dark'} size={24} />
+            <BrandLogo variant="icon" theme={themeMode === 'light' ? 'light' : 'dark'} size={22} />
           </span>
         </button>
 
@@ -687,73 +712,6 @@ export const TopBar: React.FC<TopBarProps> = ({
                 </button>
                 <button
                   type="button"
-                  onClick={() => {
-                    setOpenMenu(null);
-                    onSelectAll();
-                  }}
-                  className="w-full px-3 py-1.5 text-left text-xs hover:bg-[#2F80ED] hover:text-white flex items-center justify-between"
-                >
-                  <span>Pilih Semua</span>
-                  <span className="text-[10px] opacity-60 font-mono-num">Ctrl+A</span>
-                </button>
-                <div className="my-1 border-t border-[#32353D]" />
-                <button
-                  type="button"
-                  disabled={!hasSelection}
-                  onClick={() => {
-                    setOpenMenu(null);
-                    onDeselectAll?.();
-                  }}
-                  className="w-full px-3 py-1.5 text-left text-xs hover:bg-[#2680EB] hover:text-white disabled:opacity-40 flex items-center justify-between"
-                >
-                  <span>Batal Pilihan</span>
-                  <span className="text-[10px] opacity-60 font-mono-num">Ctrl+Shift+A</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setOpenMenu(null);
-                    onInvertSelection?.();
-                  }}
-                  className="w-full px-3 py-1.5 text-left text-xs hover:bg-[#2680EB] hover:text-white"
-                >
-                  Balikkan Seleksi (Inverse)
-                </button>
-                <button
-                  type="button"
-                  disabled={!hasSelection}
-                  onClick={() => {
-                    setOpenMenu(null);
-                    onSelectSameFill?.();
-                  }}
-                  className="w-full px-3 py-1.5 text-left text-xs hover:bg-[#2680EB] hover:text-white disabled:opacity-40"
-                >
-                  Pilih Fill Warna Sama
-                </button>
-                <button
-                  type="button"
-                  disabled={!hasSelection}
-                  onClick={() => {
-                    setOpenMenu(null);
-                    onSelectSameStroke?.();
-                  }}
-                  className="w-full px-3 py-1.5 text-left text-xs hover:bg-[#2680EB] hover:text-white disabled:opacity-40"
-                >
-                  Pilih Stroke Warna Sama
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setOpenMenu(null);
-                    onSelectAllText?.();
-                  }}
-                  className="w-full px-3 py-1.5 text-left text-xs hover:bg-[#2680EB] hover:text-white"
-                >
-                  Pilih Semua Objek Teks
-                </button>
-                <div className="my-1 border-t border-[#32353D]" />
-                <button
-                  type="button"
                   disabled={!hasSelection}
                   onClick={() => {
                     setOpenMenu(null);
@@ -762,24 +720,55 @@ export const TopBar: React.FC<TopBarProps> = ({
                   className="w-full px-3 py-1.5 text-left text-xs hover:bg-red-600 hover:text-white disabled:opacity-40 flex items-center justify-between"
                 >
                   <span className="flex items-center gap-2">
-                    <Trash2 className="w-3.5 h-3.5" /> Hapus Objek
+                    <Trash2 className="w-3.5 h-3.5" /> Clear / Hapus Objek
                   </span>
                   <span className="text-[10px] opacity-60 font-mono-num">Del</span>
                 </button>
+                <div className="my-1 border-t border-[#32353D]" />
+                <button
+                  type="button"
+                  onClick={() => {
+                    setOpenMenu(null);
+                    onOpenFindReplace();
+                  }}
+                  className="w-full px-3 py-1.5 text-left text-xs hover:bg-[#2F80ED] hover:text-white flex items-center justify-between"
+                >
+                  <span>Find and Replace...</span>
+                  <span className="text-[10px] opacity-60 font-mono-num">Ctrl+F</span>
+                </button>
+                {onOpenRecolorModal && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setOpenMenu(null);
+                      onOpenRecolorModal();
+                    }}
+                    className="w-full px-3 py-1.5 text-left text-xs hover:bg-[#2F80ED] hover:text-white"
+                  >
+                    Edit Colors ▸ Recolor Artwork...
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => {
+                    setOpenMenu(null);
+                    onOpenShortcutSettings?.();
+                  }}
+                  className="w-full px-3 py-1.5 text-left text-xs hover:bg-[#2F80ED] hover:text-white"
+                >
+                  Keyboard Shortcuts...
+                </button>
                 {onOpenRecoveryModal && (
-                  <>
-                    <div className="my-1 border-t border-[#32353D]" />
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setOpenMenu(null);
-                        onOpenRecoveryModal('history');
-                      }}
-                      className="w-full px-3 py-1.5 text-left text-xs hover:bg-[#2680EB] hover:text-white flex items-center gap-2"
-                    >
-                      <History className="w-3.5 h-3.5 text-[#60A5FA]" /> Kedalaman History...
-                    </button>
-                  </>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setOpenMenu(null);
+                      onOpenRecoveryModal('history');
+                    }}
+                    className="w-full px-3 py-1.5 text-left text-xs hover:bg-[#2680EB] hover:text-white flex items-center gap-2"
+                  >
+                    <History className="w-3.5 h-3.5 text-[#60A5FA]" /> Preferences &amp; History...
+                  </button>
                 )}
               </div>
             )}
@@ -1377,187 +1366,18 @@ export const TopBar: React.FC<TopBarProps> = ({
             )}
           </div>
 
-          {/* Path Menu */}
+          {/* Type Menu (Adobe Illustrator parity) */}
           <div className="relative">
             <button
               type="button"
-              onClick={() => setOpenMenu(openMenu === 'path' ? null : 'path')}
+              onClick={() => setOpenMenu(openMenu === 'type' ? null : 'type')}
               className={`px-2 py-1 rounded hover:bg-[#323232] transition-colors whitespace-nowrap shrink-0 ${
-                openMenu === 'path' ? 'bg-[#323232] text-[#FF9A00]' : ''
+                openMenu === 'type' ? 'bg-[#323232] text-[#FF9A00]' : ''
               }`}
             >
-              Path
+              Type
             </button>
-            {openMenu === 'path' && (
-              <div className="absolute left-0 top-full mt-1 w-64 bg-[#2B2B2B] border border-[#454545] rounded-lg shadow-xl py-1.5 z-50">
-                <button
-                  type="button"
-                  onClick={() => {
-                    setOpenMenu(null);
-                    onSelectTool('pen');
-                  }}
-                  className="w-full px-3 py-1.5 text-left text-xs hover:bg-[#2680EB] hover:text-white flex items-center justify-between"
-                >
-                  <span className="flex items-center gap-2">
-                    <PenTool className="w-3.5 h-3.5 text-[#FF9A00]" /> Pen Tool (Bezier)
-                  </span>
-                  <span className="text-[10px] opacity-60 font-mono-num">P</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setOpenMenu(null);
-                    onSelectTool('direct');
-                  }}
-                  className="w-full px-3 py-1.5 text-left text-xs hover:bg-[#2680EB] hover:text-white flex items-center justify-between"
-                >
-                  <span>Direct Selection (Anchor &amp; Handle)</span>
-                  <span className="text-[10px] opacity-60 font-mono-num">A</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setOpenMenu(null);
-                    onSelectTool('curvature');
-                  }}
-                  className="w-full px-3 py-1.5 text-left text-xs hover:bg-[#2680EB] hover:text-white flex items-center justify-between"
-                >
-                  <span>Curvature Tool</span>
-                  <span className="text-[10px] opacity-60 font-mono-num">Shift+C</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setOpenMenu(null);
-                    onSelectTool('scissors');
-                  }}
-                  className="w-full px-3 py-1.5 text-left text-xs hover:bg-[#2680EB] hover:text-white flex items-center justify-between"
-                >
-                  <span className="flex items-center gap-2">
-                    <Scissors className="w-3.5 h-3.5" /> Scissors / Potong Path
-                  </span>
-                  <span className="text-[10px] opacity-60 font-mono-num">C</span>
-                </button>
-                <div className="my-1 border-t border-[#454545]" />
-                <button
-                  type="button"
-                  disabled={!hasSelection}
-                  onClick={() => {
-                    setOpenMenu(null);
-                    onConvertToPath();
-                  }}
-                  className="w-full px-3 py-1.5 text-left text-xs hover:bg-[#2680EB] hover:text-white disabled:opacity-40 flex items-center gap-2"
-                >
-                  <Spline className="w-3.5 h-3.5 text-[#FF9A00]" /> Konversi ke Path Bezier
-                </button>
-                <button
-                  type="button"
-                  disabled={!hasSelection}
-                  onClick={() => {
-                    setOpenMenu(null);
-                    onOutlineStroke();
-                  }}
-                  className="w-full px-3 py-1.5 text-left text-xs hover:bg-[#2680EB] hover:text-white disabled:opacity-40"
-                >
-                  Outline Stroke (Garis → Bentuk)
-                </button>
-                <button
-                  type="button"
-                  disabled={!hasSelection}
-                  onClick={() => {
-                    setOpenMenu(null);
-                    onOffsetPath(12);
-                  }}
-                  className="w-full px-3 py-1.5 text-left text-xs hover:bg-[#2680EB] hover:text-white disabled:opacity-40"
-                >
-                  Offset Path (+12 px)
-                </button>
-                <button
-                  type="button"
-                  disabled={!hasSelection}
-                  onClick={() => {
-                    setOpenMenu(null);
-                    onSimplifyPath();
-                  }}
-                  className="w-full px-3 py-1.5 text-left text-xs hover:bg-[#2680EB] hover:text-white disabled:opacity-40"
-                >
-                  Simplify Path (Haluskan Titik)
-                </button>
-                <button
-                  type="button"
-                  disabled={!hasSelection}
-                  onClick={() => {
-                    setOpenMenu(null);
-                    onJoinPaths();
-                  }}
-                  className="w-full px-3 py-1.5 text-left text-xs hover:bg-[#2680EB] hover:text-white disabled:opacity-40 flex items-center justify-between"
-                >
-                  <span>Gabung Path (Join)</span>
-                  <span className="text-[10px] opacity-60 font-mono-num">Ctrl+J</span>
-                </button>
-                <button
-                  type="button"
-                  disabled={!hasSelection}
-                  onClick={() => {
-                    setOpenMenu(null);
-                    onReversePath();
-                  }}
-                  className="w-full px-3 py-1.5 text-left text-xs hover:bg-[#2680EB] hover:text-white disabled:opacity-40"
-                >
-                  Balik Arah Path (Reverse)
-                </button>
-                <button
-                  type="button"
-                  disabled={!hasSelection}
-                  onClick={() => {
-                    setOpenMenu(null);
-                    onToggleCloseOpenPath();
-                  }}
-                  className="w-full px-3 py-1.5 text-left text-xs hover:bg-[#2680EB] hover:text-white disabled:opacity-40"
-                >
-                  Tutup / Buka Path
-                </button>
-                <div className="my-1 border-t border-[#454545]" />
-                <button
-                  type="button"
-                  disabled={!canClippingMask}
-                  onClick={() => {
-                    setOpenMenu(null);
-                    onMakeCompoundPath();
-                  }}
-                  className="w-full px-3 py-1.5 text-left text-xs hover:bg-[#2680EB] hover:text-white disabled:opacity-40 flex items-center justify-between"
-                >
-                  <span>Buat Compound Path</span>
-                  <span className="text-[10px] opacity-60 font-mono-num">Ctrl+8</span>
-                </button>
-                <button
-                  type="button"
-                  disabled={!hasCompoundPath}
-                  onClick={() => {
-                    setOpenMenu(null);
-                    onReleaseCompoundPath();
-                  }}
-                  className="w-full px-3 py-1.5 text-left text-xs hover:bg-[#2680EB] hover:text-white disabled:opacity-40 flex items-center justify-between"
-                >
-                  <span>Lepas Compound Path</span>
-                  <span className="text-[10px] opacity-60 font-mono-num">Ctrl+Alt+8</span>
-                </button>
-              </div>
-            )}
-          </div>
-
-          {/* Text Menu */}
-          <div className="relative">
-            <button
-              type="button"
-              onClick={() => setOpenMenu(openMenu === 'text' ? null : 'text')}
-              className={`px-2 py-1 rounded hover:bg-[#323232] transition-colors whitespace-nowrap shrink-0 ${
-                openMenu === 'text' ? 'bg-[#323232] text-[#FF9A00]' : ''
-              }`}
-            >
-              Text
-            </button>
-            {openMenu === 'text' && (
+            {openMenu === 'type' && (
               <div className="absolute left-0 top-full mt-1 w-64 bg-[#2B2B2B] border border-[#454545] rounded-lg shadow-xl py-1.5 z-50">
                 <button
                   type="button"
@@ -1591,8 +1411,19 @@ export const TopBar: React.FC<TopBarProps> = ({
                   }}
                   className="w-full px-3 py-1.5 text-left text-xs hover:bg-[#2F80ED] hover:text-white flex items-center justify-between"
                 >
-                  <span>Type on Path Tool (Kurva)</span>
+                  <span>Type on a Path Tool</span>
                   <span className="text-[10px] opacity-60 font-mono-num">Shift+T</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setOpenMenu(null);
+                    onSelectTool('verticalType');
+                  }}
+                  className="w-full px-3 py-1.5 text-left text-xs hover:bg-[#2F80ED] hover:text-white flex items-center justify-between"
+                >
+                  <span>Vertical Type Tool</span>
+                  <span className="text-[10px] opacity-60 font-mono-num">Shift+I</span>
                 </button>
                 <div className="my-1 border-t border-[#32353D]" />
                 <button
@@ -1607,6 +1438,19 @@ export const TopBar: React.FC<TopBarProps> = ({
                   <span>Create Outlines (Teks → Kurva)</span>
                   <span className="text-[10px] opacity-60 font-mono-num">Ctrl+Shift+O</span>
                 </button>
+                {onOpenGlyphsModal && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setOpenMenu(null);
+                      onOpenGlyphsModal();
+                    }}
+                    className="w-full px-3 py-1.5 text-left text-xs hover:bg-[#2F80ED] hover:text-white flex items-center justify-between"
+                  >
+                    <span>Glyphs (Simbol &amp; Karakter)...</span>
+                    <span className="text-[10px] opacity-60 font-mono-num">Alt+Shift+F11</span>
+                  </button>
+                )}
                 <div className="my-1 border-t border-[#32353D]" />
                 <button
                   type="button"
@@ -1616,7 +1460,7 @@ export const TopBar: React.FC<TopBarProps> = ({
                   }}
                   className="w-full px-3 py-1.5 text-left text-xs hover:bg-[#2F80ED] hover:text-white flex items-center justify-between"
                 >
-                  <span>Cari &amp; Ganti Teks...</span>
+                  <span>Find and Replace...</span>
                   <span className="text-[10px] opacity-60 font-mono-num">Ctrl+F</span>
                 </button>
                 <button
@@ -1627,26 +1471,141 @@ export const TopBar: React.FC<TopBarProps> = ({
                   }}
                   className="w-full px-3 py-1.5 text-left text-xs hover:bg-[#2F80ED] hover:text-white flex items-center justify-between"
                 >
-                  <span>Kelola &amp; Tambah Font...</span>
+                  <span>Find / Manage Fonts...</span>
                   <span className="text-[10px] opacity-60 font-mono-num">Font</span>
                 </button>
               </div>
             )}
           </div>
 
-          {/* Filters Menu */}
+          {/* Select Menu (Adobe Illustrator parity) */}
           <div className="relative">
             <button
               type="button"
-              onClick={() => setOpenMenu(openMenu === 'filters' ? null : 'filters')}
+              onClick={() => setOpenMenu(openMenu === 'select' ? null : 'select')}
               className={`px-2 py-1 rounded hover:bg-[#323232] transition-colors whitespace-nowrap shrink-0 ${
-                openMenu === 'filters' ? 'bg-[#323232] text-[#FF9A00]' : ''
+                openMenu === 'select' ? 'bg-[#323232] text-[#FF9A00]' : ''
               }`}
             >
-              Filters
+              Select
             </button>
-            {openMenu === 'filters' && (
+            {openMenu === 'select' && (
+              <div className="absolute left-0 top-full mt-1 w-60 bg-[#2B2B2B] border border-[#454545] rounded-lg shadow-xl py-1.5 z-50">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setOpenMenu(null);
+                    onSelectAll();
+                  }}
+                  className="w-full px-3 py-1.5 text-left text-xs hover:bg-[#2F80ED] hover:text-white flex items-center justify-between"
+                >
+                  <span>All</span>
+                  <span className="text-[10px] opacity-60 font-mono-num">Ctrl+A</span>
+                </button>
+                <button
+                  type="button"
+                  disabled={!hasSelection}
+                  onClick={() => {
+                    setOpenMenu(null);
+                    onDeselectAll?.();
+                  }}
+                  className="w-full px-3 py-1.5 text-left text-xs hover:bg-[#2680EB] hover:text-white disabled:opacity-40 flex items-center justify-between"
+                >
+                  <span>Deselect</span>
+                  <span className="text-[10px] opacity-60 font-mono-num">Ctrl+Shift+A</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setOpenMenu(null);
+                    onInvertSelection?.();
+                  }}
+                  className="w-full px-3 py-1.5 text-left text-xs hover:bg-[#2680EB] hover:text-white"
+                >
+                  Inverse
+                </button>
+                <div className="my-1 border-t border-[#32353D]" />
+                <div className="px-3 py-1 text-[10px] text-[#9CA3AF] uppercase tracking-wider">
+                  Same
+                </div>
+                <button
+                  type="button"
+                  disabled={!hasSelection}
+                  onClick={() => {
+                    setOpenMenu(null);
+                    onSelectSameFill?.();
+                  }}
+                  className="w-full px-3 py-1.5 text-left text-xs hover:bg-[#2680EB] hover:text-white disabled:opacity-40"
+                >
+                  Same ▸ Fill Color
+                </button>
+                <button
+                  type="button"
+                  disabled={!hasSelection}
+                  onClick={() => {
+                    setOpenMenu(null);
+                    onSelectSameStroke?.();
+                  }}
+                  className="w-full px-3 py-1.5 text-left text-xs hover:bg-[#2680EB] hover:text-white disabled:opacity-40"
+                >
+                  Same ▸ Stroke Color
+                </button>
+                <div className="my-1 border-t border-[#32353D]" />
+                <div className="px-3 py-1 text-[10px] text-[#9CA3AF] uppercase tracking-wider">
+                  Object
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setOpenMenu(null);
+                    onSelectAllText?.();
+                  }}
+                  className="w-full px-3 py-1.5 text-left text-xs hover:bg-[#2680EB] hover:text-white"
+                >
+                  Object ▸ All Text Objects
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setOpenMenu(null);
+                    onSelectTool('magicWand');
+                  }}
+                  className="w-full px-3 py-1.5 text-left text-xs hover:bg-[#2680EB] hover:text-white flex items-center justify-between"
+                >
+                  <span>Magic Wand Tool</span>
+                  <span className="text-[10px] opacity-60 font-mono-num">Y</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setOpenMenu(null);
+                    onSelectTool('lasso');
+                  }}
+                  className="w-full px-3 py-1.5 text-left text-xs hover:bg-[#2680EB] hover:text-white flex items-center justify-between"
+                >
+                  <span>Lasso Tool</span>
+                  <span className="text-[10px] opacity-60 font-mono-num">Q</span>
+                </button>
+              </div>
+            )}
+          </div>
+
+          {/* Effect Menu (Adobe Illustrator parity) */}
+          <div className="relative">
+            <button
+              type="button"
+              onClick={() => setOpenMenu(openMenu === 'effect' ? null : 'effect')}
+              className={`px-2 py-1 rounded hover:bg-[#323232] transition-colors whitespace-nowrap shrink-0 ${
+                openMenu === 'effect' ? 'bg-[#323232] text-[#FF9A00]' : ''
+              }`}
+            >
+              Effect
+            </button>
+            {openMenu === 'effect' && (
               <div className="absolute left-0 top-full mt-1 w-64 bg-[#2B2B2B] border border-[#454545] rounded-lg shadow-xl py-1.5 z-50">
+                <div className="px-3 py-1 text-[10px] text-[#9CA3AF] uppercase tracking-wider">
+                  Stylize &amp; Blur
+                </div>
                 <button
                   type="button"
                   disabled={!hasSelection}
@@ -1656,7 +1615,7 @@ export const TopBar: React.FC<TopBarProps> = ({
                   }}
                   className="w-full px-3 py-1.5 text-left text-xs hover:bg-[#2F80ED] hover:text-white disabled:opacity-40"
                 >
-                  Terapkan Drop Shadow
+                  Stylize ▸ Drop Shadow
                 </button>
                 <button
                   type="button"
@@ -1667,7 +1626,7 @@ export const TopBar: React.FC<TopBarProps> = ({
                   }}
                   className="w-full px-3 py-1.5 text-left text-xs hover:bg-[#2F80ED] hover:text-white disabled:opacity-40"
                 >
-                  Terapkan Gaussian Blur
+                  Blur ▸ Gaussian Blur
                 </button>
                 <button
                   type="button"
@@ -1678,11 +1637,11 @@ export const TopBar: React.FC<TopBarProps> = ({
                   }}
                   className="w-full px-3 py-1.5 text-left text-xs hover:bg-red-600 hover:text-white disabled:opacity-40"
                 >
-                  Bersihkan Efek Terpilih
+                  Clear Effects
                 </button>
                 <div className="my-1 border-t border-[#32353D]" />
                 <div className="px-3 py-1 text-[10px] text-[#9CA3AF] uppercase tracking-wider">
-                  Warp &amp; Distorsi
+                  Warp &amp; Distort
                 </div>
                 {(['arc', 'arch', 'bulge', 'wave', 'flag'] as WarpPresetId[]).map((wp) => (
                   <button
@@ -1695,10 +1654,9 @@ export const TopBar: React.FC<TopBarProps> = ({
                     }}
                     className="w-full px-3 py-1 text-left text-xs hover:bg-[#2F80ED] hover:text-white disabled:opacity-40 capitalize"
                   >
-                    Warp: {wp}
+                    Warp ▸ {wp}
                   </button>
                 ))}
-                <div className="my-1 border-t border-[#32353D]" />
                 <button
                   type="button"
                   onClick={() => {
@@ -1707,25 +1665,15 @@ export const TopBar: React.FC<TopBarProps> = ({
                   }}
                   className="w-full px-3 py-1.5 text-left text-xs hover:bg-[#2F80ED] hover:text-white flex items-center justify-between"
                 >
-                  <span>Alat Liquify (Warp/Twirl/Bloat)</span>
+                  <span>Distort &amp; Transform ▸ Liquify Tool</span>
                   <span className="text-[10px] opacity-60 font-mono-num">Shift+R</span>
                 </button>
                 {(onToggleLiveRepeater || onToggle3DExtrude) && (
                   <>
                     <div className="my-1 border-t border-[#32353D]" />
-                    {onToggleLiveRepeater && (
-                      <button
-                        type="button"
-                        disabled={!hasSelection}
-                        onClick={() => {
-                          setOpenMenu(null);
-                          onToggleLiveRepeater();
-                        }}
-                        className="w-full px-3 py-1.5 text-left text-xs hover:bg-[#2F80ED] hover:text-white disabled:opacity-40"
-                      >
-                        Live Repeater (Radial / Grid / Mirror)
-                      </button>
-                    )}
+                    <div className="px-3 py-1 text-[10px] text-[#9CA3AF] uppercase tracking-wider">
+                      3D &amp; Repeater
+                    </div>
                     {onToggle3DExtrude && (
                       <button
                         type="button"
@@ -1736,9 +1684,37 @@ export const TopBar: React.FC<TopBarProps> = ({
                         }}
                         className="w-full px-3 py-1.5 text-left text-xs hover:bg-[#2F80ED] hover:text-white disabled:opacity-40"
                       >
-                        3D Extrude &amp; Bevel
+                        3D and Materials ▸ Extrude &amp; Bevel
                       </button>
                     )}
+                    {onToggleLiveRepeater && (
+                      <button
+                        type="button"
+                        disabled={!hasSelection}
+                        onClick={() => {
+                          setOpenMenu(null);
+                          onToggleLiveRepeater();
+                        }}
+                        className="w-full px-3 py-1.5 text-left text-xs hover:bg-[#2F80ED] hover:text-white disabled:opacity-40"
+                      >
+                        Repeat ▸ Radial / Grid / Mirror
+                      </button>
+                    )}
+                  </>
+                )}
+                {onOpenPrintSetup && (
+                  <>
+                    <div className="my-1 border-t border-[#32353D]" />
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setOpenMenu(null);
+                        onOpenPrintSetup('setup');
+                      }}
+                      className="w-full px-3 py-1.5 text-left text-xs hover:bg-[#2F80ED] hover:text-white"
+                    >
+                      Document Raster Effects Settings...
+                    </button>
                   </>
                 )}
               </div>
@@ -2022,6 +1998,21 @@ export const TopBar: React.FC<TopBarProps> = ({
                   </button>
                 ))}
                 <div className="my-1 border-t border-[#32353D]" />
+                {onToggleControlBar && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setOpenMenu(null);
+                      onToggleControlBar();
+                    }}
+                    className="w-full px-3 py-1.5 text-left text-xs hover:bg-[#2F80ED] hover:text-white flex items-center justify-between"
+                  >
+                    <span>Control Bar</span>
+                    <span className="text-[10px] font-semibold text-[#FF9A00]">
+                      {showControlBar ? '✓ Aktif' : 'Mati'}
+                    </span>
+                  </button>
+                )}
                 <button
                   type="button"
                   onClick={() => {
@@ -2040,7 +2031,7 @@ export const TopBar: React.FC<TopBarProps> = ({
                   }}
                   className="w-full px-3 py-1 text-left text-xs hover:bg-[#2F80ED] hover:text-white"
                 >
-                  Panel Properti
+                  Panel Properties
                 </button>
                 <button
                   type="button"
@@ -2050,7 +2041,7 @@ export const TopBar: React.FC<TopBarProps> = ({
                   }}
                   className="w-full px-3 py-1 text-left text-xs hover:bg-[#2F80ED] hover:text-white"
                 >
-                  Panel Layer
+                  Panel Layers
                 </button>
                 <button
                   type="button"
@@ -2060,7 +2051,7 @@ export const TopBar: React.FC<TopBarProps> = ({
                   }}
                   className="w-full px-3 py-1 text-left text-xs hover:bg-[#2F80ED] hover:text-white"
                 >
-                  Panel Swatches &amp; Warna
+                  Panel Swatches &amp; Color
                 </button>
                 <button
                   type="button"
@@ -2070,8 +2061,49 @@ export const TopBar: React.FC<TopBarProps> = ({
                   }}
                   className="w-full px-3 py-1 text-left text-xs hover:bg-[#2F80ED] hover:text-white"
                 >
-                  Panel Simbol, Pola &amp; Gaya
+                  Panel Symbols, Patterns &amp; Styles
                 </button>
+                {onToggleFloatingPanel && (
+                  <>
+                    <div className="my-1 border-t border-[#32353D]" />
+                    <div className="px-3 py-1 text-[10px] text-[#9CA3AF] uppercase tracking-wider">
+                      Panel Mengambang
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setOpenMenu(null);
+                        onToggleFloatingPanel('appearance');
+                      }}
+                      className="w-full px-3 py-1 text-left text-xs hover:bg-[#2F80ED] hover:text-white flex items-center justify-between"
+                    >
+                      <span>Appearance</span>
+                      {floatingPanels?.appearance && <span className="text-[10px] font-semibold text-[#FF9A00]">✓</span>}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setOpenMenu(null);
+                        onToggleFloatingPanel('history');
+                      }}
+                      className="w-full px-3 py-1 text-left text-xs hover:bg-[#2F80ED] hover:text-white flex items-center justify-between"
+                    >
+                      <span>History</span>
+                      {floatingPanels?.history && <span className="text-[10px] font-semibold text-[#FF9A00]">✓</span>}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setOpenMenu(null);
+                        onToggleFloatingPanel('navigator');
+                      }}
+                      className="w-full px-3 py-1 text-left text-xs hover:bg-[#2F80ED] hover:text-white flex items-center justify-between"
+                    >
+                      <span>Navigator</span>
+                      {floatingPanels?.navigator && <span className="text-[10px] font-semibold text-[#FF9A00]">✓</span>}
+                    </button>
+                  </>
+                )}
                 {onOpenMacroModal && (
                   <button
                     type="button"
@@ -2081,23 +2113,52 @@ export const TopBar: React.FC<TopBarProps> = ({
                     }}
                     className="w-full px-3 py-1 text-left text-xs hover:bg-[#2F80ED] hover:text-white"
                   >
-                    Macro Recorder (Actions)...
+                    Actions (Macro Recorder)...
                   </button>
                 )}
                 <div className="my-1 border-t border-[#32353D]" />
-                <button
-                  type="button"
-                  onClick={() => {
-                    setOpenMenu(null);
-                    onToggleThemeMode?.();
-                  }}
-                  className="w-full px-3 py-1.5 text-left text-xs hover:bg-[#2F80ED] hover:text-white flex items-center justify-between"
-                >
-                  <span>Mode Tema Studio</span>
-                  <span className="text-[11px]">
-                    {themeMode === 'illustrator' ? 'Charcoal' : themeMode === 'dark' ? 'Gelap' : 'Terang'}
-                  </span>
-                </button>
+                <div className="px-3 py-1.5 space-y-1.5">
+                  <div className="flex items-center justify-between text-[11px] text-[#D1D5DB]">
+                    <span>UI Brightness</span>
+                    <span className="text-[10px] text-[#FF9A00] font-medium">
+                      {themeMode === 'illustrator'
+                        ? 'Darkest'
+                        : themeMode === 'mediumDark'
+                          ? 'Medium Dark'
+                          : themeMode === 'dark'
+                            ? 'Dark'
+                            : 'Light'}
+                    </span>
+                  </div>
+                  <div className="grid grid-cols-4 gap-1.5">
+                    {(
+                      [
+                        { id: 'illustrator', label: 'Darkest', swatch: '#202020' },
+                        { id: 'dark', label: 'Dark', swatch: '#323232' },
+                        { id: 'mediumDark', label: 'Medium Dark', swatch: '#535353' },
+                        { id: 'light', label: 'Light', swatch: '#EBEBEB' },
+                      ] as const
+                    ).map((opt) => (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        title={opt.label}
+                        aria-label={`UI Brightness: ${opt.label}`}
+                        onClick={() => {
+                          if (onSelectThemeMode) onSelectThemeMode(opt.id);
+                          else onToggleThemeMode?.();
+                          setOpenMenu(null);
+                        }}
+                        className={`h-5 rounded border transition-transform ${
+                          themeMode === opt.id
+                            ? 'ring-2 ring-[#FF9A00] border-white scale-105'
+                            : 'border-[#555555] hover:border-[#9CA3AF]'
+                        }`}
+                        style={{ backgroundColor: opt.swatch }}
+                      />
+                    ))}
+                  </div>
+                </div>
                 <button
                   type="button"
                   onClick={() => {
@@ -2304,18 +2365,56 @@ export const TopBar: React.FC<TopBarProps> = ({
         )}
       </div>
 
-      {/* Right: Undo/Redo, Search, Theme, Zoom, Open & Export */}
+      {/* Right: Workspace Switcher, Search, Undo/Redo, Zoom, Studio Tools & Export */}
       <div className="flex items-center gap-1 shrink-0">
+        {onApplyWorkspacePreset && (
+          <div className="relative hidden lg:block" ref={workspaceRef}>
+            <button
+              type="button"
+              onClick={() => setOpenMenu(openMenu === 'workspace' ? null : 'workspace')}
+              title="Switch Workspace (Adobe Illustrator Preset)"
+              className="flex items-center gap-1 px-2 py-1 rounded bg-[#141518] border border-[#32353D] hover:border-[#60A5FA] text-[11px] text-[#E5E7EB] whitespace-nowrap shrink-0"
+            >
+              <Layers className="w-3 h-3 text-[#FF9A00]" />
+              <span>{WORKSPACE_PRESETS.find((w) => w.id === workspacePreset)?.label ?? 'Esensial'}</span>
+              <ChevronDown className="w-3 h-3 opacity-60" />
+            </button>
+            {openMenu === 'workspace' && (
+              <div className="absolute right-0 top-full mt-1 w-56 bg-[#2B2B2B] border border-[#454545] rounded-lg shadow-xl py-1.5 z-50">
+                <div className="px-3 py-1 text-[10px] text-[#9CA3AF] uppercase tracking-wider">
+                  Workspace Presets
+                </div>
+                {WORKSPACE_PRESETS.map((wp) => (
+                  <button
+                    key={wp.id}
+                    type="button"
+                    onClick={() => {
+                      setOpenMenu(null);
+                      onApplyWorkspacePreset(wp.id);
+                    }}
+                    className="w-full px-3 py-1.5 text-left text-xs hover:bg-[#2F80ED] hover:text-white flex items-center justify-between"
+                  >
+                    <span>{wp.label}</span>
+                    {workspacePreset === wp.id && (
+                      <span className="text-[10px] font-semibold text-[#FF9A00]">Aktif</span>
+                    )}
+                  </button>
+                ))}
+              </div>
+            )}
+          </div>
+        )}
+
         {onOpenCommandSearch && (
           <button
             type="button"
             aria-label="Pencarian Perintah (Ctrl+K)"
             title="Cari Alat & Perintah (Ctrl+K)"
             onClick={onOpenCommandSearch}
-            className="hidden xl:flex items-center gap-1.5 px-2 py-1 rounded-md bg-[#141518] border border-[#32353D] hover:border-[#60A5FA] text-[11px] text-[#9CA3AF] hover:text-white transition-colors shrink-0 whitespace-nowrap"
+            className="hidden xl:flex items-center gap-1.5 px-2 py-1 rounded bg-[#141518] border border-[#32353D] hover:border-[#60A5FA] text-[11px] text-[#9CA3AF] hover:text-white transition-colors shrink-0 whitespace-nowrap"
           >
             <Search className="w-3 h-3 shrink-0" />
-            <span>Cari...</span>
+            <span className="hidden 2xl:inline">Cari...</span>
             <kbd className="text-[9px] px-1 rounded bg-[#25272C] text-[#D1D5DB] font-mono-num">Ctrl+K</kbd>
           </button>
         )}
@@ -2327,9 +2426,9 @@ export const TopBar: React.FC<TopBarProps> = ({
             title="Undo (Ctrl+Z)"
             disabled={!canUndo}
             onClick={onUndo}
-            className="p-1.5 rounded text-[#D1D5DB] hover:bg-[#323232] disabled:opacity-35 transition-colors"
+            className="p-1 rounded text-[#D1D5DB] hover:bg-[#323232] disabled:opacity-35 transition-colors"
           >
-            <Undo2 className="w-4 h-4" />
+            <Undo2 className="w-3.5 h-3.5" />
           </button>
           <button
             type="button"
@@ -2337,26 +2436,26 @@ export const TopBar: React.FC<TopBarProps> = ({
             title="Redo (Ctrl+Y)"
             disabled={!canRedo}
             onClick={onRedo}
-            className="p-1.5 rounded text-[#D1D5DB] hover:bg-[#323232] disabled:opacity-35 transition-colors"
+            className="p-1 rounded text-[#D1D5DB] hover:bg-[#323232] disabled:opacity-35 transition-colors"
           >
-            <Redo2 className="w-4 h-4" />
+            <Redo2 className="w-3.5 h-3.5" />
           </button>
         </div>
 
-        <div className="hidden sm:flex items-center bg-[#141518] border border-[#32353D] rounded-md px-1 py-0.5">
+        <div className="hidden sm:flex items-center bg-[#141518] border border-[#32353D] rounded px-1 py-0.5">
           <button
             type="button"
             aria-label="Perkecil Zoom"
             onClick={() => onZoomChange(Math.max(0.05, +(zoom / 1.25).toFixed(3)))}
-            className="p-1 text-[#9CA3AF] hover:text-white"
+            className="p-0.5 text-[#9CA3AF] hover:text-white"
           >
-            <ZoomOut className="w-3.5 h-3.5" />
+            <ZoomOut className="w-3 h-3" />
           </button>
           <button
             type="button"
             aria-label="Reset Zoom"
             onClick={onFitArtboard}
-            className="px-1.5 text-[11px] font-mono-num text-[#E5E7EB] hover:text-white min-w-[44px] text-center"
+            className="px-1 text-[11px] font-mono-num text-[#E5E7EB] hover:text-white min-w-[40px] text-center"
           >
             {Math.round(zoom * 100)}%
           </button>
@@ -2364,9 +2463,9 @@ export const TopBar: React.FC<TopBarProps> = ({
             type="button"
             aria-label="Perbesar Zoom"
             onClick={() => onZoomChange(Math.min(64, +(zoom * 1.25).toFixed(3)))}
-            className="p-1 text-[#9CA3AF] hover:text-white"
+            className="p-0.5 text-[#9CA3AF] hover:text-white"
           >
-            <ZoomIn className="w-3.5 h-3.5" />
+            <ZoomIn className="w-3 h-3" />
           </button>
         </div>
 
@@ -2374,11 +2473,11 @@ export const TopBar: React.FC<TopBarProps> = ({
           <button
             type="button"
             onClick={onOpenAiVectorModal}
-            title="AI Vector Studio — Buat Ilustrasi & Ikon Vektor"
-            className="px-2 py-1.5 rounded-md bg-[#25272C] hover:bg-[#32353D] border border-[#3B3F4A] text-xs font-medium text-[#F3F4F6] flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0"
+            title="AI Vector Studio — Generate Ilustrasi & Ikon Vektor"
+            className="p-1.5 rounded bg-[#25272C] hover:bg-[#32353D] border border-[#3B3F4A] text-[#F3F4F6] flex items-center gap-1 text-[11px] transition-colors whitespace-nowrap shrink-0"
           >
             <Sparkles className="w-3.5 h-3.5 text-[#F59E0B]" />
-            <span className="hidden xl:inline">AI Vector</span>
+            <span className="hidden 2xl:inline">AI Vector</span>
           </button>
         )}
 
@@ -2394,20 +2493,14 @@ export const TopBar: React.FC<TopBarProps> = ({
                   ? `Cloud Sync (${cloudUserEmail}) & Kolaborasi`
                   : 'Cloud Sync, Aset Bersama & Kolaborasi Live'
             }
-            className={`px-2 py-1.5 rounded-md border text-xs font-medium flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0 ${
+            className={`p-1.5 rounded border text-[11px] font-medium flex items-center gap-1 transition-colors whitespace-nowrap shrink-0 ${
               collabConnected
                 ? 'bg-emerald-500/15 border-emerald-500/50 text-emerald-300 hover:bg-emerald-500/25'
                 : 'bg-[#25272C] hover:bg-[#32353D] border-[#3B3F4A] text-[#F3F4F6]'
             }`}
           >
             <Cloud className={`w-3.5 h-3.5 ${collabConnected ? 'text-emerald-400' : 'text-[#38BDF8]'}`} />
-            <span className="hidden 2xl:inline">
-              {collabConnected
-                ? `Live (${collabParticipantCount})`
-                : cloudUserEmail
-                  ? 'Cloud'
-                  : 'Cloud & Live'}
-            </span>
+            {collabConnected && <span className="font-mono-num text-[10px]">{collabParticipantCount}</span>}
           </button>
         )}
 
@@ -2417,10 +2510,9 @@ export const TopBar: React.FC<TopBarProps> = ({
             onClick={() => onOpenPrintSetup('setup')}
             aria-label="Setup Cetak & Profil Warna ICC"
             title="Setup Cetak, Profil Warna ICC & Preflight"
-            className="px-2 py-1.5 rounded-md bg-[#25272C] hover:bg-[#32353D] border border-[#3B3F4A] text-xs font-medium text-[#F3F4F6] flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0"
+            className="p-1.5 rounded bg-[#25272C] hover:bg-[#32353D] border border-[#3B3F4A] text-[#F3F4F6] flex items-center transition-colors shrink-0"
           >
             <Printer className="w-3.5 h-3.5 text-[#38BDF8]" />
-            <span className="hidden 2xl:inline">Cetak &amp; ICC</span>
           </button>
         )}
 
@@ -2429,11 +2521,10 @@ export const TopBar: React.FC<TopBarProps> = ({
           onClick={onOpenFileModal}
           aria-label="Buka File"
           title="Buka File (.AI, .SVG, .PDF, .EPS, .PSD)"
-          className="px-2 sm:px-2.5 py-1.5 rounded-md bg-[#25272C] hover:bg-[#32353D] border border-[#3B3F4A] text-xs font-medium text-[#F3F4F6] flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0"
+          className="px-2 py-1 rounded bg-[#25272C] hover:bg-[#32353D] border border-[#3B3F4A] text-[11px] font-medium text-[#F3F4F6] flex items-center gap-1 transition-colors whitespace-nowrap shrink-0"
         >
           <FolderOpen className="w-3.5 h-3.5 text-[#FF9A00]" />
-          <span className="hidden sm:inline">Buka File</span>
-          <ChevronDown className="w-3 h-3 opacity-60 hidden sm:inline" />
+          <span className="hidden sm:inline">Buka</span>
         </button>
 
         {onOpenUpdateModal && updateAvailableVersion && (
@@ -2441,10 +2532,10 @@ export const TopBar: React.FC<TopBarProps> = ({
             type="button"
             onClick={onOpenUpdateModal}
             title={`Pembaruan v${updateAvailableVersion} tersedia di GitHub Release`}
-            className="px-2 py-1.5 rounded-md bg-[#331E0B] hover:bg-[#472B10] border border-[#FF9A00]/60 text-xs font-medium text-[#FBBF24] flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0"
+            className="px-2 py-1 rounded bg-[#331E0B] hover:bg-[#472B10] border border-[#FF9A00]/60 text-[11px] font-medium text-[#FBBF24] flex items-center gap-1 transition-colors whitespace-nowrap shrink-0"
           >
-            <RefreshCw className="w-3.5 h-3.5" />
-            <span className="font-mono-num">Update v{updateAvailableVersion}</span>
+            <RefreshCw className="w-3 h-3" />
+            <span className="font-mono-num">v{updateAvailableVersion}</span>
           </button>
         )}
 
@@ -2452,11 +2543,10 @@ export const TopBar: React.FC<TopBarProps> = ({
           <button
             type="button"
             onClick={onOpenShowcaseGallery}
-            title="Buka Galeri Hasil Karya NAYSOFT VECTA"
-            className="hidden md:flex px-2 py-1.5 rounded-md bg-[#2B2B2B] hover:bg-[#323232] border border-[#454545] text-xs font-medium text-[#F2F2F2] items-center gap-1.5 transition-colors whitespace-nowrap shrink-0"
+            title="Galeri Hasil Karya NAYSOFT VECTA"
+            className="hidden md:flex p-1.5 rounded bg-[#2B2B2B] hover:bg-[#323232] border border-[#454545] text-[#F2F2F2] items-center transition-colors shrink-0"
           >
             <BookOpen className="w-3.5 h-3.5 text-[#FF9A00]" />
-            <span className="hidden xl:inline">Galeri Karya</span>
           </button>
         )}
 
@@ -2464,11 +2554,10 @@ export const TopBar: React.FC<TopBarProps> = ({
           <button
             type="button"
             onClick={onStartTutorialTour}
-            title="Mulai Tur Tutorial Interaktif Ruang Kerja"
-            className="hidden md:flex px-2 py-1.5 rounded-md bg-[#2B2B2B] hover:bg-[#323232] border border-[#454545] text-xs font-medium text-[#F2F2F2] items-center gap-1.5 transition-colors whitespace-nowrap shrink-0"
+            title="Tur Tutorial Interaktif Ruang Kerja"
+            className="hidden md:flex p-1.5 rounded bg-[#2B2B2B] hover:bg-[#323232] border border-[#454545] text-[#F2F2F2] items-center transition-colors shrink-0"
           >
             <Compass className="w-3.5 h-3.5 text-[#10B981]" />
-            <span className="hidden xl:inline">Tur Tutorial</span>
           </button>
         )}
 
@@ -2476,7 +2565,7 @@ export const TopBar: React.FC<TopBarProps> = ({
           type="button"
           data-tour="export-btn"
           onClick={onOpenExportModal}
-          className="px-2.5 py-1.5 rounded-md bg-[#FF9A00] hover:bg-[#FF5A1F] text-xs font-semibold text-[#1E1E1E] flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0"
+          className="px-2.5 py-1 rounded bg-[#FF9A00] hover:bg-[#FF5A1F] text-[11px] font-semibold text-[#1E1E1E] flex items-center gap-1 transition-colors whitespace-nowrap shrink-0"
         >
           <Download className="w-3.5 h-3.5" />
           <span>Ekspor</span>
@@ -2488,18 +2577,28 @@ export const TopBar: React.FC<TopBarProps> = ({
             aria-label="Ganti Tema Studio"
             title={
               themeMode === 'illustrator'
-                ? 'Tema Charcoal Default (Klik untuk Gelap Pekat)'
-                : themeMode === 'dark'
-                ? 'Tema Gelap (Klik untuk Terang)'
-                : 'Tema Terang (Klik untuk Charcoal Default)'
+                ? 'Tema Charcoal (Klik untuk Medium Dark Ai)'
+                : themeMode === 'mediumDark'
+                  ? 'Tema Medium Dark Ai (Klik untuk Gelap Pekat)'
+                  : themeMode === 'dark'
+                    ? 'Tema Gelap (Klik untuk Terang)'
+                    : 'Tema Terang (Klik untuk Charcoal)'
             }
             onClick={onToggleThemeMode}
-            className="hidden md:flex p-1.5 rounded-md bg-[#25272C] hover:bg-[#32353D] border border-[#32353D] text-[#E5E7EB]"
+            className="hidden md:flex p-1.5 rounded bg-[#25272C] hover:bg-[#32353D] border border-[#32353D] text-[#E5E7EB]"
           >
             {themeMode === 'light' ? (
               <Moon className="w-3.5 h-3.5 text-sky-400" />
             ) : (
-              <Sun className={`w-3.5 h-3.5 ${themeMode === 'illustrator' ? 'text-[#FF9A00]' : 'text-amber-400'}`} />
+              <Sun
+                className={`w-3.5 h-3.5 ${
+                  themeMode === 'illustrator'
+                    ? 'text-[#FF9A00]'
+                    : themeMode === 'mediumDark'
+                      ? 'text-[#E5E7EB]'
+                      : 'text-amber-400'
+                }`}
+              />
             )}
           </button>
         )}
@@ -2510,7 +2609,7 @@ export const TopBar: React.FC<TopBarProps> = ({
             aria-label={inspectorCollapsed ? 'Tampilkan Panel Kanan' : 'Sembunyikan Panel Kanan'}
             title={inspectorCollapsed ? 'Tampilkan Panel Kanan' : 'Sembunyikan Panel Kanan'}
             onClick={onToggleInspectorCollapsed}
-            className="hidden lg:flex p-1.5 rounded-md bg-[#25272C] hover:bg-[#32353D] border border-[#32353D] text-[#E5E7EB]"
+            className="hidden lg:flex p-1.5 rounded bg-[#25272C] hover:bg-[#32353D] border border-[#32353D] text-[#E5E7EB]"
           >
             {inspectorCollapsed ? <PanelRightOpen className="w-3.5 h-3.5" /> : <PanelRightClose className="w-3.5 h-3.5" />}
           </button>
@@ -2520,7 +2619,7 @@ export const TopBar: React.FC<TopBarProps> = ({
           type="button"
           aria-label="Sesuaikan Layar"
           onClick={onFitArtboard}
-          className="sm:hidden p-1.5 rounded-md bg-[#25272C] border border-[#32353D] text-[#E5E7EB]"
+          className="sm:hidden p-1.5 rounded bg-[#25272C] border border-[#32353D] text-[#E5E7EB]"
         >
           <Maximize2 className="w-4 h-4" />
         </button>
@@ -2530,7 +2629,7 @@ export const TopBar: React.FC<TopBarProps> = ({
             type="button"
             aria-label="Buka Panel Properti"
             onClick={onToggleMobileInspector}
-            className="lg:hidden p-1.5 rounded-md bg-[#25272C] border border-[#32353D] text-[#E5E7EB]"
+            className="lg:hidden p-1.5 rounded bg-[#25272C] border border-[#32353D] text-[#E5E7EB]"
           >
             <SlidersHorizontal className="w-4 h-4" />
           </button>

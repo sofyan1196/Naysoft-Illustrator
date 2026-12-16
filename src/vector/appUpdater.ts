@@ -60,9 +60,9 @@ declare global {
 export const APP_VERSION: string =
   typeof import.meta !== 'undefined' && import.meta.env?.VITE_APP_VERSION
     ? String(import.meta.env.VITE_APP_VERSION)
-    : '1.0.0';
+    : '1.2.0';
 
-export const APP_BUILD = '1000';
+export const APP_BUILD = '1200';
 
 export const DEFAULT_GITHUB_REPO = {
   owner: 'sofyan1196',

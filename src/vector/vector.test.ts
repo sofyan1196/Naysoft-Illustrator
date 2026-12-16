@@ -3703,10 +3703,10 @@ test('NAYSOFT VECTA brand identity, SVG variants, and Windows .ICO builder produ
   assert.equal(BRAND_INFO.brandName, 'NAYSOFT');
   assert.equal(BRAND_INFO.productName, 'NAYSOFT VECTA');
   assert.equal(BRAND_INFO.developer, 'Sofyan Hadi');
-  assert.equal(BRAND_INFO.version, '1.0.0');
-  assert.equal(BRAND_INFO.build, '1000');
-  assert.equal(APP_VERSION, '1.0.0');
-  assert.equal(APP_BUILD, '1000');
+  assert.equal(BRAND_INFO.version, '1.2.0');
+  assert.equal(BRAND_INFO.build, '1200');
+  assert.equal(APP_VERSION, '1.2.0');
+  assert.equal(APP_BUILD, '1200');
 
   const iconDark = buildBrandLogoSvg('icon-dark');
   const iconLight = buildBrandLogoSvg('icon-light');

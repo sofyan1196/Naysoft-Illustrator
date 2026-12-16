@@ -6,22 +6,27 @@ import {
   ChevronRight,
   ChevronsLeft,
   ChevronsRight,
+  Compass,
+  History,
   Layers2,
   Palette,
   PanelRightOpen,
   SlidersHorizontal,
+  Sparkles,
   Stamp,
+  X,
 } from 'lucide-react';
+import { AppearancePanel } from './components/AppearancePanel';
 import { ArtboardCanvas } from './components/ArtboardCanvas';
 import { CloudCollabModal, CloudCollabTab } from './components/CloudCollabModal';
 import { ControlBar } from './components/ControlBar';
-import { ExportFormatId, ExportModal, NewDocModal, OpenFileModal } from './components/FileModals';
+import { ExportFormatId, ExportModal, NewDocCreateOptions, NewDocModal, OpenFileModal } from './components/FileModals';
 import { InspectorPanel } from './components/InspectorPanel';
 import { ToolRail } from './components/ToolRail';
 import { TopBar } from './components/TopBar';
 import { TransformEachModal } from './components/TransformEachModal';
 import { RotateModal } from './components/RotateModal';
-import { FindReplaceModal, FontManagerModal } from './components/TypeModals';
+import { FindReplaceModal, FontManagerModal, GlyphsModal } from './components/TypeModals';
 import { PrepressModalTab, PrintSetupPreflightModal } from './components/PrepressModals';
 import { ImageTraceModal, PatternMakerModal } from './components/AssetsTraceModal';
 import { AiVectorModal } from './components/AiVectorModal';
@@ -224,6 +229,7 @@ import {
   ArtboardItem,
   BrushPreset,
   ColorSwatch,
+  DocumentUnit,
   FontEntry,
   FreeTransformMode,
   GradientFill,
@@ -602,6 +608,8 @@ export default function App() {
   const [snapToPoint, setSnapToPoint] = useState<boolean>(false);
   const [pixelPreview, setPixelPreview] = useState<boolean>(false);
   const [presentationMode, setPresentationMode] = useState<boolean>(false);
+  const [showControlBar, setShowControlBar] = useState<boolean>(true);
+  const [drawMode, setDrawMode] = useState<'normal' | 'behind'>('normal');
   const [showRulers, setShowRulers] = useState<boolean>(true);
   const [outlineMode, setOutlineMode] = useState<boolean>(false);
   const [smartGuides, setSmartGuides] = useState<boolean>(true);
@@ -629,14 +637,26 @@ export default function App() {
   inspectorCollapsedRef.current = inspectorCollapsed;
   const inspectorWidthRef = useRef(inspectorWidth);
   inspectorWidthRef.current = inspectorWidth;
-  const [themeMode, setThemeMode] = useState<'illustrator' | 'dark' | 'light'>(() => {
+  const [themeMode, setThemeMode] = useState<'illustrator' | 'mediumDark' | 'dark' | 'light'>(() => {
     try {
       const saved = localStorage.getItem('vektorai_theme_v2');
-      if (saved === 'dark' || saved === 'light' || saved === 'illustrator') return saved;
+      if (saved === 'dark' || saved === 'light' || saved === 'illustrator' || saved === 'mediumDark') {
+        return saved;
+      }
     } catch {
       // ignore storage errors
     }
     return 'illustrator';
+  });
+  const [glyphsModalOpen, setGlyphsModalOpen] = useState(false);
+  const [floatingPanels, setFloatingPanels] = useState<{
+    navigator: boolean;
+    history: boolean;
+    appearance: boolean;
+  }>({
+    navigator: false,
+    history: false,
+    appearance: false,
   });
   const [customShortcuts, setCustomShortcuts] = useState<Record<ShortcutActionId, string>>(loadCustomShortcuts);
   const [hiddenTools, setHiddenTools] = useState<ToolId[]>(loadHiddenTools);
@@ -811,14 +831,19 @@ export default function App() {
 
   useEffect(() => {
     if (typeof window === 'undefined' || window.vektorDesktop) return;
-    const timer = window.setTimeout(() => {
+    const runCheck = () => {
       void checkGitHubReleaseWeb(updaterRepo.owner, updaterRepo.repo, APP_VERSION).then((res) => {
         if (res.status === 'available') {
           setUpdaterState(res);
         }
       });
-    }, 3500);
-    return () => window.clearTimeout(timer);
+    };
+    const timer = window.setTimeout(runCheck, 3500);
+    const interval = window.setInterval(runCheck, 10 * 60 * 1000);
+    return () => {
+      window.clearTimeout(timer);
+      window.clearInterval(interval);
+    };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
@@ -993,6 +1018,7 @@ export default function App() {
     const root = document.documentElement;
     root.classList.toggle('dark', themeMode !== 'light');
     root.classList.toggle('theme-illustrator', themeMode === 'illustrator');
+    root.classList.toggle('theme-medium-dark', themeMode === 'mediumDark');
     root.classList.toggle('theme-light', themeMode === 'light');
     try {
       localStorage.setItem('vektorai_theme_v2', themeMode);
@@ -1314,6 +1340,22 @@ export default function App() {
       commitDocumentSnapshot({ objects: nextObjects }, historyLabel, nextSelected);
     },
     [commitDocumentSnapshot]
+  );
+
+  const handleCanvasCommitObjects = useCallback(
+    (nextObjects: VectorObject[], nextSelected?: string[]) => {
+      if (drawMode === 'behind' && nextObjects.length > doc.objects.length) {
+        const prevIds = new Set(doc.objects.map((o) => o.id));
+        const added = nextObjects.filter((o) => !prevIds.has(o.id));
+        const existing = nextObjects.filter((o) => prevIds.has(o.id));
+        if (added.length > 0) {
+          commitObjects([...added, ...existing], nextSelected, 'Gambar di Belakang (Draw Behind)');
+          return;
+        }
+      }
+      commitObjects(nextObjects, nextSelected);
+    },
+    [drawMode, doc.objects, commitObjects]
   );
 
   const previewObjects = useCallback(
@@ -2562,6 +2604,175 @@ export default function App() {
     [doc.objects, commitObjects]
   );
 
+  const handleToggleFloatingPanel = useCallback(
+    (panel: 'navigator' | 'history' | 'appearance') => {
+      setFloatingPanels((prev) => ({ ...prev, [panel]: !prev[panel] }));
+    },
+    []
+  );
+
+  const handleReorderDocs = useCallback((fromId: string, toId: string) => {
+    if (fromId === toId) return;
+    setDocuments((prev) => {
+      const fromIdx = prev.findIndex((d) => d.id === fromId);
+      const toIdx = prev.findIndex((d) => d.id === toId);
+      if (fromIdx < 0 || toIdx < 0) return prev;
+      const copy = [...prev];
+      const [moved] = copy.splice(fromIdx, 1);
+      copy.splice(toIdx, 0, moved);
+      return copy;
+    });
+  }, []);
+
+  const handleCopySelectionToDoc = useCallback(
+    (targetDocId: string) => {
+      const currentSelected = doc.objects.filter((o) => selectedIds.includes(o.id));
+      if (currentSelected.length === 0 || targetDocId === doc.id) return;
+      const targetDoc = documents.find((d) => d.id === targetDocId);
+      if (!targetDoc) return;
+      const targetLayerId = targetDoc.layers[0]?.id ?? 'layer_1';
+      const clones = currentSelected.map((o) => ({
+        ...structuredClone(o),
+        id: uid('obj'),
+        layerId: targetLayerId,
+        groupId: undefined,
+        clipGroupId: undefined,
+      }));
+      setDocuments((prev) =>
+        prev.map((d) => (d.id === targetDocId ? { ...d, objects: [...d.objects, ...clones] } : d))
+      );
+      setActiveDocId(targetDocId);
+      setSelectedIds(clones.map((c) => c.id));
+      setActiveLayerId(targetLayerId);
+      setNoticeBanner(`${clones.length} objek disalin ke tab "${targetDoc.title}".`);
+    },
+    [doc.objects, selectedIds, doc.id, documents]
+  );
+
+  const handleConvertSelectedAnchors = useCallback(
+    (smooth: boolean) => {
+      const targets =
+        selectedAnchors.length > 0 ? selectedAnchors : selectedAnchor ? [selectedAnchor] : [];
+      if (targets.length === 0) return;
+      const byObj = new Map<string, Set<number>>();
+      for (const t of targets) {
+        if (!byObj.has(t.objectId)) byObj.set(t.objectId, new Set());
+        byObj.get(t.objectId)!.add(t.pointIdx);
+      }
+      commitObjects(
+        doc.objects.map((o) => {
+          const idxSet = byObj.get(o.id);
+          if (!idxSet || o.type !== 'path') return o;
+          let cur = o;
+          for (const idx of idxSet) {
+            const pt = cur.points[idx];
+            if (!pt) continue;
+            if (Boolean(pt.smooth) !== smooth) {
+              cur = toggleAnchorSmooth(cur, idx);
+            }
+          }
+          return cur;
+        }),
+        undefined,
+        smooth ? 'Ubah Anchor ke Halus (Smooth)' : 'Ubah Anchor ke Sudut (Corner)'
+      );
+    },
+    [selectedAnchors, selectedAnchor, doc.objects, commitObjects]
+  );
+
+  const handleDeleteSelectedAnchors = useCallback(() => {
+    const targets =
+      selectedAnchors.length > 0 ? selectedAnchors : selectedAnchor ? [selectedAnchor] : [];
+    if (targets.length === 0) return;
+    const byObj = new Map<string, number[]>();
+    for (const t of targets) {
+      if (!byObj.has(t.objectId)) byObj.set(t.objectId, []);
+      byObj.get(t.objectId)!.push(t.pointIdx);
+    }
+    commitObjects(
+      doc.objects.map((o) => {
+        const indices = byObj.get(o.id);
+        if (!indices || o.type !== 'path') return o;
+        let cur = o;
+        for (const idx of [...indices].sort((a, b) => b - a)) {
+          if (cur.points.length <= 2) break;
+          cur = deleteAnchorPoint(cur, idx);
+        }
+        return cur;
+      }),
+      undefined,
+      'Hapus Titik Anchor Terpilih'
+    );
+    setSelectedAnchor(null);
+    setSelectedAnchors([]);
+  }, [selectedAnchors, selectedAnchor, doc.objects, commitObjects]);
+
+  const handleRoundSelectedAnchors = useCallback(
+    (radius: number) => {
+      const targets =
+        selectedAnchors.length > 0 ? selectedAnchors : selectedAnchor ? [selectedAnchor] : [];
+      if (targets.length === 0) return;
+      handleRoundCornerAnchor(targets[0].objectId, targets[0].pointIdx, radius);
+    },
+    [selectedAnchors, selectedAnchor, handleRoundCornerAnchor]
+  );
+
+  const handleInsertGlyph = useCallback(
+    (glyph: string) => {
+      const selectedTextIds = doc.objects
+        .filter((o) => selectedIds.includes(o.id) && o.type === 'text')
+        .map((o) => o.id);
+      if (selectedTextIds.length > 0) {
+        commitObjects(
+          doc.objects.map((o) =>
+            selectedTextIds.includes(o.id) && o.type === 'text'
+              ? { ...o, text: `${o.text}${glyph}` }
+              : o
+          ),
+          selectedTextIds,
+          `Sisipkan Glyph "${glyph}"`
+        );
+        setNoticeBanner(`Glyph "${glyph}" ditambahkan ke teks terpilih.`);
+        return;
+      }
+      const newText: VectorObject = {
+        id: uid('txt'),
+        name: `Glyph ${glyph}`,
+        type: 'text',
+        x: round2(activeArtboardItem.x + activeArtboardItem.width / 2),
+        y: round2(activeArtboardItem.y + activeArtboardItem.height / 2),
+        text: glyph,
+        fontSize: Math.max(24, activeFontSize),
+        fontFamily: activeFontFamily,
+        fontWeight: activeFontWeight,
+        fontStyle: activeFontStyle,
+        textAlign: 'center',
+        fill: activeFill ?? '#111827',
+        stroke: null,
+        strokeWidth: 0,
+        opacity: 1,
+        rotation: 0,
+        visible: true,
+        locked: false,
+        layerId: activeLayerId,
+      };
+      commitObjects([...doc.objects, newText], [newText.id], `Sisipkan Glyph "${glyph}"`);
+      setNoticeBanner(`Objek glyph "${glyph}" ditambahkan ke kanvas.`);
+    },
+    [
+      doc.objects,
+      selectedIds,
+      commitObjects,
+      activeArtboardItem,
+      activeFontSize,
+      activeFontFamily,
+      activeFontWeight,
+      activeFontStyle,
+      activeFill,
+      activeLayerId,
+    ]
+  );
+
   const handleInsertAiSvg = useCallback(
     (svgCode: string, title: string) => {
       const bytes = new TextEncoder().encode(svgCode);
@@ -2773,6 +2984,71 @@ export default function App() {
       }
     }
   }, [activeColorTarget, activeTool, selectedIds, doc.objects, commitObjects]);
+
+  const handleApplySolidColor = useCallback(() => {
+    if (activeColorTarget === 'fill') {
+      const nextHex = activeFill ?? '#2680EB';
+      setActiveFill(nextHex);
+      if (selectedIds.length > 0 && activeTool !== 'livePaint') {
+        commitObjects(
+          doc.objects.map((o) =>
+            selectedIds.includes(o.id) ? { ...o, fill: nextHex, gradient: null, patternId: null } : o
+          ),
+          undefined,
+          'Terapkan Warna Fill Solid'
+        );
+      }
+    } else {
+      const nextHex = activeStroke ?? '#111111';
+      setActiveStroke(nextHex);
+      if (selectedIds.length > 0) {
+        commitObjects(
+          doc.objects.map((o) =>
+            selectedIds.includes(o.id)
+              ? { ...o, stroke: nextHex, strokeWidth: Math.max(1, o.strokeWidth) }
+              : o
+          ),
+          undefined,
+          'Terapkan Warna Stroke Solid'
+        );
+      }
+    }
+  }, [activeColorTarget, activeFill, activeStroke, activeTool, selectedIds, doc.objects, commitObjects]);
+
+  const handleApplyGradientColor = useCallback(() => {
+    const startHex = activeFill ?? '#FFFFFF';
+    const grad = {
+      type: 'linear' as const,
+      angle: 135,
+      stops: [
+        { offset: 0, color: startHex },
+        { offset: 100, color: '#1E293B' },
+      ],
+    };
+    if (selectedIds.length > 0 && activeTool !== 'livePaint') {
+      commitObjects(
+        doc.objects.map((o) =>
+          selectedIds.includes(o.id)
+            ? { ...o, fill: startHex, gradient: grad, patternId: null }
+            : o
+        ),
+        undefined,
+        'Terapkan Gradien Linear'
+      );
+    }
+  }, [activeFill, activeTool, selectedIds, doc.objects, commitObjects]);
+
+  const handleToggleDrawMode = useCallback(() => {
+    setDrawMode((prev) => {
+      const next = prev === 'normal' ? 'behind' : 'normal';
+      setNoticeBanner(
+        next === 'behind'
+          ? 'Mode Menggambar: Draw Behind aktif (objek baru ditempatkan di belakang).'
+          : 'Mode Menggambar: Draw Normal aktif.'
+      );
+      return next;
+    });
+  }, []);
 
   const handleApplySwatch = useCallback(
     (hex: string) => {
@@ -4067,12 +4343,26 @@ export default function App() {
     { id: 'cmd_fx_blur', label: 'Efek: Terapkan Gaussian Blur', category: 'Efek', disabled: selectedIds.length === 0, action: handleQuickGaussianBlur },
     {
       id: 'cmd_theme',
-      label: `Ganti Tema Studio (${
-        themeMode === 'illustrator' ? 'Abu-Abu Ai → Gelap' : themeMode === 'dark' ? 'Gelap → Terang' : 'Terang → Abu-Abu Ai'
+      label: `Ganti UI Brightness (${
+        themeMode === 'illustrator'
+          ? 'Darkest → Medium Dark'
+          : themeMode === 'mediumDark'
+            ? 'Medium Dark → Dark'
+            : themeMode === 'dark'
+              ? 'Dark → Light'
+              : 'Light → Darkest'
       })`,
       category: 'Jendela',
       action: () =>
-        setThemeMode((t) => (t === 'illustrator' ? 'dark' : t === 'dark' ? 'light' : 'illustrator')),
+        setThemeMode((t) =>
+          t === 'illustrator'
+            ? 'mediumDark'
+            : t === 'mediumDark'
+              ? 'dark'
+              : t === 'dark'
+                ? 'light'
+                : 'illustrator'
+        ),
     },
     { id: 'cmd_shortcuts', label: 'Kustomisasi Shortcut Keyboard', category: 'Jendela', action: () => setShortcutModalOpen(true) },
     { id: 'cmd_toolbar', label: 'Kustomisasi Toolbar Kiri', category: 'Jendela', action: () => setToolbarModalOpen(true) },
@@ -4417,8 +4707,15 @@ export default function App() {
         setActiveTool('addAnchor');
       } else if ((e.key === '~' || e.key === '`') && e.shiftKey) {
         setActiveTool('curvature');
-      } else if (k === 'd') {
-        handleResetColors();
+      } else if (k === 'd' && !meta) {
+        if (e.shiftKey) handleToggleDrawMode();
+        else handleResetColors();
+      } else if (k === 'f' && !meta && !e.shiftKey) {
+        setPresentationMode((v) => !v);
+      } else if (e.key === ',' && !meta) {
+        handleApplySolidColor();
+      } else if (e.key === '.' && !meta) {
+        handleApplyGradientColor();
       } else if (k === '/') {
         handleClearActiveColor();
       }
@@ -4460,6 +4757,9 @@ export default function App() {
     handleDeleteSelected,
     handleSwapFillStroke,
     handleResetColors,
+    handleApplySolidColor,
+    handleApplyGradientColor,
+    handleToggleDrawMode,
     handleClearActiveColor,
     selectedIds,
     doc.objects,
@@ -4690,8 +4990,19 @@ export default function App() {
         }}
         themeMode={themeMode}
         onToggleThemeMode={() =>
-          setThemeMode((t) => (t === 'illustrator' ? 'dark' : t === 'dark' ? 'light' : 'illustrator'))
+          setThemeMode((t) =>
+            t === 'illustrator'
+              ? 'mediumDark'
+              : t === 'mediumDark'
+              ? 'dark'
+              : t === 'dark'
+              ? 'light'
+              : 'illustrator'
+          )
         }
+        onSelectThemeMode={setThemeMode}
+        showControlBar={showControlBar}
+        onToggleControlBar={() => setShowControlBar((v) => !v)}
         onOpenCommandSearch={() => setCommandSearchOpen(true)}
         onOpenShortcutSettings={() => setShortcutModalOpen(true)}
         onOpenHelpModal={() => setHelpModalOpen(true)}
@@ -4705,6 +5016,9 @@ export default function App() {
         }}
         onOpenPluginModal={() => setPluginModalOpen(true)}
         onOpenToolbarSettings={() => setToolbarModalOpen(true)}
+        onOpenGlyphsModal={() => setGlyphsModalOpen(true)}
+        floatingPanels={floatingPanels}
+        onToggleFloatingPanel={handleToggleFloatingPanel}
         cloudUserEmail={cloudUser?.email ?? null}
         collabConnected={collabStatus === 'connected'}
         collabParticipantCount={collabParticipants.length}
@@ -4727,7 +5041,11 @@ export default function App() {
         onResetViewRotation={() => setViewRotationDeg(0)}
         onOpenUpdateModal={() => {
           setUpdateModalOpen(true);
-          if (updaterState.status === 'idle') {
+          if (
+            updaterState.status === 'idle' ||
+            updaterState.status === 'not-available' ||
+            updaterState.status === 'error'
+          ) {
             void handleCheckForUpdates();
           }
         }}
@@ -4771,8 +5089,29 @@ export default function App() {
           }
         }}
         onNewDoc={() => setNewDocModal(true)}
+        onReorderDocs={handleReorderDocs}
+        onCopySelectionToDoc={handleCopySelectionToDoc}
         activeTool={activeTool}
         selectedObjects={selectedObjects}
+        selectedAnchor={selectedAnchor}
+        selectedAnchors={selectedAnchors}
+        onConvertSelectedAnchors={handleConvertSelectedAnchors}
+        onDeleteSelectedAnchors={handleDeleteSelectedAnchors}
+        onJoinSelectedPaths={handleJoinPaths}
+        onRoundSelectedAnchors={handleRoundSelectedAnchors}
+        swatches={doc.swatches ?? DEFAULT_SWATCHES}
+        onApplyWidthProfile={(profileId) => {
+          if (profileId === 'uniform') handleResetWidthProfile();
+          else handleApplyWidthProfilePreset(profileId);
+        }}
+        onOpenDocumentSetup={() => {
+          setPrintModalTab('setup');
+          setPrintModalOpen(true);
+        }}
+        onOpenPreferences={() => {
+          setRecoveryModalTab('history');
+          setRecoveryModalOpen(true);
+        }}
         activeFill={activeFill}
         activeStroke={activeStroke}
         activeStrokeWidth={activeStrokeWidth}
@@ -4884,6 +5223,7 @@ export default function App() {
         activeTextAlign={activeTextAlign}
         onChangeTextCharacter={handleChangeTextCharacter}
         onOpenFontManager={() => setFontManagerModalOpen(true)}
+        showOptionsStrip={showControlBar}
       />
       )}
 
@@ -4908,6 +5248,12 @@ export default function App() {
           onResetColors={handleResetColors}
           onClearActiveColor={handleClearActiveColor}
           hiddenTools={hiddenTools}
+          drawMode={drawMode}
+          onToggleDrawMode={handleToggleDrawMode}
+          onToggleScreenMode={() => setPresentationMode((v) => !v)}
+          onApplySolidColor={handleApplySolidColor}
+          onApplyGradientColor={handleApplyGradientColor}
+          onOpenToolbarSettings={() => setToolbarModalOpen(true)}
         />
         )}
 
@@ -4983,6 +5329,196 @@ export default function App() {
             </div>
           )}
 
+          {/* Desktop Floating Mini-Panels (Window → Navigator / History / Appearance) */}
+          {!presentationMode && (floatingPanels.navigator || floatingPanels.history || floatingPanels.appearance) && (
+            <div className="hidden lg:flex flex-col gap-2.5 absolute top-3 right-3 z-30 w-72 max-h-[calc(100%-24px)] overflow-y-auto pointer-events-auto">
+              {floatingPanels.appearance && (
+                <div className="bg-[#1E1E1E]/95 backdrop-blur-sm border border-[#454545] rounded-lg shadow-2xl overflow-hidden">
+                  <div className="px-2.5 py-1.5 bg-[#252525] border-b border-[#383838] flex items-center justify-between">
+                    <span className="text-[11px] font-semibold text-[#F2F2F2] flex items-center gap-1.5">
+                      <Sparkles className="w-3.5 h-3.5 text-[#FF9A00]" /> Appearance
+                    </span>
+                    <button
+                      type="button"
+                      aria-label="Tutup Panel Appearance"
+                      onClick={() => handleToggleFloatingPanel('appearance')}
+                      className="p-0.5 rounded text-[#A0A0A0] hover:text-white hover:bg-[#323232]"
+                    >
+                      <X className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                  <div className="p-2.5 max-h-72 overflow-y-auto">
+                    {selectedObjects[0] ? (
+                      <AppearancePanel
+                        primary={selectedObjects[0]}
+                        onUpdatePrimary={(updater, label) => {
+                          commitObjects(
+                            doc.objects.map((o) => (selectedIds.includes(o.id) ? updater(o) : o)),
+                            undefined,
+                            label
+                          );
+                        }}
+                        onExpandAppearance={handleExpandAppearance}
+                      />
+                    ) : (
+                      <p className="text-[11px] text-[#9CA3AF] py-2 text-center">
+                        Pilih objek pada kanvas untuk mengedit tumpukan Fill, Stroke &amp; FX.
+                      </p>
+                    )}
+                  </div>
+                </div>
+              )}
+
+              {floatingPanels.navigator && (
+                <div className="bg-[#1E1E1E]/95 backdrop-blur-sm border border-[#454545] rounded-lg shadow-2xl overflow-hidden">
+                  <div className="px-2.5 py-1.5 bg-[#252525] border-b border-[#383838] flex items-center justify-between">
+                    <span className="text-[11px] font-semibold text-[#F2F2F2] flex items-center gap-1.5">
+                      <Compass className="w-3.5 h-3.5 text-[#FF9A00]" /> Navigator ({Math.round(zoom * 100)}%)
+                    </span>
+                    <button
+                      type="button"
+                      aria-label="Tutup Panel Navigator"
+                      onClick={() => handleToggleFloatingPanel('navigator')}
+                      className="p-0.5 rounded text-[#A0A0A0] hover:text-white hover:bg-[#323232]"
+                    >
+                      <X className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                  <div className="p-2.5 space-y-2">
+                    {(() => {
+                      const abX = activeArtboardItem.x;
+                      const abY = activeArtboardItem.y;
+                      const abW = Math.max(100, activeArtboardItem.width);
+                      const abH = Math.max(100, activeArtboardItem.height);
+                      const pad = Math.max(abW, abH) * 0.25;
+                      const vbX = abX - pad;
+                      const vbY = abY - pad;
+                      const vbW = abW + pad * 2;
+                      const vbH = abH + pad * 2;
+                      const estViewW = 860;
+                      const estViewH = 620;
+                      const viewWorldX = -pan.x / Math.max(0.05, zoom);
+                      const viewWorldY = -pan.y / Math.max(0.05, zoom);
+                      const viewWorldW = estViewW / Math.max(0.05, zoom);
+                      const viewWorldH = estViewH / Math.max(0.05, zoom);
+                      return (
+                        <svg
+                          role="img"
+                          aria-label="Floating Navigator Minimap"
+                          viewBox={`${vbX} ${vbY} ${vbW} ${vbH}`}
+                          onClick={(e) => {
+                            const rect = e.currentTarget.getBoundingClientRect();
+                            const rx = (e.clientX - rect.left) / Math.max(1, rect.width);
+                            const ry = (e.clientY - rect.top) / Math.max(1, rect.height);
+                            const worldX = vbX + rx * vbW;
+                            const worldY = vbY + ry * vbH;
+                            setPan({
+                              x: Math.round(estViewW / 2 - worldX * zoom),
+                              y: Math.round(estViewH / 2 - worldY * zoom),
+                            });
+                          }}
+                          className="w-full h-28 rounded bg-[#141518] border border-[#383838] cursor-crosshair"
+                        >
+                          <rect
+                            x={abX}
+                            y={abY}
+                            width={abW}
+                            height={abH}
+                            fill={activeArtboardItem.background || '#FFFFFF'}
+                            stroke="#64748B"
+                            strokeWidth={Math.max(1, vbW / 180)}
+                          />
+                          {doc.objects
+                            .filter((o) => o.visible)
+                            .slice(0, 100)
+                            .map((o) => {
+                              const b = getObjectBounds(o);
+                              return (
+                                <rect
+                                  key={o.id}
+                                  x={b.x}
+                                  y={b.y}
+                                  width={Math.max(2, b.width)}
+                                  height={Math.max(2, b.height)}
+                                  fill={o.fill ?? '#FFFFFF'}
+                                  fillOpacity={0.65}
+                                />
+                              );
+                            })}
+                          <rect
+                            x={viewWorldX}
+                            y={viewWorldY}
+                            width={viewWorldW}
+                            height={viewWorldH}
+                            fill="rgba(38, 128, 235, 0.1)"
+                            stroke="#EF4444"
+                            strokeWidth={Math.max(2, vbW / 110)}
+                          />
+                        </svg>
+                      );
+                    })()}
+                    <div className="flex items-center gap-2">
+                      <span className="text-[10px] font-mono-num text-[#9CA3AF]">10%</span>
+                      <input
+                        aria-label="Floating Navigator Zoom"
+                        type="range"
+                        min={0.1}
+                        max={8}
+                        step={0.05}
+                        value={Math.min(8, Math.max(0.1, zoom))}
+                        onChange={(e) => setZoom(Number(e.target.value))}
+                        className="flex-1 accent-[#2680EB]"
+                      />
+                      <span className="text-[10px] font-mono-num text-[#9CA3AF]">800%</span>
+                    </div>
+                  </div>
+                </div>
+              )}
+
+              {floatingPanels.history && (
+                <div className="bg-[#1E1E1E]/95 backdrop-blur-sm border border-[#454545] rounded-lg shadow-2xl overflow-hidden">
+                  <div className="px-2.5 py-1.5 bg-[#252525] border-b border-[#383838] flex items-center justify-between">
+                    <span className="text-[11px] font-semibold text-[#F2F2F2] flex items-center gap-1.5">
+                      <History className="w-3.5 h-3.5 text-[#60A5FA]" /> History ({activeHist.idx + 1}/{activeHist.stack.length})
+                    </span>
+                    <button
+                      type="button"
+                      aria-label="Tutup Panel History"
+                      onClick={() => handleToggleFloatingPanel('history')}
+                      className="p-0.5 rounded text-[#A0A0A0] hover:text-white hover:bg-[#323232]"
+                    >
+                      <X className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                  <div className="p-1.5 max-h-48 overflow-y-auto space-y-0.5">
+                    {activeHist.stack.map((entry, idx) => {
+                      const isCurrent = idx === activeHist.idx;
+                      const isFuture = idx > activeHist.idx;
+                      return (
+                        <button
+                          key={entry.id}
+                          type="button"
+                          onClick={() => handleJumpToHistory(idx)}
+                          className={`w-full px-2 py-1 rounded text-left text-[11px] flex items-center justify-between gap-2 transition-colors ${
+                            isCurrent
+                              ? 'bg-[#2680EB]/25 text-white font-medium'
+                              : isFuture
+                              ? 'text-[#6B7280] hover:bg-[#2B2B2B]'
+                              : 'text-[#D1D5DB] hover:bg-[#2B2B2B]'
+                          }`}
+                        >
+                          <span className="truncate">
+                            {idx + 1}. {entry.label}
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
+
           <ArtboardCanvas
             artboard={doc.artboard}
             artboards={docArtboards}
@@ -5022,8 +5558,15 @@ export default function App() {
             onPanChange={setPan}
             onSelectIds={setSelectedIds}
             onSelectArtboard={handleSelectArtboard}
-            onCommitObjects={commitObjects}
+            onCommitObjects={handleCanvasCommitObjects}
             onPreviewObjects={previewObjects}
+            onCycleUnit={() => {
+              const order: DocumentUnit[] = ['px', 'mm', 'cm', 'in', 'pt', 'pica'];
+              const idx = order.indexOf(docPrintSettings.unit);
+              const nextUnit = order[(idx + 1) % order.length];
+              handleUpdatePrintSettings({ ...docPrintSettings, unit: nextUnit });
+              setNoticeBanner(`Unit penggaris & dokumen diubah ke ${nextUnit}.`);
+            }}
             onUpdateArtboard={handleUpdateArtboard}
             onUpdateArtboards={handleUpdateArtboards}
             onAddGuide={handleAddGuide}
@@ -5154,10 +5697,10 @@ export default function App() {
             </button>
             <div className="w-6 h-px bg-[#454545] my-0.5" />
             {([
-              { id: 'properties', label: 'Panel Properti', icon: <SlidersHorizontal className="w-4 h-4" /> },
-              { id: 'layers', label: 'Panel Layer', icon: <Layers2 className="w-4 h-4" /> },
-              { id: 'swatches', label: 'Panel Swatches & Warna', icon: <Palette className="w-4 h-4" /> },
-              { id: 'assets', label: 'Panel Simbol, Pola & Gaya', icon: <Stamp className="w-4 h-4" /> },
+              { id: 'properties', label: 'Properties', icon: <SlidersHorizontal className="w-4 h-4" /> },
+              { id: 'layers', label: 'Layers', icon: <Layers2 className="w-4 h-4" /> },
+              { id: 'swatches', label: 'Swatches & Color', icon: <Palette className="w-4 h-4" /> },
+              { id: 'assets', label: 'Symbols, Patterns & Graphic Styles', icon: <Stamp className="w-4 h-4" /> },
             ] as const).map((item) => {
               const isSelectedTab = inspectorTab === item.id;
               return (
@@ -5180,6 +5723,46 @@ export default function App() {
                 </button>
               );
             })}
+            <div className="w-6 h-px bg-[#454545] my-0.5" />
+            <button
+              type="button"
+              aria-label="Panel Appearance Mengambang"
+              title="Appearance (Floating)"
+              onClick={() => handleToggleFloatingPanel('appearance')}
+              className={`w-7 h-7 rounded flex items-center justify-center transition-colors ${
+                floatingPanels.appearance
+                  ? 'bg-[#323232] text-[#FF9A00]'
+                  : 'text-[#A0A0A0] hover:text-[#F2F2F2] hover:bg-[#2B2B2B]'
+              }`}
+            >
+              <Sparkles className="w-4 h-4" />
+            </button>
+            <button
+              type="button"
+              aria-label="Panel History Mengambang"
+              title="History (Floating)"
+              onClick={() => handleToggleFloatingPanel('history')}
+              className={`w-7 h-7 rounded flex items-center justify-center transition-colors ${
+                floatingPanels.history
+                  ? 'bg-[#323232] text-[#FF9A00]'
+                  : 'text-[#A0A0A0] hover:text-[#F2F2F2] hover:bg-[#2B2B2B]'
+              }`}
+            >
+              <History className="w-4 h-4" />
+            </button>
+            <button
+              type="button"
+              aria-label="Panel Navigator Mengambang"
+              title="Navigator (Floating)"
+              onClick={() => handleToggleFloatingPanel('navigator')}
+              className={`w-7 h-7 rounded flex items-center justify-center transition-colors ${
+                floatingPanels.navigator
+                  ? 'bg-[#323232] text-[#FF9A00]'
+                  : 'text-[#A0A0A0] hover:text-[#F2F2F2] hover:bg-[#2B2B2B]'
+              }`}
+            >
+              <Compass className="w-4 h-4" />
+            </button>
           </aside>
         )}
 
@@ -5366,6 +5949,22 @@ export default function App() {
               pan={pan}
               onZoomChange={setZoom}
               onPanChange={setPan}
+              showRulers={showRulers}
+              onToggleRulers={() => setShowRulers((v) => !v)}
+              showGrid={showGrid}
+              onToggleGrid={() => setShowGrid((v) => !v)}
+              showGuides={showGuides}
+              onToggleGuides={() => updateActiveDoc((d) => ({ ...d, showGuides: !(d.showGuides ?? true) }))}
+              snapToGrid={snapToGrid}
+              onToggleSnap={() => setSnapToGrid((v) => !v)}
+              smartGuides={smartGuides}
+              onToggleSmartGuides={() => setSmartGuides((v) => !v)}
+              onChangeUnit={(unit) => handleUpdatePrintSettings({ ...docPrintSettings, unit })}
+              onActivateArtboardTool={() => setActiveTool('artboard')}
+              onOpenPreferences={() => {
+                setRecoveryModalTab('history');
+                setRecoveryModalOpen(true);
+              }}
             />
           </div>
         )}
@@ -5529,6 +6128,22 @@ export default function App() {
               pan={pan}
               onZoomChange={setZoom}
               onPanChange={setPan}
+              showRulers={showRulers}
+              onToggleRulers={() => setShowRulers((v) => !v)}
+              showGrid={showGrid}
+              onToggleGrid={() => setShowGrid((v) => !v)}
+              showGuides={showGuides}
+              onToggleGuides={() => updateActiveDoc((d) => ({ ...d, showGuides: !(d.showGuides ?? true) }))}
+              snapToGrid={snapToGrid}
+              onToggleSnap={() => setSnapToGrid((v) => !v)}
+              smartGuides={smartGuides}
+              onToggleSmartGuides={() => setSmartGuides((v) => !v)}
+              onChangeUnit={(unit) => handleUpdatePrintSettings({ ...docPrintSettings, unit })}
+              onActivateArtboardTool={() => setActiveTool('artboard')}
+              onOpenPreferences={() => {
+                setRecoveryModalTab('history');
+                setRecoveryModalOpen(true);
+              }}
             />
           </div>
         )}
@@ -5689,19 +6304,37 @@ export default function App() {
               )}
               <span className="hidden sm:inline">
                 X: {formatUnitValue(cursorPos.x, docPrintSettings.unit)} · Y:{' '}
-                {formatUnitValue(cursorPos.y, docPrintSettings.unit)} {unitLabel}
+                {formatUnitValue(cursorPos.y, docPrintSettings.unit)}
+                <button
+                  type="button"
+                  title="Klik untuk ganti unit (px / mm / cm / in / pt / pica)"
+                  onClick={() => {
+                    const order: DocumentUnit[] = ['px', 'mm', 'cm', 'in', 'pt', 'pica'];
+                    const idx = order.indexOf(docPrintSettings.unit);
+                    const nextUnit = order[(idx + 1) % order.length];
+                    handleUpdatePrintSettings({ ...docPrintSettings, unit: nextUnit });
+                  }}
+                  className="ml-1 px-1 rounded hover:bg-[#323232] text-[#F2F2F2] transition-colors"
+                >
+                  {unitLabel}
+                </button>
               </span>
-              <span
-                className={`hidden 2xl:inline px-1.5 py-0.5 rounded text-[10px] border ${
+              <button
+                type="button"
+                onClick={() => {
+                  setPrintModalTab('color');
+                  setPrintModalOpen(true);
+                }}
+                className={`hidden 2xl:inline px-1.5 py-0.5 rounded text-[10px] border transition-colors ${
                   docPrintSettings.softProofing
                     ? 'border-[#FF9A00]/60 text-[#FF9A00] bg-[#FF9A00]/10'
-                    : 'border-[#454545] text-[#F2F2F2] bg-[#1E1E1E]'
+                    : 'border-[#454545] text-[#F2F2F2] bg-[#1E1E1E] hover:bg-[#323232]'
                 }`}
-                title={activeIcc.name}
+                title={`${activeIcc.name} — Klik untuk pengaturan ICC & Soft Proofing`}
               >
                 {activeIcc.colorSpace}
                 {docPrintSettings.softProofing ? ' (Proof)' : ''}
-              </span>
+              </button>
               <span>{doc.objects.length} objek</span>
               <button
                 type="button"
@@ -5736,11 +6369,29 @@ export default function App() {
       <NewDocModal
         isOpen={newDocModal}
         onClose={() => setNewDocModal(false)}
-        onCreate={(title, artboard, unit, bleedPx) => {
+        onCreate={(title, artboard, unit, bleedPx, options?: NewDocCreateOptions) => {
+          const abCount = Math.max(1, Math.min(8, options?.artboardCount ?? 1));
+          const cols = Math.min(4, abCount);
+          const gap = 80;
+          const artboards: ArtboardItem[] = Array.from({ length: abCount }, (_, idx) => {
+            const col = idx % cols;
+            const row = Math.floor(idx / cols);
+            return {
+              id: idx === 0 ? 'ab_1' : uid('ab'),
+              name: idx === 0 ? artboard.name : `Artboard ${idx + 1}`,
+              x: col * (artboard.width + gap),
+              y: row * (artboard.height + gap),
+              width: artboard.width,
+              height: artboard.height,
+              background: artboard.background,
+            };
+          });
           const fresh = normalizeDocument({
             id: uid('doc'),
             title,
             artboard,
+            artboards,
+            activeArtboardId: artboards[0].id,
             layers: [{ id: 'layer_1', name: 'Layer 1', color: LAYER_COLORS[0], visible: true, locked: false }],
             objects: [],
             printSettings: {
@@ -5748,6 +6399,7 @@ export default function App() {
               unit: unit ?? 'px',
               bleedPx: bleedPx ?? DEFAULT_PRINT_SETTINGS.bleedPx,
               showBleed: (bleedPx ?? 0) > 0,
+              softProofing: options?.colorMode === 'cmyk',
             },
             sourceFormat: 'Studio',
           });
@@ -5783,6 +6435,14 @@ export default function App() {
         onAddFont={handleAddCustomFont}
         onDeleteCustomFont={handleDeleteCustomFont}
         onApplyFontToSelection={handleApplyFontToSelection}
+      />
+
+      <GlyphsModal
+        isOpen={glyphsModalOpen}
+        onClose={() => setGlyphsModalOpen(false)}
+        activeFontFamily={activeFontFamily}
+        hasTextSelection={selectedObjects.some((o) => o.type === 'text')}
+        onInsertGlyph={handleInsertGlyph}
       />
 
       <PrintSetupPreflightModal
@@ -5854,7 +6514,11 @@ export default function App() {
         onOpenCommandSearch={() => setCommandSearchOpen(true)}
         onOpenUpdates={() => {
           setUpdateModalOpen(true);
-          if (updaterState.status === 'idle') {
+          if (
+            updaterState.status === 'idle' ||
+            updaterState.status === 'not-available' ||
+            updaterState.status === 'error'
+          ) {
             void handleCheckForUpdates();
           }
         }}

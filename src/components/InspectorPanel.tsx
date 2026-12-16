@@ -39,6 +39,7 @@ import {
   Link2,
   Loader2,
   Lock,
+  Magnet,
   Merge,
   MoveHorizontal,
   PaintBucket,
@@ -46,9 +47,11 @@ import {
   Pencil,
   Plus,
   Printer,
+  Ruler,
   Scaling,
   Scissors,
   Search,
+  SlidersHorizontal,
   Sparkles,
   Spline,
   Stamp,
@@ -58,7 +61,6 @@ import {
   Underline,
   Ungroup,
   Unlink,
-  Unlock,
   Upload,
   Wand2,
   Waves,
@@ -306,6 +308,19 @@ interface InspectorPanelProps {
   activeFontSize?: number;
   activeTextAlign?: 'left' | 'center' | 'right' | 'justify';
   onChangeTextCharacter?: (patch: TextCharacterPatch) => void;
+  showRulers?: boolean;
+  onToggleRulers?: () => void;
+  showGrid?: boolean;
+  onToggleGrid?: () => void;
+  showGuides?: boolean;
+  onToggleGuides?: () => void;
+  snapToGrid?: boolean;
+  onToggleSnap?: () => void;
+  smartGuides?: boolean;
+  onToggleSmartGuides?: () => void;
+  onChangeUnit?: (unit: 'px' | 'mm' | 'cm' | 'in') => void;
+  onActivateArtboardTool?: () => void;
+  onOpenPreferences?: () => void;
 }
 
 const SWATCH_GROUPS = [
@@ -545,6 +560,19 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
   activeFontSize = 28,
   activeTextAlign = 'left',
   onChangeTextCharacter,
+  showRulers = true,
+  onToggleRulers,
+  showGrid = false,
+  onToggleGrid,
+  showGuides = true,
+  onToggleGuides,
+  snapToGrid = false,
+  onToggleSnap,
+  smartGuides = true,
+  onToggleSmartGuides,
+  onChangeUnit,
+  onActivateArtboardTool,
+  onOpenPreferences,
 }) => {
   const [tab, setTab] = useState<'properties' | 'layers' | 'swatches' | 'assets'>(controlledTab ?? 'properties');
 
@@ -698,19 +726,19 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
       style={{ width: widthPx }}
       className="bg-[#1C1D21] border-l border-[#32353D] flex flex-col shrink-0 select-none z-20 h-full overflow-hidden"
     >
-      {/* Segmented Reorderable Tabs */}
-      <div className="p-2 border-b border-[#32353D] shrink-0 space-y-1">
-        <div className="flex items-center gap-1">
-          <div className="grid grid-cols-4 flex-1 bg-[#141518] p-0.5 rounded-lg border border-[#2A2D34]">
+      {/* Adobe Illustrator Flush Folder-Style Reorderable Tabs */}
+      <div className="nv-panel-tabbar bg-[#181818] border-b border-[#383838] shrink-0">
+        <div className="flex items-stretch">
+          <div className="grid grid-cols-4 flex-1">
             {tabOrder.map((tid) => {
               const label =
                 tid === 'properties'
-                  ? 'Properti'
+                  ? 'Properties'
                   : tid === 'layers'
-                  ? `Layer (${layers.length})`
+                  ? `Layers (${layers.length})`
                   : tid === 'swatches'
-                  ? 'Warna'
-                  : 'Aset';
+                  ? 'Swatches'
+                  : 'Libraries';
               return (
                 <button
                   key={tid}
@@ -733,8 +761,10 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                   onDragEnd={() => setDraggingTab(null)}
                   onClick={() => handleSetTab(tid)}
                   title="Klik untuk buka, seret untuk ubah urutan tab"
-                  className={`py-1.5 text-[11px] font-medium rounded-md transition-colors truncate px-1 ${
-                    tab === tid ? 'bg-[#2A2D34] text-white' : 'text-[#9CA3AF] hover:text-white'
+                  className={`py-2 text-[11px] font-medium border-r border-[#323232]/70 transition-colors truncate px-1 ${
+                    tab === tid
+                      ? 'nv-panel-tab-active bg-[#1F1F1F] text-white border-t-2 border-t-[#FF9A00]'
+                      : 'nv-panel-tab-idle text-[#9CA3AF] hover:text-white border-t-2 border-t-transparent'
                   }`}
                 >
                   {label}
@@ -747,17 +777,17 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
             aria-label="Atur Urutan Tab Panel"
             title="Atur urutan tab panel kanan"
             onClick={() => setReorderTabsMode((v) => !v)}
-            className={`p-1.5 rounded-md border transition-colors shrink-0 ${
+            className={`px-2 transition-colors shrink-0 flex items-center justify-center ${
               reorderTabsMode
-                ? 'bg-[#2F80ED] border-[#2F80ED] text-white'
-                : 'bg-[#141518] border-[#2A2D34] text-[#9CA3AF] hover:text-white'
+                ? 'bg-[#2680EB] text-white'
+                : 'text-[#9CA3AF] hover:text-white hover:bg-[#2B2B2B]'
             }`}
           >
             <ArrowLeftRight className="w-3 h-3" />
           </button>
         </div>
         {reorderTabsMode && (
-          <div className="flex items-center justify-between gap-1 bg-[#141518] px-2 py-1 rounded border border-[#2A2D34] text-[10px]">
+          <div className="flex items-center justify-between gap-1 bg-[#141518] px-2 py-1 border-t border-[#2A2D34] text-[10px]">
             <span className="text-[#9CA3AF]">Geser Tab Aktif:</span>
             <div className="flex items-center gap-1">
               <button
@@ -1412,6 +1442,154 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
 
             {selectedObjs.length === 0 ? (
               <div className="space-y-4">
+                {/* Illustrator Properties (No Selection): Document & Guides/Grid Quick Actions */}
+                <div className="p-2.5 rounded-md bg-[#141518] border border-[#32353D] space-y-2.5">
+                  <div className="flex items-center justify-between">
+                    <h3 className="text-[11px] font-semibold uppercase tracking-wider text-[#9CA3AF]">
+                      Document
+                    </h3>
+                    <span className="text-[10px] font-mono-num text-[#FF9A00]">
+                      {printSettings.iccProfileId.toUpperCase()}
+                    </span>
+                  </div>
+                  <div className="grid grid-cols-2 gap-1.5 items-center">
+                    <label htmlFor="prop-doc-unit" className="text-[11px] text-[#9CA3AF]">
+                      Units
+                    </label>
+                    <select
+                      id="prop-doc-unit"
+                      value={printSettings.unit}
+                      onChange={(e) => onChangeUnit?.(e.target.value as 'px' | 'mm' | 'cm' | 'in')}
+                      className="bg-[#1C1D21] border border-[#32353D] rounded px-2 py-1 text-xs text-white"
+                    >
+                      <option value="px">Pixels (px)</option>
+                      <option value="mm">Millimeters (mm)</option>
+                      <option value="cm">Centimeters (cm)</option>
+                      <option value="in">Inches (in)</option>
+                    </select>
+                  </div>
+                  <div className="grid grid-cols-2 gap-1.5">
+                    {onActivateArtboardTool && (
+                      <button
+                        type="button"
+                        onClick={onActivateArtboardTool}
+                        className="px-2 py-1.5 rounded bg-[#25272C] hover:bg-[#32353D] border border-[#32353D] text-[10px] text-[#E5E7EB] flex items-center justify-center gap-1"
+                      >
+                        <Frame className="w-3 h-3 text-[#2680EB]" /> Edit Artboards
+                      </button>
+                    )}
+                    {onOpenPrintSetup && (
+                      <button
+                        type="button"
+                        onClick={() => onOpenPrintSetup('setup')}
+                        className="px-2 py-1.5 rounded bg-[#25272C] hover:bg-[#32353D] border border-[#32353D] text-[10px] text-[#E5E7EB] flex items-center justify-center gap-1"
+                      >
+                        <SlidersHorizontal className="w-3 h-3 text-[#FF9A00]" /> Doc Setup
+                      </button>
+                    )}
+                  </div>
+                  {onOpenPreferences && (
+                    <button
+                      type="button"
+                      onClick={onOpenPreferences}
+                      className="w-full px-2 py-1 rounded bg-[#1C1D21] hover:bg-[#2A2D34] border border-[#32353D] text-[10px] text-[#D1D5DB] text-center"
+                    >
+                      Preferences &amp; History Depth...
+                    </button>
+                  )}
+
+                  {/* Guides & Grid Quick Toggles (Illustrator Properties) */}
+                  {(onToggleRulers || onToggleGrid || onToggleGuides || onToggleSnap || onToggleSmartGuides) && (
+                    <div className="pt-2 border-t border-[#2A2D34] space-y-1.5">
+                      <span className="block text-[10px] uppercase tracking-wider text-[#9CA3AF]">
+                        Guides &amp; Grids
+                      </span>
+                      <div className="grid grid-cols-5 gap-1">
+                        {onToggleRulers && (
+                          <button
+                            type="button"
+                            aria-pressed={showRulers}
+                            title="Show/Hide Rulers"
+                            onClick={onToggleRulers}
+                            className={`py-1 rounded border flex flex-col items-center justify-center text-[9px] gap-0.5 ${
+                              showRulers
+                                ? 'bg-[#2680EB]/20 border-[#2680EB]/60 text-[#60A5FA]'
+                                : 'bg-[#1C1D21] border-[#32353D] text-[#9CA3AF]'
+                            }`}
+                          >
+                            <Ruler className="w-3 h-3" />
+                            <span>Ruler</span>
+                          </button>
+                        )}
+                        {onToggleGrid && (
+                          <button
+                            type="button"
+                            aria-pressed={showGrid}
+                            title="Show/Hide Grid"
+                            onClick={onToggleGrid}
+                            className={`py-1 rounded border flex flex-col items-center justify-center text-[9px] gap-0.5 ${
+                              showGrid
+                                ? 'bg-[#2680EB]/20 border-[#2680EB]/60 text-[#60A5FA]'
+                                : 'bg-[#1C1D21] border-[#32353D] text-[#9CA3AF]'
+                            }`}
+                          >
+                            <Grid3X3 className="w-3 h-3" />
+                            <span>Grid</span>
+                          </button>
+                        )}
+                        {onToggleGuides && (
+                          <button
+                            type="button"
+                            aria-pressed={showGuides}
+                            title="Show/Hide Guides (Ctrl+;)"
+                            onClick={onToggleGuides}
+                            className={`py-1 rounded border flex flex-col items-center justify-center text-[9px] gap-0.5 ${
+                              showGuides
+                                ? 'bg-[#2680EB]/20 border-[#2680EB]/60 text-[#60A5FA]'
+                                : 'bg-[#1C1D21] border-[#32353D] text-[#9CA3AF]'
+                            }`}
+                          >
+                            <Eye className="w-3 h-3" />
+                            <span>Guide</span>
+                          </button>
+                        )}
+                        {onToggleSnap && (
+                          <button
+                            type="button"
+                            aria-pressed={snapToGrid}
+                            title="Snap to Grid"
+                            onClick={onToggleSnap}
+                            className={`py-1 rounded border flex flex-col items-center justify-center text-[9px] gap-0.5 ${
+                              snapToGrid
+                                ? 'bg-[#2680EB]/20 border-[#2680EB]/60 text-[#60A5FA]'
+                                : 'bg-[#1C1D21] border-[#32353D] text-[#9CA3AF]'
+                            }`}
+                          >
+                            <Lock className="w-3 h-3" />
+                            <span>Snap</span>
+                          </button>
+                        )}
+                        {onToggleSmartGuides && (
+                          <button
+                            type="button"
+                            aria-pressed={smartGuides}
+                            title="Smart Guides"
+                            onClick={onToggleSmartGuides}
+                            className={`py-1 rounded border flex flex-col items-center justify-center text-[9px] gap-0.5 ${
+                              smartGuides
+                                ? 'bg-[#FF9A00]/20 border-[#FF9A00]/60 text-[#FF9A00]'
+                                : 'bg-[#1C1D21] border-[#32353D] text-[#9CA3AF]'
+                            }`}
+                          >
+                            <Magnet className="w-3 h-3" />
+                            <span>Smart</span>
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  )}
+                </div>
+
                 {/* Multi-Artboard Switcher & Manager */}
                 <div className="space-y-2">
                   <div className="flex items-center justify-between">
@@ -4890,9 +5068,9 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
         )}
 
         {tab === 'layers' && (
-          <div className="space-y-3">
+          <div className="space-y-2.5">
             <div className="flex items-center justify-between gap-1.5">
-              <span className="text-xs font-semibold text-white">Daftar Layer</span>
+              <span className="text-xs font-semibold text-white">Layers</span>
               <div className="flex items-center gap-1">
                 {onAiSuggestLayers && (
                   <button
@@ -4938,127 +5116,146 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
               </div>
             )}
 
-            <div className="space-y-2">
+            <div className="rounded-lg border border-[#32353D] bg-[#18191D] overflow-hidden divide-y divide-[#2A2D34]">
               {[...layers].reverse().map((layer) => {
                 const depth = getLayerDepth(layers, layer.id);
                 const parentLayer = layer.parentId ? layers.find((l) => l.id === layer.parentId) : undefined;
                 if (parentLayer && parentLayer.expanded === false) return null;
-                const hasChildren = layers.some((l) => l.parentId === layer.id);
                 const layerObjs = objects.filter((o) => o.layerId === layer.id);
                 const isActive = layer.id === activeLayerId;
+                const hasSelectedInLayer = layerObjs.some((o) => selectedIds.includes(o.id));
+                const isLayerExpanded = layer.expanded !== false;
                 return (
-                  <div
-                    key={layer.id}
-                    style={depth > 0 ? { marginLeft: `${Math.min(3, depth) * 14}px` } : undefined}
-                    className={`rounded-lg border overflow-hidden ${
-                      isActive
-                        ? 'border-[#2F80ED] bg-[#23252B]'
-                        : 'border-[#32353D] bg-[#18191D]'
-                    }`}
-                  >
-                    <div className="px-2.5 py-2 flex items-center justify-between gap-1">
-                      {hasChildren && onToggleLayerExpanded && (
-                        <button
-                          type="button"
-                          aria-label={layer.expanded === false ? 'Buka Sublayer' : 'Tutup Sublayer'}
-                          onClick={() => onToggleLayerExpanded(layer.id)}
-                          className="p-0.5 rounded text-[#9CA3AF] hover:text-white shrink-0"
-                        >
-                          {layer.expanded === false ? (
-                            <ChevronRight className="w-3 h-3" />
-                          ) : (
-                            <ChevronDown className="w-3 h-3" />
-                          )}
-                        </button>
-                      )}
-                      {renamingLayerId === layer.id ? (
-                        <input
-                          aria-label="Nama Layer"
-                          value={layerNameDraft}
-                          onChange={(e) => setLayerNameDraft(e.target.value)}
-                          onBlur={() => {
-                            if (layerNameDraft.trim()) onRenameLayer(layer.id, layerNameDraft.trim());
-                            setRenamingLayerId(null);
-                          }}
-                          onKeyDown={(e) => {
-                            if (e.key === 'Enter') {
+                  <div key={layer.id} className={isActive ? 'bg-[#23252B]' : 'bg-[#18191D]'}>
+                    <div className="flex items-stretch min-h-[30px] border-b border-[#25272C]">
+                      {/* Left Column 1: Eye Visibility */}
+                      <button
+                        type="button"
+                        aria-label={`Tampilkan/Sembunyikan ${layer.name}`}
+                        title={layer.visible ? 'Sembunyikan Layer' : 'Tampilkan Layer'}
+                        onClick={() => onToggleLayerVisible(layer.id)}
+                        className="w-6 shrink-0 flex items-center justify-center border-r border-[#2A2D34] text-[#9CA3AF] hover:text-white hover:bg-[#2A2D34] transition-colors"
+                      >
+                        {layer.visible ? (
+                          <Eye className="w-3.5 h-3.5" />
+                        ) : (
+                          <EyeOff className="w-3.5 h-3.5 opacity-45" />
+                        )}
+                      </button>
+
+                      {/* Left Column 2: Padlock Lock */}
+                      <button
+                        type="button"
+                        aria-label={`Kunci/Buka Kunci ${layer.name}`}
+                        title={layer.locked ? 'Buka Kunci Layer' : 'Kunci Layer'}
+                        onClick={() => onToggleLayerLock(layer.id)}
+                        className="w-6 shrink-0 flex items-center justify-center border-r border-[#2A2D34] text-[#9CA3AF] hover:text-white hover:bg-[#2A2D34] transition-colors"
+                      >
+                        {layer.locked ? (
+                          <Lock className="w-3 h-3 text-[#FF9A00]" />
+                        ) : (
+                          <span className="w-2.5 h-2.5 rounded-[2px] border border-[#3E414B] opacity-40 hover:opacity-80" />
+                        )}
+                      </button>
+
+                      {/* Layer Color Bar */}
+                      <span
+                        className="w-1 shrink-0"
+                        style={{ backgroundColor: layer.color }}
+                      />
+
+                      {/* Layer Content */}
+                      <div
+                        style={depth > 0 ? { paddingLeft: `${Math.min(3, depth) * 12 + 4}px` } : { paddingLeft: '6px' }}
+                        className="flex-1 min-w-0 pr-1.5 py-1 flex items-center justify-between gap-1"
+                      >
+                        {onToggleLayerExpanded ? (
+                          <button
+                            type="button"
+                            aria-label={isLayerExpanded ? 'Tutup Sublayer' : 'Buka Sublayer'}
+                            onClick={() => onToggleLayerExpanded(layer.id)}
+                            className="p-0.5 rounded text-[#9CA3AF] hover:text-white shrink-0"
+                          >
+                            {isLayerExpanded ? (
+                              <ChevronDown className="w-3 h-3" />
+                            ) : (
+                              <ChevronRight className="w-3 h-3" />
+                            )}
+                          </button>
+                        ) : null}
+
+                        {renamingLayerId === layer.id ? (
+                          <input
+                            aria-label="Nama Layer"
+                            value={layerNameDraft}
+                            onChange={(e) => setLayerNameDraft(e.target.value)}
+                            onBlur={() => {
                               if (layerNameDraft.trim()) onRenameLayer(layer.id, layerNameDraft.trim());
                               setRenamingLayerId(null);
-                            }
-                            if (e.key === 'Escape') setRenamingLayerId(null);
-                          }}
-                          autoFocus
-                          className="bg-[#141518] border border-[#2F80ED] rounded px-1.5 py-0.5 text-xs text-white flex-1 min-w-0"
-                        />
-                      ) : (
-                        <button
-                          type="button"
-                          onClick={() => onSetActiveLayer(layer.id)}
-                          onDoubleClick={() => {
-                            setRenamingLayerId(layer.id);
-                            setLayerNameDraft(layer.name);
-                          }}
-                          title="Klik untuk aktifkan · Klik ganda untuk ganti nama"
-                          className="flex items-center gap-2 min-w-0 flex-1 text-left"
-                        >
-                          <span
-                            className="w-2.5 h-2.5 rounded-xs shrink-0"
-                            style={{ backgroundColor: layer.color }}
+                            }}
+                            onKeyDown={(e) => {
+                              if (e.key === 'Enter') {
+                                if (layerNameDraft.trim()) onRenameLayer(layer.id, layerNameDraft.trim());
+                                setRenamingLayerId(null);
+                              }
+                              if (e.key === 'Escape') setRenamingLayerId(null);
+                            }}
+                            autoFocus
+                            className="bg-[#141518] border border-[#2F80ED] rounded px-1.5 py-0.5 text-xs text-white flex-1 min-w-0"
                           />
-                          <span className="text-xs font-medium text-white truncate">{layer.name}</span>
-                          <span className="text-[10px] font-mono-num text-[#9CA3AF]">
-                            ({layerObjs.length})
-                          </span>
-                        </button>
-                      )}
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={() => onSetActiveLayer(layer.id)}
+                            onDoubleClick={() => {
+                              setRenamingLayerId(layer.id);
+                              setLayerNameDraft(layer.name);
+                            }}
+                            title="Klik untuk aktifkan · Klik ganda untuk ganti nama"
+                            className="flex items-center gap-1.5 min-w-0 flex-1 text-left"
+                          >
+                            <span className={`text-xs truncate ${isActive ? 'font-semibold text-white' : 'font-medium text-[#E5E7EB]'}`}>
+                              {layer.name}
+                            </span>
+                            <span className="text-[10px] font-mono-num text-[#9CA3AF]">
+                              ({layerObjs.length})
+                            </span>
+                          </button>
+                        )}
 
-                      <div className="flex items-center gap-0.5 shrink-0">
-                        {onAddSublayer && depth < 3 && (
+                        {/* Right Side: Target Circle + Selection Square */}
+                        <div className="flex items-center gap-1.5 shrink-0">
                           <button
                             type="button"
-                            title="Tambah Sublayer di dalam layer ini"
-                            aria-label={`Tambah Sublayer ke ${layer.name}`}
-                            onClick={() => onAddSublayer(layer.id)}
-                            className="p-1 rounded hover:bg-[#2A2D34] text-[#9CA3AF] hover:text-[#38BDF8]"
+                            title={`Target semua objek di ${layer.name}`}
+                            aria-label={`Target semua objek di ${layer.name}`}
+                            onClick={() => {
+                              onSetActiveLayer(layer.id);
+                              const selectable = layerObjs.filter((o) => !o.locked && o.visible).map((o) => o.id);
+                              onSelectIds(selectable);
+                            }}
+                            className={`w-4 h-4 rounded-full border flex items-center justify-center transition-colors ${
+                              hasSelectedInLayer
+                                ? 'border-[#60A5FA] text-[#60A5FA]'
+                                : 'border-[#4B5563] text-[#6B7280] hover:border-[#9CA3AF]'
+                            }`}
                           >
-                            <Plus className="w-3 h-3" />
+                            <span className="w-1.5 h-1.5 rounded-full bg-current" />
                           </button>
-                        )}
-                        <button
-                          type="button"
-                          aria-label={`Tampilkan/Sembunyikan ${layer.name}`}
-                          onClick={() => onToggleLayerVisible(layer.id)}
-                          className="p-1 rounded hover:bg-[#2A2D34] text-[#9CA3AF] hover:text-white"
-                        >
-                          {layer.visible ? <Eye className="w-3.5 h-3.5" /> : <EyeOff className="w-3.5 h-3.5" />}
-                        </button>
-                        <button
-                          type="button"
-                          aria-label={`Kunci/Buka Kunci ${layer.name}`}
-                          onClick={() => onToggleLayerLock(layer.id)}
-                          className="p-1 rounded hover:bg-[#2A2D34] text-[#9CA3AF] hover:text-white"
-                        >
-                          {layer.locked ? (
-                            <Lock className="w-3.5 h-3.5 text-[#FF9A00]" />
-                          ) : (
-                            <Unlock className="w-3.5 h-3.5" />
-                          )}
-                        </button>
-                        {layers.length > 1 && (
-                          <button
-                            type="button"
-                            aria-label={`Hapus ${layer.name}`}
-                            onClick={() => onDeleteLayer(layer.id)}
-                            className="p-1 rounded hover:bg-red-600/80 text-[#9CA3AF] hover:text-white"
-                          >
-                            <Trash2 className="w-3.5 h-3.5" />
-                          </button>
-                        )}
+                          <span
+                            className="w-2 h-2 rounded-[1px] shrink-0 transition-opacity"
+                            style={{
+                              backgroundColor: hasSelectedInLayer ? layer.color : 'transparent',
+                              border: hasSelectedInLayer ? 'none' : '1px solid #32353D',
+                            }}
+                            title={hasSelectedInLayer ? 'Objek di layer ini terseleksi' : undefined}
+                          />
+                        </div>
                       </div>
                     </div>
 
-                    {layerObjs.length > 0 && (
-                      <div className="border-t border-[#2A2D34] bg-[#141518]/60 divide-y divide-[#23252B]">
+                    {isLayerExpanded && layerObjs.length > 0 && (
+                      <div className="bg-[#141518]/75 divide-y divide-[#202228]">
                         {[...layerObjs].reverse().map((obj) => {
                           const isSel = selectedIds.includes(obj.id);
                           const groupChain = getGroupAncestors(groups, obj.groupId);
@@ -5071,62 +5268,103 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                           return (
                             <div
                               key={obj.id}
-                              style={groupChain.length > 1 ? { paddingLeft: `${Math.min(3, groupChain.length - 1) * 10 + 10}px` } : undefined}
-                              className={`px-2.5 py-1 flex items-center justify-between gap-1 transition-colors ${
+                              className={`flex items-stretch min-h-[26px] transition-colors ${
                                 isSel
                                   ? 'bg-[#2F80ED]/20 text-white font-medium'
                                   : 'text-[#9CA3AF] hover:bg-[#23252B] hover:text-white'
                               }`}
                             >
+                              {/* Object Eye Column */}
                               <button
                                 type="button"
-                                onClick={() => onSelectIds([obj.id])}
-                                className="flex-1 min-w-0 text-left text-[11px] truncate"
+                                aria-label={`Tampilkan/Sembunyikan objek ${obj.name}`}
+                                onClick={() =>
+                                  onUpdateObjects(
+                                    objects.map((o) =>
+                                      o.id === obj.id ? { ...o, visible: !o.visible } : o
+                                    )
+                                  )
+                                }
+                                className="w-6 shrink-0 flex items-center justify-center border-r border-[#25272C] hover:bg-[#2A2D34]"
                               >
-                                {obj.isClipMask
-                                  ? 'Mask · '
-                                  : obj.clipGroupId
-                                  ? 'Clip · '
-                                  : groupLabel}
-                                {obj.name}
+                                {obj.visible ? (
+                                  <Eye className="w-3 h-3 opacity-70" />
+                                ) : (
+                                  <EyeOff className="w-3 h-3 text-amber-400" />
+                                )}
                               </button>
-                              <div className="flex items-center gap-0.5 shrink-0">
+
+                              {/* Object Lock Column */}
+                              <button
+                                type="button"
+                                aria-label={`Kunci/Buka kunci objek ${obj.name}`}
+                                onClick={() =>
+                                  onUpdateObjects(
+                                    objects.map((o) =>
+                                      o.id === obj.id ? { ...o, locked: !o.locked } : o
+                                    )
+                                  )
+                                }
+                                className="w-6 shrink-0 flex items-center justify-center border-r border-[#25272C] hover:bg-[#2A2D34]"
+                              >
+                                {obj.locked ? (
+                                  <Lock className="w-3 h-3 text-[#FF9A00]" />
+                                ) : (
+                                  <span className="w-2 h-2 rounded-[1px] border border-[#32353D] opacity-30 hover:opacity-75" />
+                                )}
+                              </button>
+
+                              {/* Layer Color Bar (subtle) */}
+                              <span
+                                className="w-1 shrink-0 opacity-45"
+                                style={{ backgroundColor: layer.color }}
+                              />
+
+                              <div
+                                style={{
+                                  paddingLeft: `${(Math.min(3, depth) + Math.min(2, groupChain.length)) * 10 + 14}px`,
+                                }}
+                                className="flex-1 min-w-0 pr-1.5 py-0.5 flex items-center justify-between gap-1.5"
+                              >
                                 <button
                                   type="button"
-                                  aria-label={`Tampilkan/Sembunyikan objek ${obj.name}`}
-                                  onClick={() =>
-                                    onUpdateObjects(
-                                      objects.map((o) =>
-                                        o.id === obj.id ? { ...o, visible: !o.visible } : o
-                                      )
-                                    )
-                                  }
-                                  className="p-0.5 rounded hover:bg-[#2A2D34]"
+                                  onClick={() => onSelectIds([obj.id])}
+                                  className="flex-1 min-w-0 text-left text-[11px] truncate flex items-center gap-1.5"
                                 >
-                                  {obj.visible ? (
-                                    <Eye className="w-3 h-3 opacity-70" />
-                                  ) : (
-                                    <EyeOff className="w-3 h-3 text-amber-400" />
-                                  )}
+                                  <span
+                                    className="w-2.5 h-2.5 rounded-[2px] border border-[#4B5563] shrink-0"
+                                    style={{ backgroundColor: obj.fill ?? 'transparent' }}
+                                  />
+                                  <span className="truncate">
+                                    {obj.isClipMask
+                                      ? 'Mask · '
+                                      : obj.clipGroupId
+                                      ? 'Clip · '
+                                      : groupLabel}
+                                    {obj.name}
+                                  </span>
                                 </button>
-                                <button
-                                  type="button"
-                                  aria-label={`Kunci/Buka kunci objek ${obj.name}`}
-                                  onClick={() =>
-                                    onUpdateObjects(
-                                      objects.map((o) =>
-                                        o.id === obj.id ? { ...o, locked: !o.locked } : o
-                                      )
-                                    )
-                                  }
-                                  className="p-0.5 rounded hover:bg-[#2A2D34]"
-                                >
-                                  {obj.locked ? (
-                                    <Lock className="w-3 h-3 text-[#FF9A00]" />
-                                  ) : (
-                                    <Unlock className="w-3 h-3 opacity-60" />
-                                  )}
-                                </button>
+
+                                <div className="flex items-center gap-1.5 shrink-0">
+                                  <button
+                                    type="button"
+                                    aria-label={`Target ${obj.name}`}
+                                    onClick={() => onSelectIds([obj.id])}
+                                    className={`w-3.5 h-3.5 rounded-full border flex items-center justify-center ${
+                                      isSel
+                                        ? 'border-[#60A5FA] text-[#60A5FA]'
+                                        : 'border-[#4B5563] text-[#6B7280] hover:border-[#9CA3AF]'
+                                    }`}
+                                  >
+                                    <span className="w-1 h-1 rounded-full bg-current" />
+                                  </button>
+                                  <span
+                                    className="w-2 h-2 rounded-[1px] shrink-0"
+                                    style={{
+                                      backgroundColor: isSel ? layer.color : 'transparent',
+                                    }}
+                                  />
+                                </div>
                               </div>
                             </div>
                           );
@@ -5136,6 +5374,45 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                   </div>
                 );
               })}
+            </div>
+
+            {/* Illustrator Bottom Layers Action Bar */}
+            <div className="flex items-center justify-between px-2 py-1.5 rounded-lg bg-[#141518] border border-[#32353D]">
+              <span className="text-[10px] text-[#9CA3AF] font-mono-num">
+                {layers.length} layer · {objects.length} objek
+              </span>
+              <div className="flex items-center gap-1">
+                {onAddSublayer && getLayerDepth(layers, activeLayerId) < 3 && (
+                  <button
+                    type="button"
+                    title="Create New Sublayer"
+                    aria-label="Tambah Sublayer ke layer aktif"
+                    onClick={() => onAddSublayer(activeLayerId)}
+                    className="px-2 py-1 rounded bg-[#23252B] hover:bg-[#32353D] text-[10px] text-[#D1D5DB] hover:text-white flex items-center gap-1"
+                  >
+                    <Plus className="w-3 h-3" /> Sublayer
+                  </button>
+                )}
+                <button
+                  type="button"
+                  title="Create New Layer"
+                  aria-label="Buat Layer Baru"
+                  onClick={onAddLayer}
+                  className="p-1.5 rounded bg-[#23252B] hover:bg-[#32353D] text-[#D1D5DB] hover:text-white"
+                >
+                  <Plus className="w-3.5 h-3.5" />
+                </button>
+                <button
+                  type="button"
+                  disabled={layers.length <= 1}
+                  title="Delete Active Layer"
+                  aria-label="Hapus Layer Aktif"
+                  onClick={() => onDeleteLayer(activeLayerId)}
+                  className="p-1.5 rounded bg-[#23252B] hover:bg-red-600/80 disabled:opacity-35 text-[#D1D5DB] hover:text-white"
+                >
+                  <Trash2 className="w-3.5 h-3.5" />
+                </button>
+              </div>
             </div>
 
             {/* Collapsible Named History Panel */}
