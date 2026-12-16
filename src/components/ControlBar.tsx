@@ -48,6 +48,7 @@ import {
 import {
   DEFAULT_FONT_LIBRARY,
   FONT_WEIGHT_OPTIONS,
+  LocalFontStatus,
   TextCharacterPatch,
   isTypeTool,
 } from '../vector/typography';
@@ -102,6 +103,9 @@ interface ControlBarProps {
   activeTextAlign?: 'left' | 'center' | 'right' | 'justify';
   onChangeTextCharacter?: (patch: TextCharacterPatch) => void;
   onOpenFontManager?: () => void;
+  systemFontCount?: number;
+  localFontStatus?: LocalFontStatus;
+  onLoadLocalFonts?: () => void;
   onOpenDocumentSetup?: () => void;
   onOpenPreferences?: () => void;
   showOptionsStrip?: boolean;
@@ -157,6 +161,9 @@ export const ControlBar: React.FC<ControlBarProps> = ({
   activeTextAlign = 'left',
   onChangeTextCharacter,
   onOpenFontManager,
+  systemFontCount = 0,
+  localFontStatus = 'idle',
+  onLoadLocalFonts,
   onOpenDocumentSetup,
   onOpenPreferences,
   showOptionsStrip = true,
@@ -473,6 +480,9 @@ export const ControlBar: React.FC<ControlBarProps> = ({
                   value={charFontFamily}
                   onChange={(family) => onChangeTextCharacter({ fontFamily: family })}
                   onOpenFontManager={onOpenFontManager}
+                  systemFontCount={systemFontCount}
+                  localFontStatus={localFontStatus}
+                  onLoadLocalFonts={onLoadLocalFonts}
                   ariaLabel="Control Bar Keluarga Font"
                 />
                 <select

@@ -518,7 +518,9 @@ export interface FontEntry {
   category: 'Sans' | 'Serif' | 'Display' | 'Mono' | 'Kustom';
   googleUrl?: string;
   custom?: boolean;
+  isSystem?: boolean;
   opentypeBase64?: string;
+  localFontPath?: string;
 }
 
 export interface VectorText extends BaseVectorObject {

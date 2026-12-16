@@ -7,6 +7,8 @@ contextBridge.exposeInMainWorld('vektorDesktop', {
   quitAndInstall: () => ipcRenderer.invoke('updater:install'),
   setRepo: (owner, repo) => ipcRenderer.invoke('updater:set-repo', { owner, repo }),
   openExternal: (url) => ipcRenderer.invoke('desktop:open-external', url),
+  listSystemFonts: () => ipcRenderer.invoke('desktop:list-system-fonts'),
+  readSystemFont: (family) => ipcRenderer.invoke('desktop:read-system-font', family),
   onUpdaterStatus: (callback) => {
     if (typeof callback !== 'function') return () => {};
     const handler = (_event, payload) => {

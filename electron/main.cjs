@@ -1,4 +1,4 @@
-const { app, BrowserWindow, Menu, ipcMain, shell } = require('electron');
+const { app, BrowserWindow, Menu, ipcMain, shell, session } = require('electron');
 const http = require('node:http');
 const https = require('node:https');
 const fs = require('node:fs');
@@ -35,6 +35,180 @@ let mainWindow = null;
 let staticServer = null;
 let serverUrl = null;
 let autoUpdaterInstance = null;
+const systemFontFileCache = new Map();
+
+function classifySystemFontCategory(family) {
+  const lower = String(family || '').toLowerCase();
+  if (/(mono|code|consol|courier|menlo|monaco|terminal|fixed|hack|jetbrains|fira)/i.test(lower)) {
+    return 'Mono';
+  }
+  if (/(serif|times|georgia|garamond|palatino|cambria|baskerville|book|bodoni|caslon|didot|century)/i.test(lower)) {
+    return 'Serif';
+  }
+  if (/(display|script|brush|hand|comic|impact|bebas|lobster|pacifico|stencil|poster|black|fat|decorative|callig)/i.test(lower)) {
+    return 'Display';
+  }
+  return 'Sans';
+}
+
+function readSfntFamilyFromBuffer(buf, offset = 0) {
+  if (!buf || buf.length < offset + 12) return null;
+  const tag = buf.toString('ascii', offset, offset + 4);
+  if (tag === 'ttcf' && buf.length >= offset + 16) {
+    const firstOffset = buf.readUInt32BE(offset + 12);
+    return readSfntFamilyFromBuffer(buf, firstOffset);
+  }
+  const numTables = buf.readUInt16BE(offset + 4);
+  if (!numTables || numTables > 128) return null;
+
+  let nameOffset = 0;
+  let nameLength = 0;
+  for (let i = 0; i < numTables; i++) {
+    const recOffset = offset + 12 + i * 16;
+    if (recOffset + 16 > buf.length) break;
+    const t = buf.toString('ascii', recOffset, recOffset + 4);
+    if (t === 'name') {
+      nameOffset = buf.readUInt32BE(recOffset + 8);
+      nameLength = buf.readUInt32BE(recOffset + 12);
+      break;
+    }
+  }
+  if (!nameOffset || nameOffset + 6 > buf.length) return null;
+  const count = buf.readUInt16BE(nameOffset + 2);
+  const stringStorage = nameOffset + buf.readUInt16BE(nameOffset + 4);
+  let fallbackName = null;
+  let preferredName = null;
+
+  for (let i = 0; i < count; i++) {
+    const rec = nameOffset + 6 + i * 12;
+    if (rec + 12 > buf.length) break;
+    const platformId = buf.readUInt16BE(rec);
+    const encodingId = buf.readUInt16BE(rec + 2);
+    const languageId = buf.readUInt16BE(rec + 4);
+    const nameId = buf.readUInt16BE(rec + 6);
+    const len = buf.readUInt16BE(rec + 8);
+    const strOff = stringStorage + buf.readUInt16BE(rec + 10);
+
+    if (nameId !== 1 && nameId !== 16) continue;
+    if (len <= 0 || strOff + len > buf.length || strOff + len > nameOffset + nameLength + 4096) continue;
+
+    let decoded = '';
+    if (platformId === 3 || platformId === 0) {
+      // UTF-16BE
+      const slice = buf.subarray(strOff, strOff + len);
+      const chars = [];
+      for (let j = 0; j + 1 < slice.length; j += 2) {
+        const code = (slice[j] << 8) | slice[j + 1];
+        if (code > 0) chars.push(String.fromCharCode(code));
+      }
+      decoded = chars.join('').trim();
+    } else if (platformId === 1 && encodingId === 0) {
+      decoded = buf.toString('latin1', strOff, strOff + len).replace(/\0/g, '').trim();
+    }
+    if (!decoded) continue;
+
+    const isEnglishWin = platformId === 3 && (languageId === 0x0409 || languageId === 0);
+    if (nameId === 16 && (isEnglishWin || !preferredName)) {
+      preferredName = decoded;
+    } else if (nameId === 1 && (isEnglishWin || !fallbackName)) {
+      fallbackName = decoded;
+    }
+  }
+  return preferredName || fallbackName;
+}
+
+function readSfntFamilyQuick(filePath) {
+  let fd = null;
+  try {
+    fd = fs.openSync(filePath, 'r');
+    const stat = fs.fstatSync(fd);
+    const readSize = Math.min(stat.size, 131072);
+    const buf = Buffer.allocUnsafe(readSize);
+    fs.readSync(fd, buf, 0, readSize, 0);
+    return readSfntFamilyFromBuffer(buf, 0);
+  } catch {
+    return null;
+  } finally {
+    if (fd !== null) {
+      try {
+        fs.closeSync(fd);
+      } catch {
+        // ignore
+      }
+    }
+  }
+}
+
+function scanSystemFontFiles() {
+  const dirs = [];
+  if (process.platform === 'win32') {
+    const winDir = process.env.WINDIR || 'C:\\Windows';
+    dirs.push(path.join(winDir, 'Fonts'));
+    if (process.env.LOCALAPPDATA) {
+      dirs.push(path.join(process.env.LOCALAPPDATA, 'Microsoft', 'Windows', 'Fonts'));
+    }
+  } else if (process.platform === 'darwin') {
+    dirs.push('/System/Library/Fonts', '/Library/Fonts', path.join(os.homedir(), 'Library', 'Fonts'));
+  } else {
+    dirs.push(
+      '/usr/share/fonts',
+      '/usr/local/share/fonts',
+      path.join(os.homedir(), '.local', 'share', 'fonts'),
+      path.join(os.homedir(), '.fonts')
+    );
+  }
+
+  const byFamily = new Map();
+  systemFontFileCache.clear();
+
+  const walk = (dir, depth) => {
+    if (depth > 3 || !dir || !fs.existsSync(dir)) return;
+    let entries = [];
+    try {
+      entries = fs.readdirSync(dir, { withFileTypes: true });
+    } catch {
+      return;
+    }
+    for (const entry of entries) {
+      const fullPath = path.join(dir, entry.name);
+      if (entry.isDirectory()) {
+        walk(fullPath, depth + 1);
+        continue;
+      }
+      if (!entry.isFile()) continue;
+      if (!/\.(ttf|otf|ttc)$/i.test(entry.name)) continue;
+
+      const sfntFamily = readSfntFamilyQuick(fullPath);
+      const cleanFallback = entry.name
+        .replace(/\.(ttf|otf|ttc)$/i, '')
+        .replace(/[-_]+/g, ' ')
+        .replace(/\b(Regular|Bold|Italic|Light|Medium|SemiBold|ExtraBold|Thin|Black)\b/gi, '')
+        .trim();
+      const family = (sfntFamily || cleanFallback).trim();
+      if (!family || family.startsWith('.')) continue;
+
+      const key = family.toLowerCase();
+      const isRegularCandidate = !/(bold|italic|oblique|thin|light|black|cond|narrow)/i.test(entry.name);
+      const isDirectSfnt = /\.(ttf|otf)$/i.test(entry.name);
+      if (isDirectSfnt && (!systemFontFileCache.has(key) || isRegularCandidate)) {
+        systemFontFileCache.set(key, fullPath);
+      }
+      if (!byFamily.has(key)) {
+        byFamily.set(key, {
+          family,
+          path: fullPath,
+          category: classifySystemFontCategory(family),
+        });
+      }
+    }
+  };
+
+  for (const d of dirs) {
+    walk(d, 0);
+  }
+
+  return Array.from(byFamily.values()).sort((a, b) => a.family.localeCompare(b.family));
+}
 
 function readDefaultRepoFromPackage() {
   const fallback = { owner: 'sofyan1196', repo: 'Naysoft-Illustrator' };
@@ -481,6 +655,48 @@ if (!gotSingleInstanceLock) {
   });
 
   app.whenReady().then(async () => {
+    try {
+      session.defaultSession.setPermissionCheckHandler((_wc, permission) => {
+        if (permission === 'local-fonts') return true;
+        return true;
+      });
+      session.defaultSession.setPermissionRequestHandler((_wc, permission, callback) => {
+        if (permission === 'local-fonts') {
+          callback(true);
+          return;
+        }
+        callback(true);
+      });
+    } catch {
+      // ignore if session handlers are unavailable
+    }
+
+    ipcMain.handle('desktop:list-system-fonts', () => {
+      try {
+        return scanSystemFontFiles();
+      } catch {
+        return [];
+      }
+    });
+
+    ipcMain.handle('desktop:read-system-font', (_event, family) => {
+      try {
+        const key = String(family || '').trim().toLowerCase();
+        if (!key) return null;
+        if (systemFontFileCache.size === 0) {
+          scanSystemFontFiles();
+        }
+        const filePath = systemFontFileCache.get(key);
+        if (!filePath || !fs.existsSync(filePath)) return null;
+        const stat = fs.statSync(filePath);
+        if (stat.size > 15 * 1024 * 1024) return null;
+        const base64 = fs.readFileSync(filePath).toString('base64');
+        return { family: String(family).trim(), base64 };
+      } catch {
+        return null;
+      }
+    });
+
     ipcMain.handle('desktop:get-info', () => {
       const cfg = loadUpdaterRepo();
       return {

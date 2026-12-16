@@ -41,6 +41,12 @@ export interface DesktopInfo {
   updaterState?: UpdaterState;
 }
 
+export interface DesktopSystemFontItem {
+  family: string;
+  path?: string;
+  category?: 'Sans' | 'Serif' | 'Display' | 'Mono';
+}
+
 export interface DesktopBridge {
   getInfo: () => Promise<DesktopInfo>;
   checkForUpdates: () => Promise<UpdaterState>;
@@ -48,6 +54,8 @@ export interface DesktopBridge {
   quitAndInstall: () => Promise<{ ok: boolean }>;
   setRepo: (owner: string, repo: string) => Promise<{ ok: boolean; owner: string; repo: string }>;
   openExternal: (url: string) => Promise<{ ok: boolean }>;
+  listSystemFonts?: () => Promise<DesktopSystemFontItem[]>;
+  readSystemFont?: (family: string) => Promise<{ family: string; base64: string } | null>;
   onUpdaterStatus: (callback: (state: UpdaterState) => void) => () => void;
 }
 

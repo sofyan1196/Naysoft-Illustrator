@@ -103,6 +103,7 @@ import {
 import { LIQUIFY_MODES, WARP_PRESETS } from '../vector/distortion';
 import {
   FONT_WEIGHT_OPTIONS,
+  LocalFontStatus,
   TextCharacterPatch,
   getEffectiveTextDecoration,
   hasStrikethroughDecoration,
@@ -252,6 +253,9 @@ interface InspectorPanelProps {
   onConvertTextToOutlines: () => void;
   onOpenFindReplace: () => void;
   onOpenFontManager: () => void;
+  systemFontCount?: number;
+  localFontStatus?: LocalFontStatus;
+  onLoadLocalFonts?: () => void;
   swatches?: ColorSwatch[];
   printSettings?: PrintSettings;
   customIccProfiles?: IccProfileInfo[];
@@ -504,6 +508,9 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
   onConvertTextToOutlines,
   onOpenFindReplace,
   onOpenFontManager,
+  systemFontCount = 0,
+  localFontStatus = 'idle',
+  onLoadLocalFonts,
   swatches: swatchesProp,
   printSettings: printSettingsProp,
   customIccProfiles = [],
@@ -1356,6 +1363,9 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                   value={activeFontFamily}
                   onChange={(family) => onChangeTextCharacter({ fontFamily: family })}
                   onOpenFontManager={onOpenFontManager}
+                  systemFontCount={systemFontCount}
+                  localFontStatus={localFontStatus}
+                  onLoadLocalFonts={onLoadLocalFonts}
                   ariaLabel="Default Keluarga Font"
                 />
                 <div className="grid grid-cols-2 gap-2">
@@ -3715,6 +3725,9 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                           }
                         }}
                         onOpenFontManager={onOpenFontManager}
+                        systemFontCount={systemFontCount}
+                        localFontStatus={localFontStatus}
+                        onLoadLocalFonts={onLoadLocalFonts}
                         ariaLabel="Jenis Font"
                       />
                     </div>

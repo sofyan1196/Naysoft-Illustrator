@@ -146,6 +146,7 @@ import {
   FONT_WEIGHT_OPTIONS,
   ILLUSTRATOR_FONT_SIZE_PRESETS,
   applyOpenTypeCase,
+  classifyFontCategory,
   computePathTextGlyphPlacements,
   computeTextEditOverlayGeometry,
   computeThreadedTextLayout,
@@ -156,6 +157,7 @@ import {
   getThreadedTextDisplayText,
   hitTestTextCharIndex,
   isTypeTool,
+  mergeFontLibraries,
   parseFontBufferInfo,
   wrapAreaTextLines,
 } from './typography';
@@ -4264,4 +4266,29 @@ test('typography: curated font library covers all categories, Illustrator preset
   assert.equal(pathTxt.fontWeight, '700');
   assert.equal(pathTxt.fontStyle, 'italic');
   assert.equal(pathTxt.textAlign, 'center');
+});
+
+test('typography: local system font classification and deduplicated library merging work cleanly', () => {
+  assert.equal(classifyFontCategory('Cascadia Mono'), 'Mono');
+  assert.equal(classifyFontCategory('Times New Roman'), 'Serif');
+  assert.equal(classifyFontCategory('Bebas Display'), 'Display');
+  assert.equal(classifyFontCategory('Segoe UI'), 'Sans');
+
+  const merged = mergeFontLibraries(
+    DEFAULT_FONT_LIBRARY,
+    [
+      { id: 'sys_arial', family: 'Arial', category: 'Sans' }, // duplicate of curated Arial
+      { id: 'sys_calibri', family: 'Calibri', category: 'Sans' },
+      { id: 'sys_bahnschrift', family: 'Bahnschrift', category: 'Sans' },
+    ],
+    [{ id: 'cust_1', family: 'Brand Custom Sans', category: 'Sans', custom: true }]
+  );
+
+  const arialMatches = merged.filter((f) => f.family.toLowerCase() === 'arial');
+  assert.equal(arialMatches.length, 1);
+  const sysIdxA = merged.findIndex((f) => f.family === 'Bahnschrift');
+  const sysIdxB = merged.findIndex((f) => f.family === 'Calibri');
+  assert.ok(sysIdxA > -1 && sysIdxB > sysIdxA, 'System fonts should be appended sorted alphabetically');
+  assert.equal(merged[sysIdxA].isSystem, true);
+  assert.ok(merged.some((f) => f.family === 'Brand Custom Sans' && f.custom));
 });

@@ -1,8 +1,8 @@
 import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { Check, ChevronDown, Clock, Plus, Search, X } from 'lucide-react';
+import { Check, ChevronDown, Clock, Loader2, Monitor, Plus, RefreshCw, Search, X } from 'lucide-react';
 import { FontEntry } from '../vector/types';
-import { ILLUSTRATOR_FONT_SIZE_PRESETS } from '../vector/typography';
+import { ILLUSTRATOR_FONT_SIZE_PRESETS, LocalFontStatus } from '../vector/typography';
 
 interface FontFamilyPickerProps {
   fonts: FontEntry[];
@@ -10,12 +10,15 @@ interface FontFamilyPickerProps {
   value: string;
   onChange: (family: string) => void;
   onOpenFontManager?: () => void;
+  systemFontCount?: number;
+  localFontStatus?: LocalFontStatus;
+  onLoadLocalFonts?: () => void;
   compact?: boolean;
   ariaLabel?: string;
   title?: string;
 }
 
-type FontFilterCategory = 'all' | 'Sans' | 'Serif' | 'Display' | 'Mono' | 'custom';
+type FontFilterCategory = 'all' | 'Sans' | 'Serif' | 'Display' | 'Mono' | 'system' | 'custom';
 
 export const FontFamilyPicker: React.FC<FontFamilyPickerProps> = ({
   fonts,
@@ -23,6 +26,9 @@ export const FontFamilyPicker: React.FC<FontFamilyPickerProps> = ({
   value,
   onChange,
   onOpenFontManager,
+  systemFontCount = 0,
+  localFontStatus = 'idle',
+  onLoadLocalFonts,
   compact = false,
   ariaLabel = 'Pilih Keluarga Font',
   title = 'Keluarga Font (Font Family)',
@@ -30,6 +36,7 @@ export const FontFamilyPicker: React.FC<FontFamilyPickerProps> = ({
   const [open, setOpen] = useState(false);
   const [search, setSearch] = useState('');
   const [category, setCategory] = useState<FontFilterCategory>('all');
+  const [showAllRows, setShowAllRows] = useState(false);
   const [coords, setCoords] = useState<{ left: number; top: number; width: number }>({
     left: 12,
     top: 48,
@@ -41,6 +48,10 @@ export const FontFamilyPicker: React.FC<FontFamilyPickerProps> = ({
   const searchInputRef = useRef<HTMLInputElement | null>(null);
 
   const hasCustomFonts = useMemo(() => fonts.some((f) => Boolean(f.custom)), [fonts]);
+  const hasSystemFonts = useMemo(
+    () => systemFontCount > 0 || fonts.some((f) => Boolean(f.isSystem)),
+    [fonts, systemFontCount]
+  );
 
   const updatePopoverPosition = () => {
     const el = triggerRef.current;
@@ -112,13 +123,23 @@ export const FontFamilyPicker: React.FC<FontFamilyPickerProps> = ({
     const q = search.trim().toLowerCase();
     return fonts.filter((f) => {
       if (category === 'custom' && !f.custom) return false;
-      if (category !== 'all' && category !== 'custom' && f.category !== category) return false;
+      if (category === 'system' && !f.isSystem) return false;
+      if (category !== 'all' && category !== 'custom' && category !== 'system' && f.category !== category) {
+        return false;
+      }
       if (q && !f.family.toLowerCase().includes(q) && !f.category.toLowerCase().includes(q)) {
         return false;
       }
       return true;
     });
   }, [fonts, search, category]);
+
+  const visibleFonts = useMemo(() => {
+    if (showAllRows || search.trim().length > 0 || filteredFonts.length <= 180) {
+      return filteredFonts;
+    }
+    return filteredFonts.slice(0, 180);
+  }, [filteredFonts, showAllRows, search]);
 
   const handleSelectFont = (family: string) => {
     onChange(family);
@@ -149,7 +170,7 @@ export const FontFamilyPicker: React.FC<FontFamilyPickerProps> = ({
             {fontItem.family}
           </span>
           <span className="nv-font-cat text-[9px] px-1 py-0.2 rounded bg-[#323232] text-[#A0A0A0] shrink-0">
-            {fontItem.custom ? 'Kustom' : fontItem.category}
+            {fontItem.custom ? 'Kustom' : fontItem.isSystem ? 'Sistem' : fontItem.category}
           </span>
         </div>
         <span
@@ -212,6 +233,7 @@ export const FontFamilyPicker: React.FC<FontFamilyPickerProps> = ({
                     { id: 'Serif', label: 'Serif' },
                     { id: 'Display', label: 'Display' },
                     { id: 'Mono', label: 'Mono' },
+                    ...(hasSystemFonts ? [{ id: 'system' as const, label: 'Sistem' }] : []),
                     ...(hasCustomFonts ? [{ id: 'custom' as const, label: 'Kustom' }] : []),
                   ] as Array<{ id: FontFilterCategory; label: string }>
                 ).map((tab) => {
@@ -220,7 +242,10 @@ export const FontFamilyPicker: React.FC<FontFamilyPickerProps> = ({
                     <button
                       key={tab.id}
                       type="button"
-                      onClick={() => setCategory(tab.id)}
+                      onClick={() => {
+                        setCategory(tab.id);
+                        setShowAllRows(false);
+                      }}
                       className={`px-1.5 py-0.5 rounded text-[10px] font-medium border transition-colors ${
                         active
                           ? 'bg-[#FF9A00] border-[#FF9A00] text-[#1E1E1E]'
@@ -232,6 +257,47 @@ export const FontFamilyPicker: React.FC<FontFamilyPickerProps> = ({
                   );
                 })}
               </div>
+
+              {/* Local Computer Fonts Bar */}
+              {onLoadLocalFonts && (
+                <div className="pt-0.5 flex items-center justify-between gap-2 text-[10px]">
+                  {localFontStatus === 'loading' ? (
+                    <span className="inline-flex items-center gap-1.5 text-[#93C5FD]">
+                      <Loader2 className="w-3 h-3 animate-spin" /> Memindai font komputer lokal...
+                    </span>
+                  ) : hasSystemFonts ? (
+                    <>
+                      <span className="text-[#34D399] inline-flex items-center gap-1 truncate">
+                        <Monitor className="w-3 h-3 shrink-0" />
+                        {systemFontCount > 0 ? `${systemFontCount} font komputer aktif` : 'Font komputer aktif'}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={onLoadLocalFonts}
+                        className="text-[#93C5FD] hover:text-white inline-flex items-center gap-1 shrink-0"
+                        title="Pindai ulang font dari sistem lokal"
+                      >
+                        <RefreshCw className="w-2.5 h-2.5" /> Muat Ulang
+                      </button>
+                    </>
+                  ) : localFontStatus === 'unsupported' ? (
+                    <span className="text-[#9CA3AF] leading-tight">
+                      Font komputer lokal otomatis di Chrome/Edge &amp; Desktop App (.exe).
+                    </span>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={onLoadLocalFonts}
+                      className="w-full py-1 px-2 rounded bg-[#2680EB]/15 hover:bg-[#2680EB]/25 border border-[#2680EB]/40 text-[#93C5FD] hover:text-white font-medium inline-flex items-center justify-center gap-1.5 transition-colors"
+                    >
+                      <Monitor className="w-3 h-3" />
+                      {localFontStatus === 'denied'
+                        ? 'Izinkan Ulang Font Komputer Lokal'
+                        : 'Muat Semua Font Komputer Lokal'}
+                    </button>
+                  )}
+                </div>
+              )}
             </div>
 
             {/* Font List */}
@@ -247,11 +313,22 @@ export const FontFamilyPicker: React.FC<FontFamilyPickerProps> = ({
 
               {filteredFonts.length === 0 ? (
                 <div className="px-3 py-5 text-center text-xs text-[#A0A0A0]">
-                  Tidak ada font yang cocok dengan "{search}".
+                  Tidak ada font yang cocok dengan &ldquo;{search}&rdquo;.
                 </div>
               ) : (
                 <div className="py-1">
-                  {filteredFonts.map((item) => renderFontRow(item, 'all'))}
+                  {visibleFonts.map((item) => renderFontRow(item, 'all'))}
+                  {visibleFonts.length < filteredFonts.length && (
+                    <div className="px-2.5 py-2 text-center">
+                      <button
+                        type="button"
+                        onClick={() => setShowAllRows(true)}
+                        className="w-full py-1 rounded bg-[#1E1E1E] hover:bg-[#323232] border border-[#454545] text-[11px] text-[#93C5FD]"
+                      >
+                        Tampilkan semua ({filteredFonts.length} font)
+                      </button>
+                    </div>
+                  )}
                 </div>
               )}
             </div>

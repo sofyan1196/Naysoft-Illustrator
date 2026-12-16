@@ -1,6 +1,6 @@
 import React, { useMemo, useState } from 'react';
-import { Check, Plus, Replace, Search, Trash2, Type, Upload, X } from 'lucide-react';
-import { countTextMatches, parseFontBufferInfo } from '../vector/typography';
+import { Check, Loader2, Monitor, Plus, RefreshCw, Replace, Search, Trash2, Type, Upload, X } from 'lucide-react';
+import { LocalFontStatus, countTextMatches, parseFontBufferInfo } from '../vector/typography';
 import { FontEntry, VectorObject } from '../vector/types';
 
 interface FindReplaceModalProps {
@@ -207,6 +207,9 @@ interface FontManagerModalProps {
   allFonts: FontEntry[];
   hasTextSelection: boolean;
   activeFontFamily?: string;
+  systemFontCount?: number;
+  localFontStatus?: LocalFontStatus;
+  onLoadLocalFonts?: () => void;
   onAddFont: (font: Omit<FontEntry, 'id' | 'custom'>) => void;
   onDeleteCustomFont: (id: string) => void;
   onApplyFontToSelection: (family: string) => void;
@@ -218,6 +221,9 @@ export const FontManagerModal: React.FC<FontManagerModalProps> = ({
   allFonts,
   hasTextSelection,
   activeFontFamily,
+  systemFontCount = 0,
+  localFontStatus = 'idle',
+  onLoadLocalFonts,
   onAddFont,
   onDeleteCustomFont,
   onApplyFontToSelection,
@@ -226,16 +232,29 @@ export const FontManagerModal: React.FC<FontManagerModalProps> = ({
   const [categoryInput, setCategoryInput] = useState<FontEntry['category']>('Sans');
   const [googleUrlInput, setGoogleUrlInput] = useState('');
   const [searchFilter, setSearchFilter] = useState('');
+  const [sourceFilter, setSourceFilter] = useState<'all' | 'system' | 'custom'>('all');
+  const [showAllFonts, setShowAllFonts] = useState(false);
   const [previewSample, setPreviewSample] = useState('Nusantara Vektor 2026');
   const [fontUploadNotice, setFontUploadNotice] = useState<string | null>(null);
 
   const filteredFonts = useMemo(() => {
     const q = searchFilter.trim().toLowerCase();
-    if (!q) return allFonts;
-    return allFonts.filter(
-      (f) => f.family.toLowerCase().includes(q) || f.category.toLowerCase().includes(q)
-    );
-  }, [allFonts, searchFilter]);
+    return allFonts.filter((f) => {
+      if (sourceFilter === 'system' && !f.isSystem) return false;
+      if (sourceFilter === 'custom' && !f.custom) return false;
+      if (q && !f.family.toLowerCase().includes(q) && !f.category.toLowerCase().includes(q)) {
+        return false;
+      }
+      return true;
+    });
+  }, [allFonts, searchFilter, sourceFilter]);
+
+  const visibleFonts = useMemo(() => {
+    if (showAllFonts || searchFilter.trim().length > 0 || filteredFonts.length <= 160) {
+      return filteredFonts;
+    }
+    return filteredFonts.slice(0, 160);
+  }, [filteredFonts, showAllFonts, searchFilter]);
 
   if (!isOpen) return null;
 
@@ -333,9 +352,78 @@ export const FontManagerModal: React.FC<FontManagerModalProps> = ({
             </div>
           </div>
 
+          {/* Local System Computer Fonts Scanner */}
+          {onLoadLocalFonts && (
+            <div className="p-3 rounded-lg bg-[#141518] border border-[#32353D] flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+              <div className="min-w-0">
+                <div className="flex items-center gap-2">
+                  <Monitor className="w-3.5 h-3.5 text-[#60A5FA] shrink-0" />
+                  <span className="text-[11px] font-semibold text-white">
+                    Font Terinstal di Komputer Lokal
+                  </span>
+                  <span className="text-[10px] px-1.5 py-0.5 rounded bg-[#25272C] text-[#93C5FD] font-mono-num">
+                    {systemFontCount} terdeteksi
+                  </span>
+                </div>
+                <p className="text-[10px] text-[#9CA3AF] mt-0.5">
+                  {localFontStatus === 'denied'
+                    ? 'Izin akses font lokal ditolak browser. Klik tombol di kanan lalu pilih Izinkan (Allow), atau gunakan aplikasi Desktop (.exe).'
+                    : localFontStatus === 'unsupported'
+                      ? 'Browser ini membatasi API Local Fonts. Gunakan Chrome/Edge, aplikasi Desktop Windows (.exe), atau unggah .TTF/.OTF di bawah.'
+                      : 'Ambil semua font yang terpasang di Windows / macOS / Linux langsung ke daftar font editor.'}
+                </p>
+              </div>
+              <button
+                type="button"
+                disabled={localFontStatus === 'loading'}
+                onClick={onLoadLocalFonts}
+                className="px-3 py-1.5 rounded-lg bg-[#25272C] hover:bg-[#32353D] border border-[#454545] disabled:opacity-50 text-xs font-medium text-white inline-flex items-center gap-1.5 shrink-0 whitespace-nowrap"
+              >
+                {localFontStatus === 'loading' ? (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin text-[#60A5FA]" />
+                ) : (
+                  <RefreshCw className="w-3.5 h-3.5 text-[#60A5FA]" />
+                )}
+                {systemFontCount > 0 ? 'Pindai Ulang Font Lokal' : 'Muat Font Komputer'}
+              </button>
+            </div>
+          )}
+
+          {/* Source Filter Pills */}
+          <div className="flex items-center justify-between gap-2 flex-wrap">
+            <div className="flex items-center gap-1.5">
+              {(
+                [
+                  { id: 'all', label: `Semua (${allFonts.length})` },
+                  { id: 'system', label: `Font Komputer (${allFonts.filter((f) => f.isSystem).length})` },
+                  { id: 'custom', label: `Kustom (${allFonts.filter((f) => f.custom).length})` },
+                ] as const
+              ).map((tab) => (
+                <button
+                  key={tab.id}
+                  type="button"
+                  onClick={() => {
+                    setSourceFilter(tab.id);
+                    setShowAllFonts(false);
+                  }}
+                  className={`px-2 py-1 rounded text-[10px] font-medium border transition-colors ${
+                    sourceFilter === tab.id
+                      ? 'bg-[#2680EB] border-[#2680EB] text-white'
+                      : 'bg-[#141518] border-[#32353D] text-[#9CA3AF] hover:text-white'
+                  }`}
+                >
+                  {tab.label}
+                </button>
+              ))}
+            </div>
+            <span className="text-[10px] text-[#9CA3AF] font-mono-num">
+              {filteredFonts.length} font cocok
+            </span>
+          </div>
+
           {/* Font Library List with Live Preview */}
           <div className="border border-[#32353D] rounded-lg divide-y divide-[#25272C] bg-[#141518] max-h-64 overflow-y-auto">
-            {filteredFonts.map((f) => {
+            {visibleFonts.map((f) => {
               const isActive = activeFontFamily === f.family;
               return (
                 <div
@@ -350,6 +438,11 @@ export const FontManagerModal: React.FC<FontManagerModalProps> = ({
                       <span className="text-[10px] px-1.5 py-0.5 rounded bg-[#25272C] text-[#9CA3AF]">
                         {f.category}
                       </span>
+                      {f.isSystem && (
+                        <span className="text-[10px] px-1.5 py-0.5 rounded bg-[#10B981]/15 text-[#34D399]">
+                          Komputer
+                        </span>
+                      )}
                       {f.custom && (
                         <span className="text-[10px] px-1.5 py-0.5 rounded bg-[#2F80ED]/20 text-[#60A5FA]">
                           Kustom
@@ -358,7 +451,7 @@ export const FontManagerModal: React.FC<FontManagerModalProps> = ({
                     </div>
                     <p
                       className="text-sm text-[#E5E7EB] truncate mt-0.5"
-                      style={{ fontFamily: f.family }}
+                      style={{ fontFamily: `"${f.family}", sans-serif` }}
                     >
                       {previewSample || 'Abcdef 123 — Desain Vektor'}
                     </p>
@@ -393,6 +486,17 @@ export const FontManagerModal: React.FC<FontManagerModalProps> = ({
                 </div>
               );
             })}
+            {visibleFonts.length < filteredFonts.length && (
+              <div className="p-2.5 text-center">
+                <button
+                  type="button"
+                  onClick={() => setShowAllFonts(true)}
+                  className="px-3 py-1 rounded bg-[#25272C] hover:bg-[#32353D] text-[11px] text-[#93C5FD]"
+                >
+                  Tampilkan semua ({filteredFonts.length} font)
+                </button>
+              </div>
+            )}
             {filteredFonts.length === 0 && (
               <div className="p-4 text-center text-xs text-[#9CA3AF]">
                 Tidak ada font yang cocok dengan pencarian.

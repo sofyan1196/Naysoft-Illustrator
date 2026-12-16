@@ -418,6 +418,190 @@ export function ensureGoogleFontStylesheet(font: FontEntry): void {
   document.head.appendChild(link);
 }
 
+export type LocalFontStatus =
+  | 'idle'
+  | 'loading'
+  | 'loaded'
+  | 'prompt'
+  | 'denied'
+  | 'unsupported';
+
+interface BrowserFontDataLike {
+  family?: string;
+  fullName?: string;
+  style?: string;
+  blob?: () => Promise<Blob>;
+}
+
+const localFontBlobLoaders = new Map<string, () => Promise<Blob>>();
+
+export function classifyFontCategory(family: string): 'Sans' | 'Serif' | 'Display' | 'Mono' {
+  const lower = String(family || '').toLowerCase();
+  if (/(mono|code|consol|courier|menlo|monaco|terminal|fixed|hack|jetbrains|fira)/i.test(lower)) {
+    return 'Mono';
+  }
+  if (
+    /(serif|times|georgia|garamond|palatino|cambria|baskerville|book|bodoni|caslon|didot|century|minion|sabon)/i.test(
+      lower
+    )
+  ) {
+    return 'Serif';
+  }
+  if (
+    /(display|script|brush|hand|comic|impact|bebas|lobster|pacifico|stencil|poster|black|fat|decorative|callig|cursive|gothic\s*bold)/i.test(
+      lower
+    )
+  ) {
+    return 'Display';
+  }
+  return 'Sans';
+}
+
+export function mergeFontLibraries(
+  baseFonts: FontEntry[],
+  systemFonts: FontEntry[],
+  customFonts: FontEntry[]
+): FontEntry[] {
+  const seen = new Set<string>();
+  const result: FontEntry[] = [];
+
+  for (const font of [...baseFonts, ...customFonts]) {
+    const key = font.family.trim().toLowerCase();
+    if (!key || seen.has(key)) continue;
+    seen.add(key);
+    result.push(font);
+  }
+
+  const sortedSystem = [...systemFonts].sort((a, b) => a.family.localeCompare(b.family));
+  for (const font of sortedSystem) {
+    const key = font.family.trim().toLowerCase();
+    if (!key || seen.has(key)) continue;
+    seen.add(key);
+    result.push({
+      ...font,
+      isSystem: true,
+    });
+  }
+
+  return result;
+}
+
+export async function checkLocalFontsPermission(): Promise<
+  'granted' | 'prompt' | 'denied' | 'unsupported'
+> {
+  if (typeof window === 'undefined') return 'unsupported';
+  const win = window as unknown as { queryLocalFonts?: unknown };
+  if (typeof win.queryLocalFonts !== 'function') return 'unsupported';
+  try {
+    if (navigator.permissions && typeof navigator.permissions.query === 'function') {
+      const status = await navigator.permissions.query({
+        name: 'local-fonts' as PermissionName,
+      });
+      if (status.state === 'granted' || status.state === 'prompt' || status.state === 'denied') {
+        return status.state;
+      }
+    }
+  } catch {
+    // Some browsers don't support querying 'local-fonts' in permissions API even when queryLocalFonts exists
+  }
+  return 'prompt';
+}
+
+export async function loadBrowserLocalFonts(): Promise<{
+  fonts: FontEntry[];
+  status: LocalFontStatus;
+  error?: string;
+}> {
+  if (typeof window === 'undefined') {
+    return { fonts: [], status: 'unsupported' };
+  }
+  const win = window as unknown as {
+    queryLocalFonts?: () => Promise<BrowserFontDataLike[]>;
+  };
+  if (typeof win.queryLocalFonts !== 'function') {
+    return {
+      fonts: [],
+      status: 'unsupported',
+      error: 'Browser ini belum mendukung Local Font Access API (gunakan Chrome, Edge, atau aplikasi Desktop).',
+    };
+  }
+
+  try {
+    const rawList = await win.queryLocalFonts();
+    if (!Array.isArray(rawList) || rawList.length === 0) {
+      return { fonts: [], status: 'loaded' };
+    }
+
+    const byFamily = new Map<string, FontEntry>();
+    for (const item of rawList) {
+      const family = String(item?.family || '').trim();
+      if (!family || family.startsWith('.')) continue;
+      const key = family.toLowerCase();
+      const styleLower = String(item?.style || '').toLowerCase();
+      const isRegular =
+        !styleLower || styleLower === 'regular' || styleLower === 'normal' || styleLower === 'book';
+      if (typeof item?.blob === 'function' && (!localFontBlobLoaders.has(key) || isRegular)) {
+        localFontBlobLoaders.set(key, item.blob);
+      }
+      if (!byFamily.has(key)) {
+        byFamily.set(key, {
+          id: `sysfont_${key.replace(/[^a-z0-9]+/g, '_')}`,
+          family,
+          category: classifyFontCategory(family),
+          isSystem: true,
+        });
+      }
+    }
+
+    const fonts = Array.from(byFamily.values()).sort((a, b) => a.family.localeCompare(b.family));
+    return { fonts, status: 'loaded' };
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err || '');
+    const denied =
+      /denied|notallowed|permission|security/i.test(msg) ||
+      (err instanceof DOMException && (err.name === 'NotAllowedError' || err.name === 'SecurityError'));
+    return {
+      fonts: [],
+      status: denied ? 'denied' : 'unsupported',
+      error: denied
+        ? 'Izin akses font komputer lokal ditolak oleh browser atau kebijakan keamanan.'
+        : msg || 'Gagal membaca font lokal komputer.',
+    };
+  }
+}
+
+export async function ensureLocalOpenTypeFontLoaded(family: string): Promise<boolean> {
+  const clean = family.trim();
+  if (!clean) return false;
+  const key = clean.toLowerCase();
+  if (registeredOpenTypeFonts.has(key)) return true;
+
+  const blobLoader = localFontBlobLoaders.get(key);
+  if (blobLoader) {
+    try {
+      const blob = await blobLoader();
+      const buf = await blob.arrayBuffer();
+      const parsed = opentype.parse(buf);
+      registeredOpenTypeFonts.set(key, parsed);
+      return true;
+    } catch {
+      // fall through to Electron IPC
+    }
+  }
+
+  if (typeof window !== 'undefined' && window.vektorDesktop?.readSystemFont) {
+    try {
+      const res = await window.vektorDesktop.readSystemFont(clean);
+      if (res?.base64) {
+        return Boolean(registerOpenTypeFontFromBase64(clean, res.base64));
+      }
+    } catch {
+      // ignore
+    }
+  }
+  return false;
+}
+
 export function applyOpenTypeCase(
   text: string,
   openTypeCase: VectorText['openTypeCase'] = 'normal'

@@ -255,10 +255,16 @@ import {
 } from './vector/types';
 import {
   DEFAULT_FONT_LIBRARY,
+  LocalFontStatus,
   TextCharacterPatch,
+  checkLocalFontsPermission,
+  classifyFontCategory,
   convertTextToOutlines,
   ensureGoogleFontStylesheet,
+  ensureLocalOpenTypeFontLoaded,
   findAndReplaceInObjects,
+  loadBrowserLocalFonts,
+  mergeFontLibraries,
 } from './vector/typography';
 import {
   WIDTH_PROFILE_PRESETS,
@@ -570,14 +576,28 @@ export default function App() {
     return [];
   });
 
+  const [systemFonts, setSystemFonts] = useState<FontEntry[]>(() => {
+    try {
+      const raw = localStorage.getItem('naysoft_vecta_system_fonts_v1');
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (Array.isArray(parsed)) return parsed;
+      }
+    } catch {
+      // Ignore storage error
+    }
+    return [];
+  });
+  const [localFontStatus, setLocalFontStatus] = useState<LocalFontStatus>('idle');
+
   const allBrushPresets = useMemo(
     () => [...DEFAULT_BRUSH_PRESETS, ...customBrushes],
     [customBrushes]
   );
 
   const allFonts = useMemo(
-    () => [...DEFAULT_FONT_LIBRARY, ...customFonts],
-    [customFonts]
+    () => mergeFontLibraries(DEFAULT_FONT_LIBRARY, systemFonts, customFonts),
+    [systemFonts, customFonts]
   );
 
   const [activeFontFamily, setActiveFontFamily] = useState<string>('Plus Jakarta Sans');
@@ -1162,6 +1182,106 @@ export default function App() {
     allFonts.forEach((f) => ensureGoogleFontStylesheet(f));
   }, [allFonts]);
 
+  const handleLoadLocalFonts = useCallback(async () => {
+    setLocalFontStatus('loading');
+    try {
+      const bridge = typeof window !== 'undefined' ? window.vektorDesktop : undefined;
+      if (bridge?.listSystemFonts) {
+        const deskFonts = await bridge.listSystemFonts();
+        if (Array.isArray(deskFonts) && deskFonts.length > 0) {
+          const mapped: FontEntry[] = deskFonts.map((item) => ({
+            id: `sysfont_${item.family.toLowerCase().replace(/[^a-z0-9]+/g, '_')}`,
+            family: item.family,
+            category: item.category ?? classifyFontCategory(item.family),
+            isSystem: true,
+            localFontPath: item.path,
+          }));
+          setSystemFonts(mapped);
+          setLocalFontStatus('loaded');
+          try {
+            localStorage.setItem('naysoft_vecta_system_fonts_v1', JSON.stringify(mapped));
+          } catch {
+            // ignore quota
+          }
+          setNoticeBanner(`${mapped.length} font komputer lokal berhasil dimuat.`);
+          return;
+        }
+      }
+
+      const res = await loadBrowserLocalFonts();
+      setLocalFontStatus(res.status);
+      if (res.fonts.length > 0) {
+        setSystemFonts(res.fonts);
+        try {
+          localStorage.setItem('naysoft_vecta_system_fonts_v1', JSON.stringify(res.fonts));
+        } catch {
+          // ignore quota
+        }
+        setNoticeBanner(`${res.fonts.length} font komputer lokal berhasil dimuat.`);
+      } else if (res.error) {
+        setNoticeBanner(res.error);
+      } else {
+        setNoticeBanner('Tidak ada font tambahan yang terdeteksi dari sistem lokal.');
+      }
+    } catch {
+      setLocalFontStatus('unsupported');
+    }
+  }, []);
+
+  useEffect(() => {
+    let active = true;
+    const initLocalFonts = async () => {
+      const bridge = typeof window !== 'undefined' ? window.vektorDesktop : undefined;
+      if (bridge?.listSystemFonts) {
+        try {
+          const deskFonts = await bridge.listSystemFonts();
+          if (!active) return;
+          if (Array.isArray(deskFonts) && deskFonts.length > 0) {
+            const mapped: FontEntry[] = deskFonts.map((item) => ({
+              id: `sysfont_${item.family.toLowerCase().replace(/[^a-z0-9]+/g, '_')}`,
+              family: item.family,
+              category: item.category ?? classifyFontCategory(item.family),
+              isSystem: true,
+              localFontPath: item.path,
+            }));
+            setSystemFonts(mapped);
+            setLocalFontStatus('loaded');
+            try {
+              localStorage.setItem('naysoft_vecta_system_fonts_v1', JSON.stringify(mapped));
+            } catch {
+              // ignore quota
+            }
+            return;
+          }
+        } catch {
+          // fall through to browser API check
+        }
+      }
+
+      const perm = await checkLocalFontsPermission();
+      if (!active) return;
+      if (perm === 'granted') {
+        const res = await loadBrowserLocalFonts();
+        if (!active) return;
+        setLocalFontStatus(res.status);
+        if (res.fonts.length > 0) {
+          setSystemFonts(res.fonts);
+          try {
+            localStorage.setItem('naysoft_vecta_system_fonts_v1', JSON.stringify(res.fonts));
+          } catch {
+            // ignore quota
+          }
+        }
+      } else {
+        setLocalFontStatus(perm);
+      }
+    };
+    void initLocalFonts();
+    return () => {
+      active = false;
+    };
+  }, []);
+
   useEffect(() => {
     if (activeTool !== 'direct') {
       setSelectedAnchor(null);
@@ -1535,11 +1655,16 @@ export default function App() {
     commitObjects(next, newIds, 'Konversi ke Path');
   }, [doc.objects, selectedIds, commitObjects]);
 
-  const handleConvertTextToOutlines = useCallback(() => {
+  const handleConvertTextToOutlines = useCallback(async () => {
     const textTargets = doc.objects.filter(
       (o) => selectedIds.includes(o.id) && o.type === 'text'
     );
     if (textTargets.length === 0) return;
+    await Promise.all(
+      textTargets.map((o) =>
+        o.type === 'text' ? ensureLocalOpenTypeFontLoaded(o.fontFamily) : Promise.resolve(false)
+      )
+    );
     const newIds: string[] = [];
     const next = doc.objects.flatMap((o) => {
       if (!selectedIds.includes(o.id) || o.type !== 'text') return [o];
@@ -1596,6 +1721,7 @@ export default function App() {
 
   const handleApplyFontToSelection = useCallback(
     (family: string) => {
+      void ensureLocalOpenTypeFontLoaded(family);
       if (!doc.objects.some((o) => selectedIds.includes(o.id) && o.type === 'text')) return;
       commitObjects(
         doc.objects.map((o) =>
@@ -4806,6 +4932,7 @@ export default function App() {
       if (patch.fontFamily !== undefined) {
         const fam = patch.fontFamily;
         setActiveFontFamily(fam);
+        void ensureLocalOpenTypeFontLoaded(fam);
         setRecentFontFamilies((prev) => {
           const filtered = prev.filter((item) => item.toLowerCase() !== fam.toLowerCase());
           return [fam, ...filtered].slice(0, 6);
@@ -5223,6 +5350,9 @@ export default function App() {
         activeTextAlign={activeTextAlign}
         onChangeTextCharacter={handleChangeTextCharacter}
         onOpenFontManager={() => setFontManagerModalOpen(true)}
+        systemFontCount={systemFonts.length}
+        localFontStatus={localFontStatus}
+        onLoadLocalFonts={handleLoadLocalFonts}
         showOptionsStrip={showControlBar}
       />
       )}
@@ -5677,6 +5807,9 @@ export default function App() {
             activeTextAlign={activeTextAlign}
             onChangeTextCharacter={handleChangeTextCharacter}
             onOpenFontManager={() => setFontManagerModalOpen(true)}
+            systemFontCount={systemFonts.length}
+            localFontStatus={localFontStatus}
+            onLoadLocalFonts={handleLoadLocalFonts}
           />
         </main>
 
@@ -5909,6 +6042,9 @@ export default function App() {
               onUnlinkTextThread={handleUnlinkTextThread}
               onOpenFindReplace={() => setFindReplaceModalOpen(true)}
               onOpenFontManager={() => setFontManagerModalOpen(true)}
+              systemFontCount={systemFonts.length}
+              localFontStatus={localFontStatus}
+              onLoadLocalFonts={handleLoadLocalFonts}
               swatches={doc.swatches}
               printSettings={docPrintSettings}
               customIccProfiles={doc.customIccProfiles}
@@ -6088,6 +6224,9 @@ export default function App() {
               onUnlinkTextThread={handleUnlinkTextThread}
               onOpenFindReplace={() => setFindReplaceModalOpen(true)}
               onOpenFontManager={() => setFontManagerModalOpen(true)}
+              systemFontCount={systemFonts.length}
+              localFontStatus={localFontStatus}
+              onLoadLocalFonts={handleLoadLocalFonts}
               swatches={doc.swatches}
               printSettings={docPrintSettings}
               customIccProfiles={doc.customIccProfiles}
@@ -6432,6 +6571,9 @@ export default function App() {
             ? (selectedObjects.find((o) => o.type === 'text') as Extract<VectorObject, { type: 'text' }>).fontFamily
             : undefined
         }
+        systemFontCount={systemFonts.length}
+        localFontStatus={localFontStatus}
+        onLoadLocalFonts={handleLoadLocalFonts}
         onAddFont={handleAddCustomFont}
         onDeleteCustomFont={handleDeleteCustomFont}
         onApplyFontToSelection={handleApplyFontToSelection}

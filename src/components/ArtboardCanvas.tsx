@@ -69,6 +69,7 @@ import {
 } from '../vector/variableStroke';
 import {
   DEFAULT_FONT_LIBRARY,
+  LocalFontStatus,
   TextCharacterPatch,
   applyOpenTypeCase,
   computePathTextGlyphPlacements,
@@ -309,6 +310,9 @@ interface ArtboardCanvasProps {
   activeTextAlign?: 'left' | 'center' | 'right' | 'justify';
   onChangeTextCharacter?: (patch: TextCharacterPatch) => void;
   onOpenFontManager?: () => void;
+  systemFontCount?: number;
+  localFontStatus?: LocalFontStatus;
+  onLoadLocalFonts?: () => void;
   onCycleUnit?: () => void;
 }
 
@@ -737,6 +741,9 @@ export const ArtboardCanvas: React.FC<ArtboardCanvasProps> = ({
   activeTextAlign = 'left',
   onChangeTextCharacter,
   onOpenFontManager,
+  systemFontCount = 0,
+  localFontStatus = 'idle',
+  onLoadLocalFonts,
   onCycleUnit,
 }) => {
   const printSettings = printSettingsProp ?? DEFAULT_PRINT_SETTINGS;
@@ -8727,6 +8734,9 @@ export const ArtboardCanvas: React.FC<ArtboardCanvasProps> = ({
                     value={primaryObj.fontFamily}
                     onChange={(family) => onChangeTextCharacter({ fontFamily: family })}
                     onOpenFontManager={onOpenFontManager}
+                    systemFontCount={systemFontCount}
+                    localFontStatus={localFontStatus}
+                    onLoadLocalFonts={onLoadLocalFonts}
                     ariaLabel="Task Bar Keluarga Font"
                   />
                   <FontSizeCombo
