@@ -1,24 +1,15 @@
 import React, { useEffect, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import {
-  Activity,
-  ArchiveRestore,
-  BookOpen,
-  Box,
+  Check,
   ChevronDown,
+  ChevronRight,
   Cloud,
-  Code2,
   Compass,
   Download,
-  FilePlus2,
   FolderOpen,
-  Grid3X3,
-  HelpCircle,
-  History,
-  Image as ImageIcon,
-  Info,
-  Keyboard,
-  Layers,
-  Magnet,
+  Home,
+  LayoutGrid,
   Maximize2,
   Moon,
   PanelRightClose,
@@ -26,22 +17,16 @@ import {
   Printer,
   Redo2,
   RefreshCw,
-  Ruler,
-  Scissors,
   Search,
   SlidersHorizontal,
   Sparkles,
   Sun,
-  Trash2,
-  Type,
   Undo2,
-  Users,
-  Wand2,
-  ZoomIn,
-  ZoomOut,
 } from 'lucide-react';
-import { ArrangeMode, ToolId, WarpPresetId } from '../vector/types';
+import { AlignMode, ArrangeMode, PathfinderOp, ToolId, WarpPresetId } from '../vector/types';
+import { formatDocumentTabTitle } from '../vector/precisionTools';
 import type { DistributeMode } from '../vector/precisionTools';
+import { ILLUSTRATOR_FONT_SIZE_PRESETS, TextCharacterPatch } from '../vector/typography';
 import { WORKSPACE_PRESETS, WorkspacePresetId } from './WorkspaceModals';
 import { BrandLogo } from './BrandLogo';
 
@@ -194,9 +179,33 @@ interface TopBarProps {
   onStartTutorialTour?: () => void;
   onOpenAboutModal?: () => void;
   onOpenRotateModal?: () => void;
+  onOpenTransformDialog?: (kind: 'move' | 'scale' | 'reflect' | 'shear') => void;
   onOpenGlyphsModal?: () => void;
-  floatingPanels?: { navigator: boolean; history: boolean; appearance: boolean };
-  onToggleFloatingPanel?: (panel: 'navigator' | 'history' | 'appearance') => void;
+  floatingPanels?: { navigator: boolean; history: boolean; appearance: boolean; pathfinder?: boolean };
+  onToggleFloatingPanel?: (panel: 'navigator' | 'history' | 'appearance' | 'pathfinder') => void;
+  onSaveDocument?: () => void;
+  onQuickExportPng?: () => void;
+  onCloseActiveDoc?: () => void;
+  onPasteInPlace?: () => void;
+  onHideSelected?: () => void;
+  onShowAll?: () => void;
+  onGroupSelected?: () => void;
+  onUngroupSelected?: () => void;
+  onAlignSelected?: (mode: AlignMode) => void;
+  onQuickPathfinder?: (op: PathfinderOp) => void;
+  onAddArtboard?: () => void;
+  documentColorSpace?: 'CMYK' | 'RGB';
+  onChangeDocumentColorSpace?: (cs: 'CMYK' | 'RGB') => void;
+  recentFontFamilies?: string[];
+  activeFontSize?: number;
+  onChangeTextCharacter?: (patch: TextCharacterPatch) => void;
+  onChangeTextCase?: (mode: 'upper' | 'lower' | 'title' | 'sentence') => void;
+  onSetTextOrientation?: (vertical: boolean) => void;
+  documents?: Array<{ id: string; title: string; sourceFormat?: string }>;
+  activeDocId?: string;
+  onSelectDoc?: (id: string) => void;
+  smartGuides?: boolean;
+  onToggleSmartGuides?: () => void;
 }
 
 type MenuKey =
@@ -211,6 +220,156 @@ type MenuKey =
   | 'help'
   | 'workspace'
   | null;
+
+interface MenuItemProps {
+  label: string;
+  shortcut?: string;
+  disabled?: boolean;
+  checked?: boolean;
+  onClick?: () => void;
+}
+
+const MenuItem: React.FC<MenuItemProps> = ({
+  label,
+  shortcut,
+  disabled = false,
+  checked = false,
+  onClick,
+}) => (
+  <button
+    type="button"
+    disabled={disabled}
+    onClick={onClick}
+    className="w-full px-2 py-1 text-left text-[11.5px] leading-[1.35] text-[#1A1A1A] hover:bg-[#90C8F6]/70 hover:text-[#0B0B0B] disabled:text-[#8E8E8E] disabled:hover:bg-transparent flex items-center justify-between gap-4 whitespace-nowrap transition-colors"
+  >
+    <span className="flex items-center gap-1.5 min-w-0">
+      <span className="w-3.5 shrink-0 flex items-center justify-center text-[#2680EB]">
+        {checked && <Check className="w-3 h-3 stroke-[2.5]" />}
+      </span>
+      <span className="truncate">{label}</span>
+    </span>
+    {shortcut && (
+      <span className="text-[10.5px] text-[#4A4A4A] font-sans shrink-0 tabular-nums">
+        {shortcut}
+      </span>
+    )}
+  </button>
+);
+
+const MenuSep: React.FC = () => <div className="my-1 border-t border-[#D6D6D6]" />;
+
+const MenuHeader: React.FC<{ label: string }> = ({ label }) => (
+  <div className="pl-7 pr-3 py-0.5 text-[11px] text-[#7A7A7A] select-none whitespace-nowrap">
+    {label}
+  </div>
+);
+
+interface SubMenuProps {
+  label: string;
+  disabled?: boolean;
+  children: React.ReactNode;
+}
+
+const SubMenu: React.FC<SubMenuProps> = ({ label, disabled = false, children }) => {
+  const triggerRef = useRef<HTMLDivElement>(null);
+  const flyoutRef = useRef<HTMLDivElement>(null);
+  const closeTimerRef = useRef<number | null>(null);
+  const [open, setOpen] = useState(false);
+  const [coords, setCoords] = useState<{ top: number; left: number }>({ top: 0, left: 0 });
+
+  const clearTimer = () => {
+    if (closeTimerRef.current !== null) {
+      window.clearTimeout(closeTimerRef.current);
+      closeTimerRef.current = null;
+    }
+  };
+
+  const openSub = () => {
+    if (disabled) return;
+    clearTimer();
+    if (triggerRef.current) {
+      const rect = triggerRef.current.getBoundingClientRect();
+      const flyoutW = 225;
+      const preferLeft =
+        rect.right + flyoutW + 8 > window.innerWidth
+          ? Math.max(8, rect.left - flyoutW - 2)
+          : rect.right + 1;
+      const estimatedH = Math.min(window.innerHeight * 0.65, 360);
+      const clampedTop = Math.max(
+        8,
+        Math.min(rect.top - 4, window.innerHeight - estimatedH - 12)
+      );
+      setCoords({ top: clampedTop, left: preferLeft });
+    }
+    setOpen(true);
+  };
+
+  const scheduleClose = () => {
+    clearTimer();
+    closeTimerRef.current = window.setTimeout(() => {
+      setOpen(false);
+    }, 110);
+  };
+
+  useEffect(() => {
+    if (!open || !flyoutRef.current || !triggerRef.current) return;
+    const tRect = triggerRef.current.getBoundingClientRect();
+    const fRect = flyoutRef.current.getBoundingClientRect();
+    let nextTop = tRect.top - 4;
+    if (nextTop + fRect.height > window.innerHeight - 10) {
+      nextTop = Math.max(8, window.innerHeight - fRect.height - 10);
+    }
+    let nextLeft = tRect.right + 1;
+    if (nextLeft + fRect.width > window.innerWidth - 8) {
+      nextLeft = Math.max(8, tRect.left - fRect.width - 1);
+    }
+    if (Math.abs(nextTop - coords.top) > 2 || Math.abs(nextLeft - coords.left) > 2) {
+      setCoords({ top: nextTop, left: nextLeft });
+    }
+  }, [open, coords.top, coords.left]);
+
+  useEffect(() => () => clearTimer(), []);
+
+  return (
+    <div
+      ref={triggerRef}
+      className="relative"
+      onMouseEnter={openSub}
+      onMouseLeave={scheduleClose}
+    >
+      <button
+        type="button"
+        disabled={disabled}
+        onClick={openSub}
+        className={`w-full px-2 py-1 text-left text-[11.5px] leading-[1.35] text-[#1A1A1A] disabled:text-[#8E8E8E] flex items-center justify-between gap-4 whitespace-nowrap transition-colors ${
+          open && !disabled ? 'bg-[#90C8F6]/70 text-[#0B0B0B]' : 'hover:bg-[#90C8F6]/70'
+        }`}
+      >
+        <span className="flex items-center gap-1.5 min-w-0">
+          <span className="w-3.5 shrink-0" />
+          <span>{label}</span>
+        </span>
+        <ChevronRight className="w-3 h-3 text-[#4A4A4A] shrink-0" />
+      </button>
+      {open &&
+        !disabled &&
+        typeof document !== 'undefined' &&
+        createPortal(
+          <div
+            ref={flyoutRef}
+            data-topbar-submenu="true"
+            onMouseEnter={clearTimer}
+            onMouseLeave={scheduleClose}
+            style={{ top: coords.top, left: coords.left }}
+            className="fixed min-w-[205px] max-w-[280px] max-h-[70vh] overflow-y-auto bg-[#F4F4F4] border border-[#BFBFBF] rounded-[2px] shadow-[0_6px_20px_rgba(0,0,0,0.35)] py-1 z-[120]"
+          >
+            {children}
+          </div>,
+          document.body
+        )}
+    </div>
+  );
+};
 
 export const TopBar: React.FC<TopBarProps> = ({
   title,
@@ -361,9 +520,33 @@ export const TopBar: React.FC<TopBarProps> = ({
   onStartTutorialTour,
   onOpenAboutModal,
   onOpenRotateModal,
+  onOpenTransformDialog,
   onOpenGlyphsModal,
   floatingPanels,
   onToggleFloatingPanel,
+  onSaveDocument,
+  onQuickExportPng,
+  onCloseActiveDoc,
+  onPasteInPlace,
+  onHideSelected,
+  onShowAll,
+  onGroupSelected,
+  onUngroupSelected,
+  onAlignSelected,
+  onQuickPathfinder,
+  onAddArtboard,
+  documentColorSpace = 'CMYK',
+  onChangeDocumentColorSpace,
+  recentFontFamilies = [],
+  activeFontSize = 24,
+  onChangeTextCharacter,
+  onChangeTextCase,
+  onSetTextOrientation,
+  documents = [],
+  activeDocId,
+  onSelectDoc,
+  smartGuides = true,
+  onToggleSmartGuides,
 }) => {
   const [openMenu, setOpenMenu] = useState<MenuKey>(null);
   const [editingTitle, setEditingTitle] = useState(false);
@@ -381,12 +564,21 @@ export const TopBar: React.FC<TopBarProps> = ({
       const target = e.target as Node;
       const inMenu = menuRef.current && menuRef.current.contains(target);
       const inWs = workspaceRef.current && workspaceRef.current.contains(target);
-      if (!inMenu && !inWs) {
+      const inPortalSubmenu =
+        target instanceof Element && Boolean(target.closest('[data-topbar-submenu="true"]'));
+      if (!inMenu && !inWs && !inPortalSubmenu) {
         setOpenMenu(null);
       }
     };
+    const handleKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setOpenMenu(null);
+    };
     window.addEventListener('mousedown', handleOutside);
-    return () => window.removeEventListener('mousedown', handleOutside);
+    window.addEventListener('keydown', handleKey);
+    return () => {
+      window.removeEventListener('mousedown', handleOutside);
+      window.removeEventListener('keydown', handleKey);
+    };
   }, []);
 
   const commitTitle = () => {
@@ -397,225 +589,116 @@ export const TopBar: React.FC<TopBarProps> = ({
   };
 
   return (
-    <header data-tour="topbar" className="h-9 bg-[#202020] border-b border-[#454545] px-2 flex items-center justify-between gap-2 select-none shrink-0 z-30">
-      {/* Left: Brand & Illustrator 9-Menu Bar */}
-      <div className="flex items-center gap-1 shrink-0" ref={menuRef}>
+    <header data-tour="topbar" className="h-8 bg-[#2C2C2C] border-b border-[#1E1E1E] px-2 flex items-center justify-between gap-2 select-none shrink-0 z-30">
+      {/* Left: Home + Ai Badge + Illustrator 9-Menu Bar + Arrange */}
+      <div className="flex items-center gap-0.5 shrink-0" ref={menuRef}>
+        {onOpenShowcaseGallery && (
+          <button
+            type="button"
+            aria-label="Home & Showcase Templates"
+            title="Home — Showcase Karya & Template NAYSOFT VECTA"
+            onClick={onOpenShowcaseGallery}
+            className="p-1 rounded text-[#B8B8B8] hover:text-white hover:bg-[#3A3A3A] transition-colors shrink-0"
+          >
+            <Home className="w-3.5 h-3.5" />
+          </button>
+        )}
         <button
           type="button"
           onClick={() => onOpenAboutModal?.()}
           title="NAYSOFT VECTA — Klik untuk Tentang Aplikasi & Ekspor Logo"
-          className="flex items-center gap-1.5 shrink-0 px-1 py-0.5 rounded hover:bg-[#2B2B2B] transition-colors"
+          className="flex items-center gap-1.5 shrink-0 px-1 py-0.5 rounded hover:bg-[#3A3A3A] transition-colors"
         >
           <span className="hidden 2xl:inline-flex">
-            <BrandLogo variant="horizontal" theme={themeMode === 'light' ? 'light' : 'dark'} size={20} />
+            <BrandLogo variant="horizontal" theme={themeMode === 'light' ? 'light' : 'dark'} size={18} />
           </span>
           <span className="inline-flex 2xl:hidden">
-            <BrandLogo variant="icon" theme={themeMode === 'light' ? 'light' : 'dark'} size={22} />
+            <BrandLogo variant="icon" theme={themeMode === 'light' ? 'light' : 'dark'} size={20} />
           </span>
         </button>
 
-        <nav className="hidden md:flex items-center gap-0.5 text-xs text-[#F2F2F2] relative">
+        <nav className="hidden md:flex items-center gap-0.5 text-[11.5px] text-[#E5E5E5] relative ml-0.5">
           {/* File Menu */}
           <div className="relative">
             <button
               type="button"
               onClick={() => setOpenMenu(openMenu === 'file' ? null : 'file')}
-              className={`px-2 py-1 rounded hover:bg-[#323232] transition-colors whitespace-nowrap shrink-0 ${
-                openMenu === 'file' ? 'bg-[#323232] text-[#FF9A00]' : ''
+              onMouseEnter={() => openMenu && openMenu !== 'workspace' && setOpenMenu('file')}
+              className={`px-2 py-1 rounded hover:bg-[#3A3A3A] transition-colors whitespace-nowrap shrink-0 ${
+                openMenu === 'file' ? 'bg-[#464646] text-white' : ''
               }`}
             >
               File
             </button>
             {openMenu === 'file' && (
-              <div className="absolute left-0 top-full mt-1 w-56 bg-[#2B2B2B] border border-[#454545] rounded-lg shadow-xl py-1.5 z-50">
-                <button
-                  type="button"
-                  onClick={() => {
-                    setOpenMenu(null);
-                    onOpenNewDoc();
-                  }}
-                  className="w-full px-3 py-1.5 text-left text-xs hover:bg-[#2F80ED] hover:text-white flex items-center justify-between"
-                >
-                  <span className="flex items-center gap-2">
-                    <FilePlus2 className="w-3.5 h-3.5" /> Dokumen Baru...
-                  </span>
-                  <span className="text-[10px] opacity-60 font-mono-num">Ctrl+N</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setOpenMenu(null);
-                    onOpenFileModal();
-                  }}
-                  className="w-full px-3 py-1.5 text-left text-xs hover:bg-[#2F80ED] hover:text-white flex items-center justify-between"
-                >
-                  <span className="flex items-center gap-2">
-                    <FolderOpen className="w-3.5 h-3.5" /> Buka File (.AI, .SVG, .EPS, .PSD)
-                  </span>
-                  <span className="text-[10px] opacity-60 font-mono-num">Ctrl+O</span>
-                </button>
-                {onOpenShowcaseGallery && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setOpenMenu(null);
-                      onOpenShowcaseGallery();
-                    }}
-                    className="w-full px-3 py-1.5 text-left text-xs hover:bg-[#2F80ED] hover:text-white flex items-center gap-2"
-                  >
-                    <BookOpen className="w-3.5 h-3.5 text-[#FF9A00]" /> Galeri Karya Contoh (6 Proyek)...
-                  </button>
-                )}
-                {onPlaceImageFile && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setOpenMenu(null);
-                      imageInputRef.current?.click();
-                    }}
-                    className="w-full px-3 py-1.5 text-left text-xs hover:bg-[#2F80ED] hover:text-white flex items-center gap-2"
-                  >
-                    <ImageIcon className="w-3.5 h-3.5 text-[#38BDF8]" /> Tempatkan Gambar (PNG/JPG)...
-                  </button>
-                )}
-                {onPlaceSampleImage && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setOpenMenu(null);
-                      onPlaceSampleImage();
-                    }}
-                    className="w-full px-3 py-1.5 text-left text-xs hover:bg-[#2F80ED] hover:text-white flex items-center gap-2"
-                  >
-                    <ImageIcon className="w-3.5 h-3.5 text-[#10B981]" /> Sisipkan Gambar Demo (Raster)
-                  </button>
-                )}
-                {onOpenImageTrace && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setOpenMenu(null);
-                      onOpenImageTrace();
-                    }}
-                    className="w-full px-3 py-1.5 text-left text-xs hover:bg-[#2F80ED] hover:text-white flex items-center gap-2"
-                  >
-                    <Wand2 className="w-3.5 h-3.5 text-[#FF9A00]" /> Image Trace (Raster → Vektor)...
-                  </button>
-                )}
+              <div className="absolute left-0 top-full mt-0.5 w-64 bg-[#F4F4F4] border border-[#BFBFBF] rounded-[2px] shadow-[0_8px_24px_rgba(0,0,0,0.4)] py-1 z-50">
+                <MenuItem label="New..." shortcut="Ctrl+N" onClick={() => { setOpenMenu(null); onOpenNewDoc(); }} />
+                <MenuItem label="New from Template..." shortcut="Shift+Ctrl+N" onClick={() => { setOpenMenu(null); onOpenShowcaseGallery?.(); }} />
+                <MenuItem label="Open..." shortcut="Ctrl+O" onClick={() => { setOpenMenu(null); onOpenFileModal(); }} />
+                <SubMenu label="Open Recent Files">
+                  {documents.length > 0 ? (
+                    documents.map((d) => (
+                      <MenuItem
+                        key={d.id}
+                        label={d.title}
+                        checked={d.id === activeDocId}
+                        onClick={() => { setOpenMenu(null); onSelectDoc?.(d.id); }}
+                      />
+                    ))
+                  ) : (
+                    <MenuItem label="Open File Browser..." onClick={() => { setOpenMenu(null); onOpenFileModal(); }} />
+                  )}
+                </SubMenu>
+                <MenuSep />
+                <MenuItem label="Close" shortcut="Ctrl+W" onClick={() => { setOpenMenu(null); onCloseActiveDoc?.(); }} />
+                <MenuItem label="Save" shortcut="Ctrl+S" onClick={() => { setOpenMenu(null); (onSaveDocument ?? onOpenExportModal)(); }} />
+                <MenuItem label="Save As..." shortcut="Shift+Ctrl+S" onClick={() => { setOpenMenu(null); onOpenExportModal(); }} />
+                <MenuItem label="Save a Copy..." shortcut="Alt+Ctrl+S" onClick={() => { setOpenMenu(null); onOpenExportModal(); }} />
+                <MenuItem label="Save as Template..." onClick={() => { setOpenMenu(null); onOpenExportModal(); }} />
+                <MenuItem label="Revert" shortcut="F12" onClick={() => { setOpenMenu(null); onResetWorkspace(); }} />
+                <MenuSep />
                 {onOpenAiVectorModal && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setOpenMenu(null);
-                      onOpenAiVectorModal();
-                    }}
-                    className="w-full px-3 py-1.5 text-left text-xs hover:bg-[#2F80ED] hover:text-white flex items-center gap-2"
-                  >
-                    <Sparkles className="w-3.5 h-3.5 text-[#F59E0B]" /> AI Vector Studio (Generate SVG)...
-                  </button>
+                  <MenuItem label="Generate Vector (AI Stock)..." onClick={() => { setOpenMenu(null); onOpenAiVectorModal(); }} />
                 )}
-                <div className="my-1 border-t border-[#32353D]" />
-                {onOpenPrintSetup && (
-                  <>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setOpenMenu(null);
-                        onOpenPrintSetup('setup');
-                      }}
-                      className="w-full px-3 py-1.5 text-left text-xs hover:bg-[#2F80ED] hover:text-white flex items-center justify-between"
-                    >
-                      <span className="flex items-center gap-2">
-                        <Printer className="w-3.5 h-3.5 text-[#FF9A00]" /> Setup Cetak &amp; Warna ICC...
-                      </span>
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setOpenMenu(null);
-                        onOpenPrintSetup('preflight');
-                      }}
-                      className="w-full px-3 py-1.5 text-left text-xs hover:bg-[#2F80ED] hover:text-white flex items-center justify-between"
-                    >
-                      <span>Preflight Checker Produksi...</span>
-                    </button>
-                    <div className="my-1 border-t border-[#32353D]" />
-                  </>
-                )}
-                <button
-                  type="button"
+                <MenuItem
+                  label="Place..."
+                  shortcut="Shift+Ctrl+P"
                   onClick={() => {
                     setOpenMenu(null);
-                    onOpenExportModal();
+                    if (onPlaceImageFile) imageInputRef.current?.click();
+                    else onPlaceSampleImage?.();
                   }}
-                  className="w-full px-3 py-1.5 text-left text-xs hover:bg-[#2F80ED] hover:text-white flex items-center justify-between"
-                >
-                  <span className="flex items-center gap-2">
-                    <Download className="w-3.5 h-3.5" /> Ekspor (.AI, .EPS, .PDF/X, .DXF, .PLT)
-                  </span>
-                  <span className="text-[10px] opacity-60 font-mono-num">Ctrl+E</span>
-                </button>
-                <div className="my-1 border-t border-[#32353D]" />
-                {onOpenCloudModal && (
-                  <>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setOpenMenu(null);
-                        onOpenCloudModal('cloudSync');
-                      }}
-                      className="w-full px-3 py-1.5 text-left text-xs hover:bg-[#2F80ED] hover:text-white flex items-center gap-2"
-                    >
-                      <Cloud className="w-3.5 h-3.5 text-[#38BDF8]" /> Sinkron Cloud &amp; Backup Versi...
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setOpenMenu(null);
-                        onOpenCloudModal('sharedAssets');
-                      }}
-                      className="w-full px-3 py-1.5 text-left text-xs hover:bg-[#2F80ED] hover:text-white flex items-center gap-2"
-                    >
-                      <Sparkles className="w-3.5 h-3.5 text-[#FF9A00]" /> Pustaka Aset Cloud Bersama...
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setOpenMenu(null);
-                        onOpenCloudModal('collab');
-                      }}
-                      className="w-full px-3 py-1.5 text-left text-xs hover:bg-[#2F80ED] hover:text-white flex items-center gap-2"
-                    >
-                      <Users className="w-3.5 h-3.5 text-[#10B981]" /> Kolaborasi Live Real-Time...
-                    </button>
-                    <div className="my-1 border-t border-[#32353D]" />
-                  </>
-                )}
-                {onOpenRecoveryModal && (
-                  <>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setOpenMenu(null);
-                        onOpenRecoveryModal('recovery');
-                      }}
-                      className="w-full px-3 py-1.5 text-left text-xs hover:bg-[#2F80ED] hover:text-white flex items-center gap-2"
-                    >
-                      <ArchiveRestore className="w-3.5 h-3.5 text-[#10B981]" /> Riwayat Simpan &amp; Pemulihan...
-                    </button>
-                    <div className="my-1 border-t border-[#32353D]" />
-                  </>
-                )}
-                <button
-                  type="button"
-                  onClick={() => {
-                    setOpenMenu(null);
-                    onResetWorkspace();
-                  }}
-                  className="w-full px-3 py-1.5 text-left text-xs hover:bg-[#2F80ED] hover:text-white text-[#D1D5DB]"
-                >
-                  Reset ke Kanvas Contoh Awal
-                </button>
+                />
+                <MenuSep />
+                <SubMenu label="Export">
+                  <MenuItem label="Export As..." shortcut="Ctrl+E" onClick={() => { setOpenMenu(null); onOpenExportModal(); }} />
+                  <MenuItem label="Export for Screens..." onClick={() => { setOpenMenu(null); onOpenExportModal(); }} />
+                  <MenuItem label="Quick Export as PNG" onClick={() => { setOpenMenu(null); (onQuickExportPng ?? onOpenExportModal)(); }} />
+                  <MenuItem label="Save for Web / Legacy..." onClick={() => { setOpenMenu(null); onOpenExportModal(); }} />
+                </SubMenu>
+                <MenuItem label="Package..." shortcut="Alt+Shift+Ctrl+P" onClick={() => { setOpenMenu(null); onOpenExportModal(); }} />
+                <SubMenu label="Scripts">
+                  <MenuItem label="Macro Recorder / Batch..." onClick={() => { setOpenMenu(null); onOpenMacroModal?.(); }} />
+                  <MenuItem label="Plugin & Automation Studio..." onClick={() => { setOpenMenu(null); onOpenPluginModal?.(); }} />
+                </SubMenu>
+                <MenuSep />
+                <MenuItem label="Document Setup..." shortcut="Alt+Ctrl+P" onClick={() => { setOpenMenu(null); onOpenPrintSetup?.('setup'); }} />
+                <SubMenu label="Document Color Mode">
+                  <MenuItem
+                    label="CMYK Color"
+                    checked={documentColorSpace === 'CMYK'}
+                    onClick={() => { setOpenMenu(null); onChangeDocumentColorSpace?.('CMYK'); }}
+                  />
+                  <MenuItem
+                    label="RGB Color"
+                    checked={documentColorSpace === 'RGB'}
+                    onClick={() => { setOpenMenu(null); onChangeDocumentColorSpace?.('RGB'); }}
+                  />
+                </SubMenu>
+                <MenuItem label="File Info..." shortcut="Alt+Shift+Ctrl+I" onClick={() => { setOpenMenu(null); onOpenPrintSetup?.('preflight'); }} />
+                <MenuSep />
+                <MenuItem label="Print..." shortcut="Ctrl+P" onClick={() => { setOpenMenu(null); onOpenPrintSetup?.('setup'); }} />
+                <MenuItem label="Save & Version Recovery..." onClick={() => { setOpenMenu(null); onOpenRecoveryModal?.('recovery'); }} />
               </div>
             )}
           </div>
@@ -625,151 +708,45 @@ export const TopBar: React.FC<TopBarProps> = ({
             <button
               type="button"
               onClick={() => setOpenMenu(openMenu === 'edit' ? null : 'edit')}
-              className={`px-2 py-1 rounded hover:bg-[#323232] transition-colors whitespace-nowrap shrink-0 ${
-                openMenu === 'edit' ? 'bg-[#323232] text-[#FF9A00]' : ''
+              onMouseEnter={() => openMenu && openMenu !== 'workspace' && setOpenMenu('edit')}
+              className={`px-2 py-1 rounded hover:bg-[#3A3A3A] transition-colors whitespace-nowrap shrink-0 ${
+                openMenu === 'edit' ? 'bg-[#464646] text-white' : ''
               }`}
             >
               Edit
             </button>
             {openMenu === 'edit' && (
-              <div className="absolute left-0 top-full mt-1 w-48 bg-[#2B2B2B] border border-[#454545] rounded-lg shadow-xl py-1.5 z-50">
-                <button
-                  type="button"
-                  disabled={!canUndo}
-                  onClick={() => {
-                    setOpenMenu(null);
-                    onUndo();
-                  }}
-                  className="w-full px-3 py-1.5 text-left text-xs hover:bg-[#2F80ED] hover:text-white disabled:opacity-40 flex items-center justify-between"
-                >
-                  <span className="flex items-center gap-2">
-                    <Undo2 className="w-3.5 h-3.5" /> Undo
-                  </span>
-                  <span className="text-[10px] opacity-60 font-mono-num">Ctrl+Z</span>
-                </button>
-                <button
-                  type="button"
-                  disabled={!canRedo}
-                  onClick={() => {
-                    setOpenMenu(null);
-                    onRedo();
-                  }}
-                  className="w-full px-3 py-1.5 text-left text-xs hover:bg-[#2F80ED] hover:text-white disabled:opacity-40 flex items-center justify-between"
-                >
-                  <span className="flex items-center gap-2">
-                    <Redo2 className="w-3.5 h-3.5" /> Redo
-                  </span>
-                  <span className="text-[10px] opacity-60 font-mono-num">Ctrl+Y</span>
-                </button>
-                <div className="my-1 border-t border-[#32353D]" />
-                <button
-                  type="button"
-                  disabled={!hasSelection}
-                  onClick={() => {
-                    setOpenMenu(null);
-                    onCutSelected();
-                  }}
-                  className="w-full px-3 py-1.5 text-left text-xs hover:bg-[#2F80ED] hover:text-white disabled:opacity-40 flex items-center justify-between"
-                >
-                  <span>Cut</span>
-                  <span className="text-[10px] opacity-60 font-mono-num">Ctrl+X</span>
-                </button>
-                <button
-                  type="button"
-                  disabled={!hasSelection}
-                  onClick={() => {
-                    setOpenMenu(null);
-                    onCopySelected();
-                  }}
-                  className="w-full px-3 py-1.5 text-left text-xs hover:bg-[#2F80ED] hover:text-white disabled:opacity-40 flex items-center justify-between"
-                >
-                  <span>Copy</span>
-                  <span className="text-[10px] opacity-60 font-mono-num">Ctrl+C</span>
-                </button>
-                <button
-                  type="button"
-                  disabled={!canPaste}
-                  onClick={() => {
-                    setOpenMenu(null);
-                    onPaste();
-                  }}
-                  className="w-full px-3 py-1.5 text-left text-xs hover:bg-[#2F80ED] hover:text-white disabled:opacity-40 flex items-center justify-between"
-                >
-                  <span>Paste</span>
-                  <span className="text-[10px] opacity-60 font-mono-num">Ctrl+V</span>
-                </button>
-                <button
-                  type="button"
-                  disabled={!hasSelection}
-                  onClick={() => {
-                    setOpenMenu(null);
-                    onDuplicateSelected();
-                  }}
-                  className="w-full px-3 py-1.5 text-left text-xs hover:bg-[#2F80ED] hover:text-white disabled:opacity-40 flex items-center justify-between"
-                >
-                  <span>Duplikat</span>
-                  <span className="text-[10px] opacity-60 font-mono-num">Ctrl+D</span>
-                </button>
-                <button
-                  type="button"
-                  disabled={!hasSelection}
-                  onClick={() => {
-                    setOpenMenu(null);
-                    onDeleteSelected();
-                  }}
-                  className="w-full px-3 py-1.5 text-left text-xs hover:bg-red-600 hover:text-white disabled:opacity-40 flex items-center justify-between"
-                >
-                  <span className="flex items-center gap-2">
-                    <Trash2 className="w-3.5 h-3.5" /> Clear / Hapus Objek
-                  </span>
-                  <span className="text-[10px] opacity-60 font-mono-num">Del</span>
-                </button>
-                <div className="my-1 border-t border-[#32353D]" />
-                <button
-                  type="button"
-                  onClick={() => {
-                    setOpenMenu(null);
-                    onOpenFindReplace();
-                  }}
-                  className="w-full px-3 py-1.5 text-left text-xs hover:bg-[#2F80ED] hover:text-white flex items-center justify-between"
-                >
-                  <span>Find and Replace...</span>
-                  <span className="text-[10px] opacity-60 font-mono-num">Ctrl+F</span>
-                </button>
-                {onOpenRecolorModal && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setOpenMenu(null);
-                      onOpenRecolorModal();
-                    }}
-                    className="w-full px-3 py-1.5 text-left text-xs hover:bg-[#2F80ED] hover:text-white"
-                  >
-                    Edit Colors ▸ Recolor Artwork...
-                  </button>
-                )}
-                <button
-                  type="button"
-                  onClick={() => {
-                    setOpenMenu(null);
-                    onOpenShortcutSettings?.();
-                  }}
-                  className="w-full px-3 py-1.5 text-left text-xs hover:bg-[#2F80ED] hover:text-white"
-                >
-                  Keyboard Shortcuts...
-                </button>
-                {onOpenRecoveryModal && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setOpenMenu(null);
-                      onOpenRecoveryModal('history');
-                    }}
-                    className="w-full px-3 py-1.5 text-left text-xs hover:bg-[#2680EB] hover:text-white flex items-center gap-2"
-                  >
-                    <History className="w-3.5 h-3.5 text-[#60A5FA]" /> Preferences &amp; History...
-                  </button>
-                )}
+              <div className="absolute left-0 top-full mt-0.5 w-68 bg-[#F4F4F4] border border-[#BFBFBF] rounded-[2px] shadow-[0_8px_24px_rgba(0,0,0,0.4)] py-1 z-50">
+                <MenuItem label="Undo" shortcut="Ctrl+Z" disabled={!canUndo} onClick={() => { setOpenMenu(null); onUndo(); }} />
+                <MenuItem label="Redo" shortcut="Shift+Ctrl+Z" disabled={!canRedo} onClick={() => { setOpenMenu(null); onRedo(); }} />
+                <MenuSep />
+                <MenuItem label="Cut" shortcut="Ctrl+X" disabled={!hasSelection} onClick={() => { setOpenMenu(null); onCutSelected(); }} />
+                <MenuItem label="Copy" shortcut="Ctrl+C" disabled={!hasSelection} onClick={() => { setOpenMenu(null); onCopySelected(); }} />
+                <MenuItem label="Paste" shortcut="Ctrl+V" disabled={!canPaste} onClick={() => { setOpenMenu(null); onPaste(); }} />
+                <MenuItem label="Paste in Front" shortcut="Ctrl+F" disabled={!canPaste} onClick={() => { setOpenMenu(null); (onPasteInPlace ?? onPaste)(); }} />
+                <MenuItem label="Paste in Back" shortcut="Ctrl+B" disabled={!canPaste} onClick={() => { setOpenMenu(null); (onPasteInPlace ?? onPaste)(); }} />
+                <MenuItem label="Paste in Place" shortcut="Shift+Ctrl+V" disabled={!canPaste} onClick={() => { setOpenMenu(null); (onPasteInPlace ?? onPaste)(); }} />
+                <MenuItem label="Duplicate" shortcut="Ctrl+D" disabled={!hasSelection} onClick={() => { setOpenMenu(null); onDuplicateSelected(); }} />
+                <MenuItem label="Clear" shortcut="Del" disabled={!hasSelection} onClick={() => { setOpenMenu(null); onDeleteSelected(); }} />
+                <MenuSep />
+                <MenuItem label="Find and Replace..." onClick={() => { setOpenMenu(null); onOpenFindReplace(); }} />
+                <SubMenu label="Edit Colors">
+                  <MenuItem label="Recolor Artwork..." onClick={() => { setOpenMenu(null); onOpenRecolorModal?.(); }} />
+                  <MenuItem label="Assign / Manage ICC Profile..." onClick={() => { setOpenMenu(null); onOpenPrintSetup?.('color'); }} />
+                </SubMenu>
+                <MenuSep />
+                <MenuItem label="Print Presets..." onClick={() => { setOpenMenu(null); onOpenPrintSetup?.('setup'); }} />
+                <MenuItem label="Perspective Grid Presets..." onClick={() => { setOpenMenu(null); onOpenPerspectiveGridModal?.(); }} />
+                <MenuItem label="Color Settings..." shortcut="Shift+Ctrl+K" onClick={() => { setOpenMenu(null); onOpenPrintSetup?.('color'); }} />
+                <MenuItem label="Assign Profile..." onClick={() => { setOpenMenu(null); onOpenPrintSetup?.('color'); }} />
+                <MenuSep />
+                <MenuItem label="Keyboard Shortcuts..." shortcut="Alt+Shift+Ctrl+K" onClick={() => { setOpenMenu(null); onOpenShortcutSettings?.(); }} />
+                <SubMenu label="Preferences">
+                  <MenuItem label="General & History..." onClick={() => { setOpenMenu(null); onOpenRecoveryModal?.('history'); }} />
+                  <MenuItem label="User Interface..." onClick={() => { setOpenMenu(null); onToggleThemeMode?.(); }} />
+                  <MenuItem label="Customize Toolbar..." onClick={() => { setOpenMenu(null); onOpenToolbarSettings?.(); }} />
+                  <MenuItem label="Performance & Recovery..." onClick={() => { setOpenMenu(null); onOpenRecoveryModal?.('recovery'); }} />
+                </SubMenu>
               </div>
             )}
           </div>
@@ -779,944 +756,285 @@ export const TopBar: React.FC<TopBarProps> = ({
             <button
               type="button"
               onClick={() => setOpenMenu(openMenu === 'object' ? null : 'object')}
-              className={`px-2 py-1 rounded hover:bg-[#323232] transition-colors whitespace-nowrap shrink-0 ${
-                openMenu === 'object' ? 'bg-[#323232] text-[#FF9A00]' : ''
+              onMouseEnter={() => openMenu && openMenu !== 'workspace' && setOpenMenu('object')}
+              className={`px-2 py-1 rounded hover:bg-[#3A3A3A] transition-colors whitespace-nowrap shrink-0 ${
+                openMenu === 'object' ? 'bg-[#464646] text-white' : ''
               }`}
             >
               Object
             </button>
             {openMenu === 'object' && (
-              <div className="absolute left-0 top-full mt-1 w-68 max-h-[75vh] overflow-y-auto bg-[#2B2B2B] border border-[#454545] rounded-lg shadow-xl py-1.5 z-50">
-                <button
-                  type="button"
-                  disabled={!hasSelection}
-                  onClick={() => {
-                    setOpenMenu(null);
-                    onExpandAppearance();
-                  }}
-                  className="w-full px-3 py-1.5 text-left text-xs hover:bg-[#2F80ED] hover:text-white disabled:opacity-40"
-                >
-                  Expand... (Fill, Stroke, Teks, Simbol, Pola)
-                </button>
-                <button
-                  type="button"
-                  disabled={!hasSelection}
-                  onClick={() => {
-                    setOpenMenu(null);
-                    onExpandAppearance();
-                  }}
-                  className="w-full px-3 py-1.5 text-left text-xs hover:bg-[#2F80ED] hover:text-white disabled:opacity-40"
-                >
-                  Expand Appearance
-                </button>
-                <button
-                  type="button"
-                  disabled={!hasSelection}
-                  onClick={() => {
-                    setOpenMenu(null);
-                    onOutlineStroke();
-                  }}
-                  className="w-full px-3 py-1.5 text-left text-xs hover:bg-[#2F80ED] hover:text-white disabled:opacity-40"
-                >
-                  Outline Stroke (Garis → Bentuk)
-                </button>
-                <button
-                  type="button"
-                  disabled={!hasSelection}
-                  onClick={() => {
-                    setOpenMenu(null);
-                    onConvertToPath();
-                  }}
-                  className="w-full px-3 py-1.5 text-left text-xs hover:bg-[#2F80ED] hover:text-white disabled:opacity-40"
-                >
-                  Konversi ke Path Bezier
-                </button>
-                <button
-                  type="button"
-                  disabled={!hasSelection}
-                  onClick={() => {
-                    setOpenMenu(null);
-                    onOffsetPath(12);
-                  }}
-                  className="w-full px-3 py-1.5 text-left text-xs hover:bg-[#2F80ED] hover:text-white disabled:opacity-40"
-                >
-                  Offset Path (+12 px)
-                </button>
-                {onOpenRecolorModal && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setOpenMenu(null);
-                      onOpenRecolorModal();
-                    }}
-                    className="w-full px-3 py-1.5 text-left text-xs hover:bg-[#2F80ED] hover:text-white"
-                  >
-                    Recolor Artwork (Ganti Palet)...
-                  </button>
-                )}
-                {onCreateCompoundShape && (
-                  <button
-                    type="button"
-                    disabled={!hasSelection}
-                    onClick={() => {
-                      setOpenMenu(null);
-                      onCreateCompoundShape();
-                    }}
-                    className="w-full px-3 py-1.5 text-left text-xs hover:bg-[#2F80ED] hover:text-white disabled:opacity-40"
-                  >
-                    Buat Compound Shape (Live)
-                  </button>
-                )}
-                {onOpenGraphModal && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setOpenMenu(null);
-                      onOpenGraphModal();
-                    }}
-                    className="w-full px-3 py-1.5 text-left text-xs hover:bg-[#2F80ED] hover:text-white"
-                  >
-                    Graph Tools (Grafik Data CSV)...
-                  </button>
-                )}
-                <div className="my-1 border-t border-[#32353D]" />
-                <button
-                  type="button"
-                  disabled={!hasSelection}
-                  onClick={() => {
-                    setOpenMenu(null);
-                    onSimplifyPath();
-                  }}
-                  className="w-full px-3 py-1.5 text-left text-xs hover:bg-[#2F80ED] hover:text-white disabled:opacity-40"
-                >
-                  Simplify Path (Haluskan Titik)
-                </button>
-                <button
-                  type="button"
-                  disabled={!hasSelection}
-                  onClick={() => {
-                    setOpenMenu(null);
-                    onJoinPaths();
-                  }}
-                  className="w-full px-3 py-1.5 text-left text-xs hover:bg-[#2F80ED] hover:text-white disabled:opacity-40 flex items-center justify-between"
-                >
-                  <span>Gabung Path (Join)</span>
-                  <span className="text-[10px] opacity-60 font-mono-num">Ctrl+J</span>
-                </button>
-                <button
-                  type="button"
-                  disabled={!hasSelection}
-                  onClick={() => {
-                    setOpenMenu(null);
-                    onReversePath();
-                  }}
-                  className="w-full px-3 py-1.5 text-left text-xs hover:bg-[#2F80ED] hover:text-white disabled:opacity-40"
-                >
-                  Balik Arah Path (Reverse)
-                </button>
-                <button
-                  type="button"
-                  disabled={!hasSelection}
-                  onClick={() => {
-                    setOpenMenu(null);
-                    onToggleCloseOpenPath();
-                  }}
-                  className="w-full px-3 py-1.5 text-left text-xs hover:bg-[#2F80ED] hover:text-white disabled:opacity-40"
-                >
-                  Tutup / Buka Path
-                </button>
-                <div className="my-1 border-t border-[#32353D]" />
-                <button
-                  type="button"
-                  disabled={!canClippingMask}
-                  onClick={() => {
-                    setOpenMenu(null);
-                    onMakeCompoundPath();
-                  }}
-                  className="w-full px-3 py-1.5 text-left text-xs hover:bg-[#2F80ED] hover:text-white disabled:opacity-40 flex items-center justify-between"
-                >
-                  <span>Buat Compound Path</span>
-                  <span className="text-[10px] opacity-60 font-mono-num">Ctrl+8</span>
-                </button>
-                <button
-                  type="button"
-                  disabled={!hasCompoundPath}
-                  onClick={() => {
-                    setOpenMenu(null);
-                    onReleaseCompoundPath();
-                  }}
-                  className="w-full px-3 py-1.5 text-left text-xs hover:bg-[#2F80ED] hover:text-white disabled:opacity-40 flex items-center justify-between"
-                >
-                  <span>Lepas Compound Path</span>
-                  <span className="text-[10px] opacity-60 font-mono-num">Ctrl+Alt+8</span>
-                </button>
-                <button
-                  type="button"
-                  disabled={!canClippingMask}
-                  onClick={() => {
-                    setOpenMenu(null);
-                    onCreateBlend();
-                  }}
-                  className="w-full px-3 py-1.5 text-left text-xs hover:bg-[#2F80ED] hover:text-white disabled:opacity-40 flex items-center justify-between"
-                >
-                  <span>Buat Blend (Live)</span>
-                  <span className="text-[10px] opacity-60 font-mono-num">Ctrl+Alt+B</span>
-                </button>
-                <button
-                  type="button"
-                  disabled={!hasBlend}
-                  onClick={() => {
-                    setOpenMenu(null);
-                    onReleaseBlend();
-                  }}
-                  className="w-full px-3 py-1.5 text-left text-xs hover:bg-[#2F80ED] hover:text-white disabled:opacity-40"
-                >
-                  Lepas Blend
-                </button>
-                <div className="my-1 border-t border-[#32353D]" />
-                <button
-                  type="button"
-                  disabled={!canClippingMask}
-                  onClick={() => {
-                    setOpenMenu(null);
-                    onMakeLivePaintGroup();
-                  }}
-                  className="w-full px-3 py-1.5 text-left text-xs hover:bg-[#2F80ED] hover:text-white disabled:opacity-40"
-                >
-                  Buat Live Paint Group
-                </button>
-                <button
-                  type="button"
-                  disabled={!hasLivePaint}
-                  onClick={() => {
-                    setOpenMenu(null);
-                    onExpandLivePaintGroup();
-                  }}
-                  className="w-full px-3 py-1.5 text-left text-xs hover:bg-[#2F80ED] hover:text-white disabled:opacity-40"
-                >
-                  Expand Live Paint
-                </button>
-                <button
-                  type="button"
-                  disabled={!hasSelection}
-                  onClick={() => {
-                    setOpenMenu(null);
-                    onResetWidthProfile();
-                  }}
-                  className="w-full px-3 py-1.5 text-left text-xs hover:bg-[#2F80ED] hover:text-white disabled:opacity-40"
-                >
-                  Reset Width Profile (Uniform)
-                </button>
-                <button
-                  type="button"
-                  disabled={!hasSelection}
-                  onClick={() => {
-                    setOpenMenu(null);
-                    onDetachBrush();
-                  }}
-                  className="w-full px-3 py-1.5 text-left text-xs hover:bg-[#2F80ED] hover:text-white disabled:opacity-40"
-                >
-                  Lepas Brush ke Stroke Biasa
-                </button>
-                <div className="my-1 border-t border-[#32353D]" />
-                <button
-                  type="button"
-                  disabled={!hasSelection}
-                  onClick={() => {
-                    setOpenMenu(null);
-                    onActivateFreeTransform();
-                  }}
-                  className="w-full px-3 py-1.5 text-left text-xs hover:bg-[#2F80ED] hover:text-white disabled:opacity-40 flex items-center justify-between"
-                >
-                  <span>Free Transform & Perspektif</span>
-                  <span className="text-[10px] opacity-60 font-mono-num">E</span>
-                </button>
-                <button
-                  type="button"
-                  disabled={!hasSelection}
-                  onClick={() => {
-                    setOpenMenu(null);
-                    onApplyEnvelopePreset('arc');
-                  }}
-                  className="w-full px-3 py-1.5 text-left text-xs hover:bg-[#2F80ED] hover:text-white disabled:opacity-40"
-                >
-                  Envelope Warp: Arc
-                </button>
-                <button
-                  type="button"
-                  disabled={!hasSelection}
-                  onClick={() => {
-                    setOpenMenu(null);
-                    onMakeEnvelopeMesh();
-                  }}
-                  className="w-full px-3 py-1.5 text-left text-xs hover:bg-[#2F80ED] hover:text-white disabled:opacity-40"
-                >
-                  Envelope Mesh (Kisi 3×3)
-                </button>
-                <button
-                  type="button"
-                  disabled={!hasEnvelope}
-                  onClick={() => {
-                    setOpenMenu(null);
-                    onExpandEnvelope();
-                  }}
-                  className="w-full px-3 py-1.5 text-left text-xs hover:bg-[#2F80ED] hover:text-white disabled:opacity-40"
-                >
-                  Expand Envelope
-                </button>
-                <button
-                  type="button"
-                  disabled={!hasEnvelope}
-                  onClick={() => {
-                    setOpenMenu(null);
-                    onReleaseEnvelope();
-                  }}
-                  className="w-full px-3 py-1.5 text-left text-xs hover:bg-[#2F80ED] hover:text-white disabled:opacity-40"
-                >
-                  Release Envelope
-                </button>
-                <button
-                  type="button"
-                  disabled={!hasSelection}
-                  onClick={() => {
-                    setOpenMenu(null);
-                    onCreateGradientMesh();
-                  }}
-                  className="w-full px-3 py-1.5 text-left text-xs hover:bg-[#2F80ED] hover:text-white disabled:opacity-40 flex items-center justify-between"
-                >
-                  <span>Buat Gradient Mesh (3×3)</span>
-                  <span className="text-[10px] opacity-60 font-mono-num">Shift+U</span>
-                </button>
-                <div className="my-1 border-t border-[#32353D]" />
-                {onCreateSymbol && (
-                  <button
-                    type="button"
-                    disabled={!hasSelection}
-                    onClick={() => {
-                      setOpenMenu(null);
-                      onCreateSymbol();
-                    }}
-                    className="w-full px-3 py-1.5 text-left text-xs hover:bg-[#2F80ED] hover:text-white disabled:opacity-40 flex items-center gap-2"
-                  >
-                    <Sparkles className="w-3.5 h-3.5 text-[#FACC15]" /> Buat Symbol dari Seleksi
-                  </button>
-                )}
-                {onBreakSymbolLink && (
-                  <button
-                    type="button"
-                    disabled={!hasSymbolSelected}
-                    onClick={() => {
-                      setOpenMenu(null);
-                      onBreakSymbolLink();
-                    }}
-                    className="w-full px-3 py-1.5 text-left text-xs hover:bg-[#2F80ED] hover:text-white disabled:opacity-40"
-                  >
-                    Putus Tautan Symbol (Expand)
-                  </button>
-                )}
-                {onOpenPatternMaker && (
-                  <button
-                    type="button"
-                    disabled={!hasSelection}
-                    onClick={() => {
-                      setOpenMenu(null);
-                      onOpenPatternMaker();
-                    }}
-                    className="w-full px-3 py-1.5 text-left text-xs hover:bg-[#2F80ED] hover:text-white disabled:opacity-40"
-                  >
-                    Buat Pola Seamless (Pattern Maker)...
-                  </button>
-                )}
-                {onOpenPrintSignModal && (
-                  <>
-                    <div className="my-1 border-t border-[#32353D]" />
-                    <button
-                      type="button"
-                      disabled={!hasSelection}
-                      onClick={() => {
-                        setOpenMenu(null);
-                        onOpenPrintSignModal('cutContour');
-                      }}
-                      className="w-full px-3 py-1.5 text-left text-xs hover:bg-[#2F80ED] hover:text-white disabled:opacity-40 flex items-center gap-2"
-                    >
-                      <Scissors className="w-3.5 h-3.5 text-[#E11D48]" /> Buat CutContour (Sticker)...
-                    </button>
-                    <button
-                      type="button"
-                      disabled={!hasSelection}
-                      onClick={() => {
-                        setOpenMenu(null);
-                        onOpenPrintSignModal('nesting');
-                      }}
-                      className="w-full px-3 py-1.5 text-left text-xs hover:bg-[#2F80ED] hover:text-white disabled:opacity-40"
-                    >
-                      Step-and-Repeat &amp; Nesting...
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setOpenMenu(null);
-                        onOpenPrintSignModal('dieline');
-                      }}
-                      className="w-full px-3 py-1.5 text-left text-xs hover:bg-[#2F80ED] hover:text-white flex items-center gap-2"
-                    >
-                      <Box className="w-3.5 h-3.5 text-[#10B981]" /> Template Die-Line Kemasan...
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setOpenMenu(null);
-                        onOpenPrintSignModal('barcode');
-                      }}
-                      className="w-full px-3 py-1.5 text-left text-xs hover:bg-[#2F80ED] hover:text-white"
-                    >
-                      Buat Barcode / QR Code Vektor...
-                    </button>
-                  </>
-                )}
-                <div className="my-1 border-t border-[#32353D]" />
-                <button
-                  type="button"
-                  disabled={!hasSelection}
-                  onClick={() => {
-                    setOpenMenu(null);
-                    onFlipSelected('horizontal');
-                  }}
-                  className="w-full px-3 py-1.5 text-left text-xs hover:bg-[#2F80ED] hover:text-white disabled:opacity-40"
-                >
-                  Balik Horizontal (Flip H)
-                </button>
-                <button
-                  type="button"
-                  disabled={!hasSelection}
-                  onClick={() => {
-                    setOpenMenu(null);
-                    onFlipSelected('vertical');
-                  }}
-                  className="w-full px-3 py-1.5 text-left text-xs hover:bg-[#2F80ED] hover:text-white disabled:opacity-40"
-                >
-                  Balik Vertikal (Flip V)
-                </button>
-                {onOpenRotateModal && (
-                  <button
-                    type="button"
-                    disabled={!hasSelection}
-                    onClick={() => {
-                      setOpenMenu(null);
-                      onOpenRotateModal();
-                    }}
-                    className="w-full px-3 py-1.5 text-left text-xs hover:bg-[#2680EB] hover:text-white disabled:opacity-40 flex items-center justify-between"
-                  >
-                    <span>Rotate (Putar dengan Sudut &amp; Pivot)...</span>
-                    <span className="text-[10px] opacity-60 font-mono-num">R</span>
-                  </button>
-                )}
-                {onOpenTransformEach && (
-                  <button
-                    type="button"
-                    disabled={!hasSelection}
-                    onClick={() => {
-                      setOpenMenu(null);
-                      onOpenTransformEach();
-                    }}
-                    className="w-full px-3 py-1.5 text-left text-xs hover:bg-[#2680EB] hover:text-white disabled:opacity-40 flex items-center justify-between"
-                  >
-                    <span>Transform Each...</span>
-                    <span className="text-[10px] opacity-60 font-mono-num">Ctrl+Alt+Shift+D</span>
-                  </button>
-                )}
-                {onDistribute && (
-                  <>
-                    <button
-                      type="button"
-                      disabled={!canClippingMask}
-                      onClick={() => {
-                        setOpenMenu(null);
-                        onDistribute('space-h', false);
-                      }}
-                      className="w-full px-3 py-1.5 text-left text-xs hover:bg-[#2F80ED] hover:text-white disabled:opacity-40"
-                    >
-                      Distribusi Jarak Horizontal
-                    </button>
-                    <button
-                      type="button"
-                      disabled={!canClippingMask}
-                      onClick={() => {
-                        setOpenMenu(null);
-                        onDistribute('space-v', false);
-                      }}
-                      className="w-full px-3 py-1.5 text-left text-xs hover:bg-[#2F80ED] hover:text-white disabled:opacity-40"
-                    >
-                      Distribusi Jarak Vertikal
-                    </button>
-                  </>
-                )}
-                {onGenerateContour && (
-                  <button
-                    type="button"
-                    disabled={!hasSelection}
-                    onClick={() => {
-                      setOpenMenu(null);
-                      onGenerateContour('outward', 3, 8);
-                    }}
-                    className="w-full px-3 py-1.5 text-left text-xs hover:bg-[#2F80ED] hover:text-white disabled:opacity-40"
-                  >
-                    Buat Kontur Konsentris (3 Lapis)
-                  </button>
-                )}
-                <div className="my-1 border-t border-[#32353D]" />
-                <button
-                  type="button"
-                  disabled={!canClippingMask}
-                  onClick={() => {
-                    setOpenMenu(null);
-                    onMakeClippingMask();
-                  }}
-                  className="w-full px-3 py-1.5 text-left text-xs hover:bg-[#2F80ED] hover:text-white disabled:opacity-40 flex items-center justify-between"
-                >
-                  <span>Buat Clipping Mask</span>
-                  <span className="text-[10px] opacity-60 font-mono-num">Ctrl+7</span>
-                </button>
-                <button
-                  type="button"
-                  disabled={!hasClippingMask}
-                  onClick={() => {
-                    setOpenMenu(null);
-                    onReleaseClippingMask();
-                  }}
-                  className="w-full px-3 py-1.5 text-left text-xs hover:bg-[#2F80ED] hover:text-white disabled:opacity-40 flex items-center justify-between"
-                >
-                  <span>Lepas Clipping Mask</span>
-                  <span className="text-[10px] opacity-60 font-mono-num">Ctrl+Alt+7</span>
-                </button>
-                <div className="my-1 border-t border-[#32353D]" />
-                <button
-                  type="button"
-                  disabled={!hasSelection}
-                  onClick={() => {
-                    setOpenMenu(null);
-                    onArrange('front');
-                  }}
-                  className="w-full px-3 py-1.5 text-left text-xs hover:bg-[#2F80ED] hover:text-white disabled:opacity-40 flex items-center justify-between"
-                >
-                  <span>Paling Depan</span>
-                  <span className="text-[10px] opacity-60 font-mono-num">Ctrl+Shift+]</span>
-                </button>
-                <button
-                  type="button"
-                  disabled={!hasSelection}
-                  onClick={() => {
-                    setOpenMenu(null);
-                    onArrange('forward');
-                  }}
-                  className="w-full px-3 py-1.5 text-left text-xs hover:bg-[#2F80ED] hover:text-white disabled:opacity-40 flex items-center justify-between"
-                >
-                  <span>Majukan 1 Tingkat</span>
-                  <span className="text-[10px] opacity-60 font-mono-num">Ctrl+]</span>
-                </button>
-                <button
-                  type="button"
-                  disabled={!hasSelection}
-                  onClick={() => {
-                    setOpenMenu(null);
-                    onArrange('backward');
-                  }}
-                  className="w-full px-3 py-1.5 text-left text-xs hover:bg-[#2F80ED] hover:text-white disabled:opacity-40 flex items-center justify-between"
-                >
-                  <span>Mundurkan 1 Tingkat</span>
-                  <span className="text-[10px] opacity-60 font-mono-num">Ctrl+[</span>
-                </button>
-                <button
-                  type="button"
-                  disabled={!hasSelection}
-                  onClick={() => {
-                    setOpenMenu(null);
-                    onArrange('back');
-                  }}
-                  className="w-full px-3 py-1.5 text-left text-xs hover:bg-[#2F80ED] hover:text-white disabled:opacity-40 flex items-center justify-between"
-                >
-                  <span>Paling Belakang</span>
-                  <span className="text-[10px] opacity-60 font-mono-num">Ctrl+Shift+[</span>
-                </button>
-                <div className="my-1 border-t border-[#32353D]" />
-                <button
-                  type="button"
-                  disabled={!hasSelection}
-                  onClick={() => {
-                    setOpenMenu(null);
-                    onLockSelected();
-                  }}
-                  className="w-full px-3 py-1.5 text-left text-xs hover:bg-[#2F80ED] hover:text-white disabled:opacity-40 flex items-center justify-between"
-                >
-                  <span>Kunci Objek Terpilih</span>
-                  <span className="text-[10px] opacity-60 font-mono-num">Ctrl+2</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setOpenMenu(null);
-                    onUnlockAll();
-                  }}
-                  className="w-full px-3 py-1.5 text-left text-xs hover:bg-[#2F80ED] hover:text-white flex items-center justify-between"
-                >
-                  <span>Buka Kunci Semua</span>
-                  <span className="text-[10px] opacity-60 font-mono-num">Ctrl+Alt+2</span>
-                </button>
+              <div className="absolute left-0 top-full mt-0.5 w-64 bg-[#F4F4F4] border border-[#BFBFBF] rounded-[2px] shadow-[0_8px_24px_rgba(0,0,0,0.4)] py-1 z-50">
+                <SubMenu label="Transform">
+                  <MenuItem label="Transform Again" shortcut="Ctrl+D" disabled={!hasSelection} onClick={() => { setOpenMenu(null); onDuplicateSelected(); }} />
+                  <MenuItem label="Move..." shortcut="Ctrl+Shift+M" disabled={!hasSelection} onClick={() => { setOpenMenu(null); onOpenTransformDialog?.('move'); }} />
+                  <MenuItem label="Rotate..." shortcut="R" disabled={!hasSelection} onClick={() => { setOpenMenu(null); onOpenRotateModal?.(); }} />
+                  <MenuItem label="Reflect..." shortcut="O" disabled={!hasSelection} onClick={() => { setOpenMenu(null); onOpenTransformDialog?.('reflect'); }} />
+                  <MenuItem label="Scale..." shortcut="S" disabled={!hasSelection} onClick={() => { setOpenMenu(null); onOpenTransformDialog?.('scale'); }} />
+                  <MenuItem label="Shear..." disabled={!hasSelection} onClick={() => { setOpenMenu(null); onOpenTransformDialog?.('shear'); }} />
+                  <MenuSep />
+                  <MenuItem label="Flip Horizontal" disabled={!hasSelection} onClick={() => { setOpenMenu(null); onFlipSelected('horizontal'); }} />
+                  <MenuItem label="Flip Vertical" disabled={!hasSelection} onClick={() => { setOpenMenu(null); onFlipSelected('vertical'); }} />
+                  <MenuItem label="Transform Each..." shortcut="Alt+Shift+Ctrl+D" disabled={!hasSelection} onClick={() => { setOpenMenu(null); onOpenTransformEach?.(); }} />
+                </SubMenu>
+                <SubMenu label="Arrange">
+                  <MenuItem label="Bring to Front" shortcut="Shift+Ctrl+]" disabled={!hasSelection} onClick={() => { setOpenMenu(null); onArrange('front'); }} />
+                  <MenuItem label="Bring Forward" shortcut="Ctrl+]" disabled={!hasSelection} onClick={() => { setOpenMenu(null); onArrange('forward'); }} />
+                  <MenuItem label="Send Backward" shortcut="Ctrl+[" disabled={!hasSelection} onClick={() => { setOpenMenu(null); onArrange('backward'); }} />
+                  <MenuItem label="Send to Back" shortcut="Shift+Ctrl+[" disabled={!hasSelection} onClick={() => { setOpenMenu(null); onArrange('back'); }} />
+                </SubMenu>
+                <SubMenu label="Align">
+                  <MenuItem label="Horizontal Align Left" disabled={!hasSelection} onClick={() => { setOpenMenu(null); onAlignSelected?.('left'); }} />
+                  <MenuItem label="Horizontal Align Center" disabled={!hasSelection} onClick={() => { setOpenMenu(null); onAlignSelected?.('center'); }} />
+                  <MenuItem label="Horizontal Align Right" disabled={!hasSelection} onClick={() => { setOpenMenu(null); onAlignSelected?.('right'); }} />
+                  <MenuSep />
+                  <MenuItem label="Vertical Align Top" disabled={!hasSelection} onClick={() => { setOpenMenu(null); onAlignSelected?.('top'); }} />
+                  <MenuItem label="Vertical Align Center" disabled={!hasSelection} onClick={() => { setOpenMenu(null); onAlignSelected?.('middle'); }} />
+                  <MenuItem label="Vertical Align Bottom" disabled={!hasSelection} onClick={() => { setOpenMenu(null); onAlignSelected?.('bottom'); }} />
+                  <MenuSep />
+                  <MenuItem label="Distribute Horizontal" disabled={!canClippingMask} onClick={() => { setOpenMenu(null); onDistribute?.('space-h', false); }} />
+                  <MenuItem label="Distribute Vertical" disabled={!canClippingMask} onClick={() => { setOpenMenu(null); onDistribute?.('space-v', false); }} />
+                </SubMenu>
+                <MenuSep />
+                <MenuItem label="Group" shortcut="Ctrl+G" disabled={!canClippingMask} onClick={() => { setOpenMenu(null); onGroupSelected?.(); }} />
+                <MenuItem label="Ungroup" shortcut="Shift+Ctrl+G" disabled={!hasSelection} onClick={() => { setOpenMenu(null); onUngroupSelected?.(); }} />
+                <SubMenu label="Lock">
+                  <MenuItem label="Selection" shortcut="Ctrl+2" disabled={!hasSelection} onClick={() => { setOpenMenu(null); onLockSelected(); }} />
+                  <MenuItem label="Unlock All" shortcut="Alt+Ctrl+2" onClick={() => { setOpenMenu(null); onUnlockAll(); }} />
+                </SubMenu>
+                <SubMenu label="Hide">
+                  <MenuItem label="Selection" shortcut="Ctrl+3" disabled={!hasSelection} onClick={() => { setOpenMenu(null); onHideSelected?.(); }} />
+                  <MenuItem label="Show All" shortcut="Alt+Ctrl+3" onClick={() => { setOpenMenu(null); onShowAll?.(); }} />
+                </SubMenu>
+                <MenuSep />
+                <MenuItem label="Expand..." disabled={!hasSelection} onClick={() => { setOpenMenu(null); onExpandAppearance(); }} />
+                <MenuItem label="Expand Appearance" disabled={!hasSelection} onClick={() => { setOpenMenu(null); onExpandAppearance(); }} />
+                <MenuItem label="Create Gradient Mesh..." shortcut="Shift+U" disabled={!hasSelection} onClick={() => { setOpenMenu(null); onCreateGradientMesh(); }} />
+                <MenuItem label="Flatten Transparency..." disabled={!hasSelection} onClick={() => { setOpenMenu(null); onExpandAppearance(); }} />
+                <MenuSep />
+                <MenuItem label="Create CutContour (Print/Cut)..." disabled={!hasSelection} onClick={() => { setOpenMenu(null); onOpenPrintSignModal?.('cutContour'); }} />
+                <MenuItem label="Create Trim / Crop Marks" disabled={!hasSelection} onClick={() => { setOpenMenu(null); onGenerateContour?.('outward', 3, 8); }} />
+                <MenuSep />
+                <SubMenu label="Path">
+                  <MenuItem label="Join" shortcut="Ctrl+J" disabled={!hasSelection} onClick={() => { setOpenMenu(null); onJoinPaths(); }} />
+                  <MenuItem label="Outline Stroke" disabled={!hasSelection} onClick={() => { setOpenMenu(null); onOutlineStroke(); }} />
+                  <MenuItem label="Offset Path (+12 px)" disabled={!hasSelection} onClick={() => { setOpenMenu(null); onOffsetPath(12); }} />
+                  <MenuItem label="Simplify..." disabled={!hasSelection} onClick={() => { setOpenMenu(null); onSimplifyPath(); }} />
+                  <MenuItem label="Reverse Path Direction" disabled={!hasSelection} onClick={() => { setOpenMenu(null); onReversePath(); }} />
+                  <MenuItem label="Close / Open Path" disabled={!hasSelection} onClick={() => { setOpenMenu(null); onToggleCloseOpenPath(); }} />
+                  <MenuSep />
+                  <MenuItem label="Reset Width Profile" disabled={!hasSelection} onClick={() => { setOpenMenu(null); onResetWidthProfile(); }} />
+                  <MenuItem label="Detach Brush Stroke" disabled={!hasSelection} onClick={() => { setOpenMenu(null); onDetachBrush(); }} />
+                </SubMenu>
+                <SubMenu label="Shape">
+                  <MenuItem label="Convert to Bezier Path" disabled={!hasSelection} onClick={() => { setOpenMenu(null); onConvertToPath(); }} />
+                  <MenuItem label="Make Compound Shape (Live)" disabled={!hasSelection} onClick={() => { setOpenMenu(null); onCreateCompoundShape?.(); }} />
+                </SubMenu>
+                <SubMenu label="Pattern">
+                  <MenuItem label="Make..." disabled={!hasSelection} onClick={() => { setOpenMenu(null); onOpenPatternMaker?.(); }} />
+                </SubMenu>
+                <SubMenu label="Blend">
+                  <MenuItem label="Make" shortcut="Alt+Ctrl+B" disabled={!canClippingMask} onClick={() => { setOpenMenu(null); onCreateBlend(); }} />
+                  <MenuItem label="Release" disabled={!hasBlend} onClick={() => { setOpenMenu(null); onReleaseBlend(); }} />
+                </SubMenu>
+                <SubMenu label="Envelope Distort">
+                  <MenuItem label="Make with Warp (Arc)..." disabled={!hasSelection} onClick={() => { setOpenMenu(null); onApplyEnvelopePreset('arc'); }} />
+                  <MenuItem label="Make with Mesh (3×3)..." disabled={!hasSelection} onClick={() => { setOpenMenu(null); onMakeEnvelopeMesh(); }} />
+                  <MenuItem label="Expand" disabled={!hasEnvelope} onClick={() => { setOpenMenu(null); onExpandEnvelope(); }} />
+                  <MenuItem label="Release" disabled={!hasEnvelope} onClick={() => { setOpenMenu(null); onReleaseEnvelope(); }} />
+                </SubMenu>
+                <SubMenu label="Perspective">
+                  <MenuItem label="Perspective Grid Settings..." onClick={() => { setOpenMenu(null); onOpenPerspectiveGridModal?.(); }} />
+                </SubMenu>
+                <SubMenu label="Live Paint">
+                  <MenuItem label="Make" disabled={!canClippingMask} onClick={() => { setOpenMenu(null); onMakeLivePaintGroup(); }} />
+                  <MenuItem label="Expand" disabled={!hasLivePaint} onClick={() => { setOpenMenu(null); onExpandLivePaintGroup(); }} />
+                </SubMenu>
+                <SubMenu label="Image Trace">
+                  <MenuItem label="Make and Expand..." onClick={() => { setOpenMenu(null); onOpenImageTrace?.(); }} />
+                </SubMenu>
+                <MenuSep />
+                <SubMenu label="Clipping Mask">
+                  <MenuItem label="Make" shortcut="Ctrl+7" disabled={!canClippingMask} onClick={() => { setOpenMenu(null); onMakeClippingMask(); }} />
+                  <MenuItem label="Release" shortcut="Alt+Ctrl+7" disabled={!hasClippingMask} onClick={() => { setOpenMenu(null); onReleaseClippingMask(); }} />
+                </SubMenu>
+                <SubMenu label="Compound Path">
+                  <MenuItem label="Make" shortcut="Ctrl+8" disabled={!canClippingMask} onClick={() => { setOpenMenu(null); onMakeCompoundPath(); }} />
+                  <MenuItem label="Release" shortcut="Alt+Shift+Ctrl+8" disabled={!hasCompoundPath} onClick={() => { setOpenMenu(null); onReleaseCompoundPath(); }} />
+                </SubMenu>
+                <SubMenu label="Artboards">
+                  <MenuItem label="New Artboard" onClick={() => { setOpenMenu(null); onAddArtboard?.(); }} />
+                  <MenuItem label="Artboard Tool" shortcut="Shift+O" onClick={() => { setOpenMenu(null); onSelectTool('artboard'); }} />
+                </SubMenu>
+                <SubMenu label="Graph">
+                  <MenuItem label="Graph Tools (Column / Pie / Line)..." onClick={() => { setOpenMenu(null); onOpenGraphModal?.(); }} />
+                </SubMenu>
+                <MenuSep />
+                <MenuItem label="Collect For Export" onClick={() => { setOpenMenu(null); onOpenExportModal(); }} />
               </div>
             )}
           </div>
 
-          {/* Type Menu (Adobe Illustrator parity) */}
+          {/* Type Menu */}
           <div className="relative">
             <button
               type="button"
               onClick={() => setOpenMenu(openMenu === 'type' ? null : 'type')}
-              className={`px-2 py-1 rounded hover:bg-[#323232] transition-colors whitespace-nowrap shrink-0 ${
-                openMenu === 'type' ? 'bg-[#323232] text-[#FF9A00]' : ''
+              onMouseEnter={() => openMenu && openMenu !== 'workspace' && setOpenMenu('type')}
+              className={`px-2 py-1 rounded hover:bg-[#3A3A3A] transition-colors whitespace-nowrap shrink-0 ${
+                openMenu === 'type' ? 'bg-[#464646] text-white' : ''
               }`}
             >
               Type
             </button>
             {openMenu === 'type' && (
-              <div className="absolute left-0 top-full mt-1 w-64 bg-[#2B2B2B] border border-[#454545] rounded-lg shadow-xl py-1.5 z-50">
-                <button
-                  type="button"
-                  onClick={() => {
-                    setOpenMenu(null);
-                    onSelectTool('text');
-                  }}
-                  className="w-full px-3 py-1.5 text-left text-xs hover:bg-[#2F80ED] hover:text-white flex items-center justify-between"
-                >
-                  <span className="flex items-center gap-2">
-                    <Type className="w-3.5 h-3.5" /> Type Tool (Point)
-                  </span>
-                  <span className="text-[10px] opacity-60 font-mono-num">T</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setOpenMenu(null);
-                    onSelectTool('areaType');
-                  }}
-                  className="w-full px-3 py-1.5 text-left text-xs hover:bg-[#2F80ED] hover:text-white flex items-center justify-between"
-                >
-                  <span>Area Type Tool (Paragraf)</span>
-                  <span className="text-[10px] opacity-60 font-mono-num">Area</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setOpenMenu(null);
-                    onSelectTool('typeOnPath');
-                  }}
-                  className="w-full px-3 py-1.5 text-left text-xs hover:bg-[#2F80ED] hover:text-white flex items-center justify-between"
-                >
-                  <span>Type on a Path Tool</span>
-                  <span className="text-[10px] opacity-60 font-mono-num">Shift+T</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setOpenMenu(null);
-                    onSelectTool('verticalType');
-                  }}
-                  className="w-full px-3 py-1.5 text-left text-xs hover:bg-[#2F80ED] hover:text-white flex items-center justify-between"
-                >
-                  <span>Vertical Type Tool</span>
-                  <span className="text-[10px] opacity-60 font-mono-num">Shift+I</span>
-                </button>
-                <div className="my-1 border-t border-[#32353D]" />
-                <button
-                  type="button"
-                  disabled={!hasTextSelected}
-                  onClick={() => {
-                    setOpenMenu(null);
-                    onConvertTextToOutlines();
-                  }}
-                  className="w-full px-3 py-1.5 text-left text-xs hover:bg-[#2F80ED] hover:text-white disabled:opacity-40 flex items-center justify-between"
-                >
-                  <span>Create Outlines (Teks → Kurva)</span>
-                  <span className="text-[10px] opacity-60 font-mono-num">Ctrl+Shift+O</span>
-                </button>
-                {onOpenGlyphsModal && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setOpenMenu(null);
-                      onOpenGlyphsModal();
-                    }}
-                    className="w-full px-3 py-1.5 text-left text-xs hover:bg-[#2F80ED] hover:text-white flex items-center justify-between"
-                  >
-                    <span>Glyphs (Simbol &amp; Karakter)...</span>
-                    <span className="text-[10px] opacity-60 font-mono-num">Alt+Shift+F11</span>
-                  </button>
-                )}
-                <div className="my-1 border-t border-[#32353D]" />
-                <button
-                  type="button"
-                  onClick={() => {
-                    setOpenMenu(null);
-                    onOpenFindReplace();
-                  }}
-                  className="w-full px-3 py-1.5 text-left text-xs hover:bg-[#2F80ED] hover:text-white flex items-center justify-between"
-                >
-                  <span>Find and Replace...</span>
-                  <span className="text-[10px] opacity-60 font-mono-num">Ctrl+F</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setOpenMenu(null);
-                    onOpenFontManager();
-                  }}
-                  className="w-full px-3 py-1.5 text-left text-xs hover:bg-[#2F80ED] hover:text-white flex items-center justify-between"
-                >
-                  <span>Find / Manage Fonts...</span>
-                  <span className="text-[10px] opacity-60 font-mono-num">Font</span>
-                </button>
+              <div className="absolute left-0 top-full mt-0.5 w-60 bg-[#F4F4F4] border border-[#BFBFBF] rounded-[2px] shadow-[0_8px_24px_rgba(0,0,0,0.4)] py-1 z-50">
+                <MenuItem label="More from Font Manager..." onClick={() => { setOpenMenu(null); onOpenFontManager(); }} />
+                <SubMenu label="Font">
+                  <MenuItem label="Open Font Family & Browser..." onClick={() => { setOpenMenu(null); onOpenFontManager(); }} />
+                  {recentFontFamilies.map((fam) => (
+                    <MenuItem key={fam} label={fam} onClick={() => { setOpenMenu(null); onChangeTextCharacter?.({ fontFamily: fam }); }} />
+                  ))}
+                </SubMenu>
+                <SubMenu label="Recent Fonts">
+                  {recentFontFamilies.length > 0 ? (
+                    recentFontFamilies.map((fam) => (
+                      <MenuItem key={fam} label={fam} onClick={() => { setOpenMenu(null); onChangeTextCharacter?.({ fontFamily: fam }); }} />
+                    ))
+                  ) : (
+                    <MenuItem label="No Recent Fonts" disabled />
+                  )}
+                </SubMenu>
+                <SubMenu label="Size">
+                  {ILLUSTRATOR_FONT_SIZE_PRESETS.slice(0, 11).map((sz) => (
+                    <MenuItem
+                      key={sz}
+                      label={`${sz} pt`}
+                      checked={Math.round(activeFontSize) === sz}
+                      onClick={() => { setOpenMenu(null); onChangeTextCharacter?.({ fontSize: sz }); }}
+                    />
+                  ))}
+                </SubMenu>
+                <MenuSep />
+                <MenuItem label="Glyphs" onClick={() => { setOpenMenu(null); onOpenGlyphsModal?.(); }} />
+                <MenuSep />
+                <MenuItem label="Type Tool (Point)" shortcut="T" onClick={() => { setOpenMenu(null); onSelectTool('text'); }} />
+                <MenuItem label="Area Type Tool" onClick={() => { setOpenMenu(null); onSelectTool('areaType'); }} />
+                <SubMenu label="Type on a Path">
+                  <MenuItem label="Type on a Path Tool" shortcut="Shift+T" onClick={() => { setOpenMenu(null); onSelectTool('typeOnPath'); }} />
+                </SubMenu>
+                <MenuSep />
+                <MenuItem label="Find and Replace..." onClick={() => { setOpenMenu(null); onOpenFindReplace(); }} />
+                <MenuItem label="Find Font..." onClick={() => { setOpenMenu(null); onOpenFontManager(); }} />
+                <SubMenu label="Change Case">
+                  <MenuItem label="UPPERCASE" disabled={!hasTextSelected} onClick={() => { setOpenMenu(null); onChangeTextCase?.('upper'); }} />
+                  <MenuItem label="lowercase" disabled={!hasTextSelected} onClick={() => { setOpenMenu(null); onChangeTextCase?.('lower'); }} />
+                  <MenuItem label="Title Case" disabled={!hasTextSelected} onClick={() => { setOpenMenu(null); onChangeTextCase?.('title'); }} />
+                  <MenuItem label="Sentence case" disabled={!hasTextSelected} onClick={() => { setOpenMenu(null); onChangeTextCase?.('sentence'); }} />
+                </SubMenu>
+                <MenuItem label="Create Outlines" shortcut="Shift+Ctrl+O" disabled={!hasTextSelected} onClick={() => { setOpenMenu(null); onConvertTextToOutlines(); }} />
+                <MenuSep />
+                <SubMenu label="Type Orientation">
+                  <MenuItem label="Horizontal" onClick={() => { setOpenMenu(null); onSetTextOrientation?.(false); }} />
+                  <MenuItem label="Vertical" shortcut="Shift+I" onClick={() => { setOpenMenu(null); onSetTextOrientation?.(true); }} />
+                </SubMenu>
               </div>
             )}
           </div>
 
-          {/* Select Menu (Adobe Illustrator parity) */}
+          {/* Select Menu */}
           <div className="relative">
             <button
               type="button"
               onClick={() => setOpenMenu(openMenu === 'select' ? null : 'select')}
-              className={`px-2 py-1 rounded hover:bg-[#323232] transition-colors whitespace-nowrap shrink-0 ${
-                openMenu === 'select' ? 'bg-[#323232] text-[#FF9A00]' : ''
+              onMouseEnter={() => openMenu && openMenu !== 'workspace' && setOpenMenu('select')}
+              className={`px-2 py-1 rounded hover:bg-[#3A3A3A] transition-colors whitespace-nowrap shrink-0 ${
+                openMenu === 'select' ? 'bg-[#464646] text-white' : ''
               }`}
             >
               Select
             </button>
             {openMenu === 'select' && (
-              <div className="absolute left-0 top-full mt-1 w-60 bg-[#2B2B2B] border border-[#454545] rounded-lg shadow-xl py-1.5 z-50">
-                <button
-                  type="button"
-                  onClick={() => {
-                    setOpenMenu(null);
-                    onSelectAll();
-                  }}
-                  className="w-full px-3 py-1.5 text-left text-xs hover:bg-[#2F80ED] hover:text-white flex items-center justify-between"
-                >
-                  <span>All</span>
-                  <span className="text-[10px] opacity-60 font-mono-num">Ctrl+A</span>
-                </button>
-                <button
-                  type="button"
-                  disabled={!hasSelection}
-                  onClick={() => {
-                    setOpenMenu(null);
-                    onDeselectAll?.();
-                  }}
-                  className="w-full px-3 py-1.5 text-left text-xs hover:bg-[#2680EB] hover:text-white disabled:opacity-40 flex items-center justify-between"
-                >
-                  <span>Deselect</span>
-                  <span className="text-[10px] opacity-60 font-mono-num">Ctrl+Shift+A</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setOpenMenu(null);
-                    onInvertSelection?.();
-                  }}
-                  className="w-full px-3 py-1.5 text-left text-xs hover:bg-[#2680EB] hover:text-white"
-                >
-                  Inverse
-                </button>
-                <div className="my-1 border-t border-[#32353D]" />
-                <div className="px-3 py-1 text-[10px] text-[#9CA3AF] uppercase tracking-wider">
-                  Same
-                </div>
-                <button
-                  type="button"
-                  disabled={!hasSelection}
-                  onClick={() => {
-                    setOpenMenu(null);
-                    onSelectSameFill?.();
-                  }}
-                  className="w-full px-3 py-1.5 text-left text-xs hover:bg-[#2680EB] hover:text-white disabled:opacity-40"
-                >
-                  Same ▸ Fill Color
-                </button>
-                <button
-                  type="button"
-                  disabled={!hasSelection}
-                  onClick={() => {
-                    setOpenMenu(null);
-                    onSelectSameStroke?.();
-                  }}
-                  className="w-full px-3 py-1.5 text-left text-xs hover:bg-[#2680EB] hover:text-white disabled:opacity-40"
-                >
-                  Same ▸ Stroke Color
-                </button>
-                <div className="my-1 border-t border-[#32353D]" />
-                <div className="px-3 py-1 text-[10px] text-[#9CA3AF] uppercase tracking-wider">
-                  Object
-                </div>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setOpenMenu(null);
-                    onSelectAllText?.();
-                  }}
-                  className="w-full px-3 py-1.5 text-left text-xs hover:bg-[#2680EB] hover:text-white"
-                >
-                  Object ▸ All Text Objects
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setOpenMenu(null);
-                    onSelectTool('magicWand');
-                  }}
-                  className="w-full px-3 py-1.5 text-left text-xs hover:bg-[#2680EB] hover:text-white flex items-center justify-between"
-                >
-                  <span>Magic Wand Tool</span>
-                  <span className="text-[10px] opacity-60 font-mono-num">Y</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setOpenMenu(null);
-                    onSelectTool('lasso');
-                  }}
-                  className="w-full px-3 py-1.5 text-left text-xs hover:bg-[#2680EB] hover:text-white flex items-center justify-between"
-                >
-                  <span>Lasso Tool</span>
-                  <span className="text-[10px] opacity-60 font-mono-num">Q</span>
-                </button>
+              <div className="absolute left-0 top-full mt-0.5 w-56 bg-[#F4F4F4] border border-[#BFBFBF] rounded-[2px] shadow-[0_8px_24px_rgba(0,0,0,0.4)] py-1 z-50">
+                <MenuItem label="All" shortcut="Ctrl+A" onClick={() => { setOpenMenu(null); onSelectAll(); }} />
+                <MenuItem label="Deselect" shortcut="Shift+Ctrl+A" disabled={!hasSelection} onClick={() => { setOpenMenu(null); onDeselectAll?.(); }} />
+                <MenuItem label="Inverse" onClick={() => { setOpenMenu(null); onInvertSelection?.(); }} />
+                <MenuSep />
+                <SubMenu label="Same" disabled={!hasSelection}>
+                  <MenuItem label="Fill Color" onClick={() => { setOpenMenu(null); onSelectSameFill?.(); }} />
+                  <MenuItem label="Stroke Color" onClick={() => { setOpenMenu(null); onSelectSameStroke?.(); }} />
+                </SubMenu>
+                <SubMenu label="Object">
+                  <MenuItem label="All Text Objects" onClick={() => { setOpenMenu(null); onSelectAllText?.(); }} />
+                </SubMenu>
+                <MenuSep />
+                <MenuItem label="Magic Wand Tool" shortcut="Y" onClick={() => { setOpenMenu(null); onSelectTool('magicWand'); }} />
+                <MenuItem label="Lasso Tool" shortcut="Q" onClick={() => { setOpenMenu(null); onSelectTool('lasso'); }} />
               </div>
             )}
           </div>
 
-          {/* Effect Menu (Adobe Illustrator parity) */}
+          {/* Effect Menu */}
           <div className="relative">
             <button
               type="button"
               onClick={() => setOpenMenu(openMenu === 'effect' ? null : 'effect')}
-              className={`px-2 py-1 rounded hover:bg-[#323232] transition-colors whitespace-nowrap shrink-0 ${
-                openMenu === 'effect' ? 'bg-[#323232] text-[#FF9A00]' : ''
+              onMouseEnter={() => openMenu && openMenu !== 'workspace' && setOpenMenu('effect')}
+              className={`px-2 py-1 rounded hover:bg-[#3A3A3A] transition-colors whitespace-nowrap shrink-0 ${
+                openMenu === 'effect' ? 'bg-[#464646] text-white' : ''
               }`}
             >
               Effect
             </button>
             {openMenu === 'effect' && (
-              <div className="absolute left-0 top-full mt-1 w-64 bg-[#2B2B2B] border border-[#454545] rounded-lg shadow-xl py-1.5 z-50">
-                <div className="px-3 py-1 text-[10px] text-[#9CA3AF] uppercase tracking-wider">
-                  Stylize &amp; Blur
-                </div>
-                <button
-                  type="button"
-                  disabled={!hasSelection}
-                  onClick={() => {
-                    setOpenMenu(null);
-                    onQuickDropShadow?.();
-                  }}
-                  className="w-full px-3 py-1.5 text-left text-xs hover:bg-[#2F80ED] hover:text-white disabled:opacity-40"
-                >
-                  Stylize ▸ Drop Shadow
-                </button>
-                <button
-                  type="button"
-                  disabled={!hasSelection}
-                  onClick={() => {
-                    setOpenMenu(null);
-                    onQuickGaussianBlur?.();
-                  }}
-                  className="w-full px-3 py-1.5 text-left text-xs hover:bg-[#2F80ED] hover:text-white disabled:opacity-40"
-                >
-                  Blur ▸ Gaussian Blur
-                </button>
-                <button
-                  type="button"
-                  disabled={!hasSelection}
-                  onClick={() => {
-                    setOpenMenu(null);
-                    onClearEffects?.();
-                  }}
-                  className="w-full px-3 py-1.5 text-left text-xs hover:bg-red-600 hover:text-white disabled:opacity-40"
-                >
-                  Clear Effects
-                </button>
-                <div className="my-1 border-t border-[#32353D]" />
-                <div className="px-3 py-1 text-[10px] text-[#9CA3AF] uppercase tracking-wider">
-                  Warp &amp; Distort
-                </div>
-                {(['arc', 'arch', 'bulge', 'wave', 'flag'] as WarpPresetId[]).map((wp) => (
-                  <button
-                    key={wp}
-                    type="button"
-                    disabled={!hasSelection}
-                    onClick={() => {
-                      setOpenMenu(null);
-                      onApplyEnvelopePreset(wp);
-                    }}
-                    className="w-full px-3 py-1 text-left text-xs hover:bg-[#2F80ED] hover:text-white disabled:opacity-40 capitalize"
-                  >
-                    Warp ▸ {wp}
-                  </button>
-                ))}
-                <button
-                  type="button"
-                  onClick={() => {
-                    setOpenMenu(null);
-                    onSelectTool('liquify');
-                  }}
-                  className="w-full px-3 py-1.5 text-left text-xs hover:bg-[#2F80ED] hover:text-white flex items-center justify-between"
-                >
-                  <span>Distort &amp; Transform ▸ Liquify Tool</span>
-                  <span className="text-[10px] opacity-60 font-mono-num">Shift+R</span>
-                </button>
-                {(onToggleLiveRepeater || onToggle3DExtrude) && (
-                  <>
-                    <div className="my-1 border-t border-[#32353D]" />
-                    <div className="px-3 py-1 text-[10px] text-[#9CA3AF] uppercase tracking-wider">
-                      3D &amp; Repeater
-                    </div>
-                    {onToggle3DExtrude && (
-                      <button
-                        type="button"
-                        disabled={!hasSelection}
-                        onClick={() => {
-                          setOpenMenu(null);
-                          onToggle3DExtrude();
-                        }}
-                        className="w-full px-3 py-1.5 text-left text-xs hover:bg-[#2F80ED] hover:text-white disabled:opacity-40"
-                      >
-                        3D and Materials ▸ Extrude &amp; Bevel
-                      </button>
-                    )}
-                    {onToggleLiveRepeater && (
-                      <button
-                        type="button"
-                        disabled={!hasSelection}
-                        onClick={() => {
-                          setOpenMenu(null);
-                          onToggleLiveRepeater();
-                        }}
-                        className="w-full px-3 py-1.5 text-left text-xs hover:bg-[#2F80ED] hover:text-white disabled:opacity-40"
-                      >
-                        Repeat ▸ Radial / Grid / Mirror
-                      </button>
-                    )}
-                  </>
-                )}
-                {onOpenPrintSetup && (
-                  <>
-                    <div className="my-1 border-t border-[#32353D]" />
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setOpenMenu(null);
-                        onOpenPrintSetup('setup');
-                      }}
-                      className="w-full px-3 py-1.5 text-left text-xs hover:bg-[#2F80ED] hover:text-white"
-                    >
-                      Document Raster Effects Settings...
-                    </button>
-                  </>
-                )}
+              <div className="absolute left-0 top-full mt-0.5 w-60 bg-[#F4F4F4] border border-[#BFBFBF] rounded-[2px] shadow-[0_8px_24px_rgba(0,0,0,0.4)] py-1 z-50">
+                <MenuItem label="Apply Last Effect" shortcut="Shift+Ctrl+E" disabled={!hasSelection} onClick={() => { setOpenMenu(null); onQuickDropShadow?.(); }} />
+                <MenuItem label="Clear All Effects" disabled={!hasSelection} onClick={() => { setOpenMenu(null); onClearEffects?.(); }} />
+                <MenuSep />
+                <MenuItem label="Document Raster Effects Settings..." onClick={() => { setOpenMenu(null); onOpenPrintSetup?.('setup'); }} />
+                <MenuSep />
+                <MenuHeader label="Illustrator Effects" />
+                <SubMenu label="3D" disabled={!hasSelection}>
+                  <MenuItem label="Extrude & Bevel..." onClick={() => { setOpenMenu(null); onToggle3DExtrude?.(); }} />
+                </SubMenu>
+                <SubMenu label="Convert to Shape" disabled={!hasSelection}>
+                  <MenuItem label="Convert to Bezier Path" onClick={() => { setOpenMenu(null); onConvertToPath(); }} />
+                </SubMenu>
+                <MenuItem label="Crop Marks" disabled={!hasSelection} onClick={() => { setOpenMenu(null); onGenerateContour?.('outward', 3, 8); }} />
+                <SubMenu label="Distort & Transform">
+                  <MenuItem label="Free Distort / Free Transform" shortcut="E" onClick={() => { setOpenMenu(null); onActivateFreeTransform(); }} />
+                  <MenuItem label="Liquify / Warp Brush" shortcut="Shift+R" onClick={() => { setOpenMenu(null); onSelectTool('liquify'); }} />
+                  <MenuItem label="Transform Each..." shortcut="Alt+Shift+Ctrl+D" disabled={!hasSelection} onClick={() => { setOpenMenu(null); onOpenTransformEach?.(); }} />
+                  <MenuItem label="Repeat (Radial / Grid / Mirror)" disabled={!hasSelection} onClick={() => { setOpenMenu(null); onToggleLiveRepeater?.(); }} />
+                </SubMenu>
+                <SubMenu label="Path" disabled={!hasSelection}>
+                  <MenuItem label="Offset Path (+12 px)" onClick={() => { setOpenMenu(null); onOffsetPath(12); }} />
+                  <MenuItem label="Outline Stroke" onClick={() => { setOpenMenu(null); onOutlineStroke(); }} />
+                </SubMenu>
+                <SubMenu label="Pathfinder" disabled={!canClippingMask}>
+                  <MenuItem label="Add / Unite" onClick={() => { setOpenMenu(null); onQuickPathfinder?.('unite'); }} />
+                  <MenuItem label="Minus Front" onClick={() => { setOpenMenu(null); onQuickPathfinder?.('minus'); }} />
+                  <MenuItem label="Intersect" onClick={() => { setOpenMenu(null); onQuickPathfinder?.('intersect'); }} />
+                  <MenuItem label="Exclude" onClick={() => { setOpenMenu(null); onQuickPathfinder?.('exclude'); }} />
+                  <MenuItem label="Divide" onClick={() => { setOpenMenu(null); onQuickPathfinder?.('divide'); }} />
+                </SubMenu>
+                <SubMenu label="Stylize" disabled={!hasSelection}>
+                  <MenuItem label="Drop Shadow..." onClick={() => { setOpenMenu(null); onQuickDropShadow?.(); }} />
+                </SubMenu>
+                <SubMenu label="Warp" disabled={!hasSelection}>
+                  {(['arc', 'arch', 'bulge', 'wave', 'flag'] as WarpPresetId[]).map((wp) => (
+                    <MenuItem
+                      key={wp}
+                      label={wp.charAt(0).toUpperCase() + wp.slice(1)}
+                      onClick={() => { setOpenMenu(null); onApplyEnvelopePreset(wp); }}
+                    />
+                  ))}
+                </SubMenu>
+                <MenuSep />
+                <MenuHeader label="Photoshop Effects" />
+                <SubMenu label="Blur" disabled={!hasSelection}>
+                  <MenuItem label="Gaussian Blur..." onClick={() => { setOpenMenu(null); onQuickGaussianBlur?.(); }} />
+                </SubMenu>
               </div>
             )}
           </div>
@@ -1726,243 +1044,56 @@ export const TopBar: React.FC<TopBarProps> = ({
             <button
               type="button"
               onClick={() => setOpenMenu(openMenu === 'view' ? null : 'view')}
-              className={`px-2 py-1 rounded hover:bg-[#323232] transition-colors whitespace-nowrap shrink-0 ${
-                openMenu === 'view' ? 'bg-[#323232] text-[#FF9A00]' : ''
+              onMouseEnter={() => openMenu && openMenu !== 'workspace' && setOpenMenu('view')}
+              className={`px-2 py-1 rounded hover:bg-[#3A3A3A] transition-colors whitespace-nowrap shrink-0 ${
+                openMenu === 'view' ? 'bg-[#464646] text-white' : ''
               }`}
             >
               View
             </button>
             {openMenu === 'view' && (
-              <div className="absolute left-0 top-full mt-1 w-60 bg-[#2B2B2B] border border-[#454545] rounded-lg shadow-xl py-1.5 z-50">
-                <button
-                  type="button"
-                  onClick={() => {
-                    setOpenMenu(null);
-                    onFitArtboard();
-                  }}
-                  className="w-full px-3 py-1.5 text-left text-xs hover:bg-[#2F80ED] hover:text-white flex items-center justify-between"
-                >
-                  <span className="flex items-center gap-2">
-                    <Maximize2 className="w-3.5 h-3.5" /> Sesuaikan Layar
-                  </span>
-                  <span className="text-[10px] opacity-60 font-mono-num">Ctrl+0</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setOpenMenu(null);
-                    onToggleOutline();
-                  }}
-                  className="w-full px-3 py-1.5 text-left text-xs hover:bg-[#2F80ED] hover:text-white flex items-center justify-between"
-                >
-                  <span>Mode Outline Wireframe</span>
-                  <span className="text-[11px]">{outlineMode ? 'Aktif' : 'Mati'}</span>
-                </button>
-                {onTogglePixelPreview && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setOpenMenu(null);
-                      onTogglePixelPreview();
-                    }}
-                    className="w-full px-3 py-1.5 text-left text-xs hover:bg-[#2F80ED] hover:text-white flex items-center justify-between"
-                  >
-                    <span>Pixel Preview (Ctrl+Alt+P)</span>
-                    <span className="text-[11px]">{pixelPreview ? 'Aktif' : 'Mati'}</span>
-                  </button>
-                )}
-                {onTogglePresentationMode && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setOpenMenu(null);
-                      onTogglePresentationMode();
-                    }}
-                    className="w-full px-3 py-1.5 text-left text-xs hover:bg-[#2F80ED] hover:text-white flex items-center justify-between"
-                  >
-                    <span>Mode Presentasi (Shift+F)</span>
-                    <span className="text-[11px]">{presentationMode ? 'Aktif' : 'Mati'}</span>
-                  </button>
-                )}
-                <div className="my-1 border-t border-[#32353D]" />
-                <button
-                  type="button"
-                  onClick={() => {
-                    setOpenMenu(null);
-                    onToggleGrid();
-                  }}
-                  className="w-full px-3 py-1.5 text-left text-xs hover:bg-[#2F80ED] hover:text-white flex items-center justify-between"
-                >
-                  <span className="flex items-center gap-2">
-                    <Grid3X3 className="w-3.5 h-3.5" /> Tampilkan Grid
-                  </span>
-                  <span className="text-[11px]">{showGrid ? 'Aktif' : 'Mati'}</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setOpenMenu(null);
-                    onToggleSnap();
-                  }}
-                  className="w-full px-3 py-1.5 text-left text-xs hover:bg-[#2F80ED] hover:text-white flex items-center justify-between"
-                >
-                  <span className="flex items-center gap-2">
-                    <Magnet className="w-3.5 h-3.5" /> Snap ke Grid
-                  </span>
-                  <span className="text-[11px]">{snapToGrid ? 'Aktif' : 'Mati'}</span>
-                </button>
-                {onToggleSnapToPixel && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setOpenMenu(null);
-                      onToggleSnapToPixel();
-                    }}
-                    className="w-full px-3 py-1.5 text-left text-xs hover:bg-[#2F80ED] hover:text-white flex items-center justify-between"
-                  >
-                    <span>Snap ke Pixel</span>
-                    <span className="text-[11px]">{snapToPixel ? 'Aktif' : 'Mati'}</span>
-                  </button>
-                )}
-                {onToggleSnapToPoint && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setOpenMenu(null);
-                      onToggleSnapToPoint();
-                    }}
-                    className="w-full px-3 py-1.5 text-left text-xs hover:bg-[#2F80ED] hover:text-white flex items-center justify-between"
-                  >
-                    <span>Snap ke Titik (Point)</span>
-                    <span className="text-[11px]">{snapToPoint ? 'Aktif' : 'Mati'}</span>
-                  </button>
-                )}
-                <button
-                  type="button"
-                  onClick={() => {
-                    setOpenMenu(null);
-                    onToggleRulers();
-                  }}
-                  className="w-full px-3 py-1.5 text-left text-xs hover:bg-[#2F80ED] hover:text-white flex items-center justify-between"
-                >
-                  <span className="flex items-center gap-2">
-                    <Ruler className="w-3.5 h-3.5" /> Tampilkan Penggaris
-                  </span>
-                  <span className="text-[11px]">{showRulers ? 'Aktif' : 'Mati'}</span>
-                </button>
-                <div className="my-1 border-t border-[#32353D]" />
-                <button
-                  type="button"
-                  onClick={() => {
-                    setOpenMenu(null);
-                    onToggleGuides();
-                  }}
-                  className="w-full px-3 py-1.5 text-left text-xs hover:bg-[#2F80ED] hover:text-white flex items-center justify-between"
-                >
-                  <span>Tampilkan Guides (Ctrl+;)</span>
-                  <span className="text-[11px]">{showGuides ? 'Aktif' : 'Mati'}</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setOpenMenu(null);
-                    onToggleGuidesLocked();
-                  }}
-                  className="w-full px-3 py-1.5 text-left text-xs hover:bg-[#2F80ED] hover:text-white flex items-center justify-between"
-                >
-                  <span>Kunci Guides</span>
-                  <span className="text-[11px]">{guidesLocked ? 'Terkunci' : 'Bebas'}</span>
-                </button>
-                <button
-                  type="button"
-                  disabled={!hasGuides}
-                  onClick={() => {
-                    setOpenMenu(null);
-                    onClearGuides();
-                  }}
-                  className="w-full px-3 py-1.5 text-left text-xs hover:bg-red-600 hover:text-white disabled:opacity-40"
-                >
-                  Hapus Semua Guides
-                </button>
-                <div className="my-1 border-t border-[#32353D]" />
-                {onToggleSoftProofing && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setOpenMenu(null);
-                      onToggleSoftProofing();
-                    }}
-                    className="w-full px-3 py-1.5 text-left text-xs hover:bg-[#2F80ED] hover:text-white flex items-center justify-between"
-                  >
-                    <span>Soft Proofing (Ctrl+Alt+Y)</span>
-                    <span className="text-[11px]">{softProofing ? 'Aktif' : 'Mati'}</span>
-                  </button>
-                )}
-                {onToggleOverprintPreview && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setOpenMenu(null);
-                      onToggleOverprintPreview();
-                    }}
-                    className="w-full px-3 py-1.5 text-left text-xs hover:bg-[#2F80ED] hover:text-white flex items-center justify-between"
-                  >
-                    <span>Overprint Preview</span>
-                    <span className="text-[11px]">{overprintPreview ? 'Aktif' : 'Mati'}</span>
-                  </button>
-                )}
-                {onToggleSeparations && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setOpenMenu(null);
-                      onToggleSeparations();
-                    }}
-                    className="w-full px-3 py-1.5 text-left text-xs hover:bg-[#2F80ED] hover:text-white flex items-center justify-between"
-                  >
-                    <span>Separations Preview</span>
-                    <span className="text-[11px]">{separationsEnabled ? 'Aktif' : 'Mati'}</span>
-                  </button>
-                )}
-                {onTogglePrintMarks && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setOpenMenu(null);
-                      onTogglePrintMarks();
-                    }}
-                    className="w-full px-3 py-1.5 text-left text-xs hover:bg-[#2F80ED] hover:text-white flex items-center justify-between"
-                  >
-                    <span>Bleed &amp; Crop Marks</span>
-                    <span className="text-[11px]">{showPrintMarks ? 'Aktif' : 'Mati'}</span>
-                  </button>
-                )}
-                <div className="my-1 border-t border-[#32353D]" />
-                {onOpenPerspectiveGridModal && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setOpenMenu(null);
-                      onOpenPerspectiveGridModal();
-                    }}
-                    className="w-full px-3 py-1.5 text-left text-xs hover:bg-[#2F80ED] hover:text-white"
-                  >
-                    Perspective Grid (1/2/3-Point)...
-                  </button>
-                )}
-                {onResetViewRotation && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setOpenMenu(null);
-                      onResetViewRotation();
-                    }}
-                    className="w-full px-3 py-1.5 text-left text-xs hover:bg-[#2F80ED] hover:text-white flex items-center justify-between"
-                  >
-                    <span>Reset Rotasi Kanvas (0°)</span>
-                    <span className="text-[10px] font-mono-num">{Math.round(viewRotationDeg)}°</span>
-                  </button>
-                )}
+              <div className="absolute left-0 top-full mt-0.5 w-60 bg-[#F4F4F4] border border-[#BFBFBF] rounded-[2px] shadow-[0_8px_24px_rgba(0,0,0,0.4)] py-1 z-50">
+                <MenuItem label="Outline" shortcut="Ctrl+Y" checked={outlineMode} onClick={() => { setOpenMenu(null); onToggleOutline(); }} />
+                <MenuItem label="Overprint Preview" shortcut="Alt+Shift+Ctrl+Y" checked={overprintPreview} onClick={() => { setOpenMenu(null); onToggleOverprintPreview?.(); }} />
+                <MenuItem label="Pixel Preview" shortcut="Alt+Ctrl+Y" checked={pixelPreview} onClick={() => { setOpenMenu(null); onTogglePixelPreview?.(); }} />
+                <MenuSep />
+                <MenuItem label="Presentation Mode" shortcut="Shift+F" checked={presentationMode} onClick={() => { setOpenMenu(null); onTogglePresentationMode?.(); }} />
+                <SubMenu label="Screen Mode">
+                  <MenuItem label="Normal Screen Mode" checked={!presentationMode} onClick={() => { setOpenMenu(null); if (presentationMode) onTogglePresentationMode?.(); }} />
+                  <MenuItem label="Presentation Mode" shortcut="Shift+F" checked={presentationMode} onClick={() => { setOpenMenu(null); onTogglePresentationMode?.(); }} />
+                </SubMenu>
+                <SubMenu label="Proof Setup">
+                  <MenuItem label="Document ICC Profile..." onClick={() => { setOpenMenu(null); onOpenPrintSetup?.('color'); }} />
+                </SubMenu>
+                <MenuItem label="Proof Colors" checked={softProofing} onClick={() => { setOpenMenu(null); onToggleSoftProofing?.(); }} />
+                <MenuSep />
+                <MenuItem label="Zoom In" shortcut="Ctrl++" onClick={() => { setOpenMenu(null); onZoomChange(Math.min(8, zoom * 1.25)); }} />
+                <MenuItem label="Zoom Out" shortcut="Ctrl+-" onClick={() => { setOpenMenu(null); onZoomChange(Math.max(0.1, zoom * 0.8)); }} />
+                <MenuItem label="Fit Artboard in Window" shortcut="Ctrl+0" onClick={() => { setOpenMenu(null); onFitArtboard(); }} />
+                <MenuItem label="Actual Size" shortcut="Ctrl+1" onClick={() => { setOpenMenu(null); onZoomChange(1); }} />
+                <MenuSep />
+                <MenuItem label="Show/Hide Print Tiling & Marks" checked={showPrintMarks} onClick={() => { setOpenMenu(null); onTogglePrintMarks?.(); }} />
+                <MenuItem label="Separations Preview" checked={separationsEnabled} onClick={() => { setOpenMenu(null); onToggleSeparations?.(); }} />
+                <MenuSep />
+                <MenuItem label="Smart Guides" shortcut="Ctrl+U" checked={smartGuides} onClick={() => { setOpenMenu(null); onToggleSmartGuides?.(); }} />
+                <SubMenu label="Perspective Grid">
+                  <MenuItem label="Perspective Grid Settings..." onClick={() => { setOpenMenu(null); onOpenPerspectiveGridModal?.(); }} />
+                </SubMenu>
+                <SubMenu label="Rulers">
+                  <MenuItem label={showRulers ? 'Hide Rulers' : 'Show Rulers'} shortcut="Ctrl+R" checked={showRulers} onClick={() => { setOpenMenu(null); onToggleRulers(); }} />
+                </SubMenu>
+                <SubMenu label="Guides">
+                  <MenuItem label={showGuides ? 'Hide Guides' : 'Show Guides'} shortcut="Ctrl+;" checked={showGuides} onClick={() => { setOpenMenu(null); onToggleGuides(); }} />
+                  <MenuItem label="Lock Guides" shortcut="Alt+Ctrl+;" checked={guidesLocked} onClick={() => { setOpenMenu(null); onToggleGuidesLocked(); }} />
+                  <MenuItem label="Clear Guides" disabled={!hasGuides} onClick={() => { setOpenMenu(null); onClearGuides(); }} />
+                </SubMenu>
+                <MenuSep />
+                <MenuItem label={showGrid ? 'Hide Grid' : 'Show Grid'} shortcut='Ctrl+"' checked={showGrid} onClick={() => { setOpenMenu(null); onToggleGrid(); }} />
+                <MenuItem label="Snap to Grid" shortcut='Shift+Ctrl+"' checked={snapToGrid} onClick={() => { setOpenMenu(null); onToggleSnap(); }} />
+                <MenuItem label="Snap to Pixel" checked={snapToPixel} onClick={() => { setOpenMenu(null); onToggleSnapToPixel?.(); }} />
+                <MenuItem label="Snap to Point" shortcut='Alt+Ctrl+"' checked={snapToPoint} onClick={() => { setOpenMenu(null); onToggleSnapToPoint?.(); }} />
+                <MenuSep />
+                <MenuItem label={`Reset Canvas Rotation (${Math.round(viewRotationDeg)}°)`} onClick={() => { setOpenMenu(null); onResetViewRotation?.(); }} />
               </div>
             )}
           </div>
@@ -1972,165 +1103,94 @@ export const TopBar: React.FC<TopBarProps> = ({
             <button
               type="button"
               onClick={() => setOpenMenu(openMenu === 'window' ? null : 'window')}
-              className={`px-2 py-1 rounded hover:bg-[#323232] transition-colors whitespace-nowrap shrink-0 ${
-                openMenu === 'window' ? 'bg-[#323232] text-[#FF9A00]' : ''
+              onMouseEnter={() => openMenu && openMenu !== 'workspace' && setOpenMenu('window')}
+              className={`px-2 py-1 rounded hover:bg-[#3A3A3A] transition-colors whitespace-nowrap shrink-0 ${
+                openMenu === 'window' ? 'bg-[#464646] text-white' : ''
               }`}
             >
               Window
             </button>
             {openMenu === 'window' && (
-              <div className="absolute left-0 top-full mt-1 w-64 bg-[#2B2B2B] border border-[#454545] rounded-lg shadow-xl py-1.5 z-50">
-                <div className="px-3 py-1 text-[10px] text-[#9CA3AF] uppercase tracking-wider">
-                  Preset Workspace
-                </div>
-                {WORKSPACE_PRESETS.map((wp) => (
-                  <button
-                    key={wp.id}
-                    type="button"
-                    onClick={() => {
-                      setOpenMenu(null);
-                      onApplyWorkspacePreset?.(wp.id);
-                    }}
-                    className="w-full px-3 py-1.5 text-left text-xs hover:bg-[#2F80ED] hover:text-white flex items-center justify-between"
-                  >
-                    <span>{wp.label}</span>
-                    {workspacePreset === wp.id && <span className="text-[10px] font-semibold">Aktif</span>}
-                  </button>
-                ))}
-                <div className="my-1 border-t border-[#32353D]" />
-                {onToggleControlBar && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setOpenMenu(null);
-                      onToggleControlBar();
-                    }}
-                    className="w-full px-3 py-1.5 text-left text-xs hover:bg-[#2F80ED] hover:text-white flex items-center justify-between"
-                  >
-                    <span>Control Bar</span>
-                    <span className="text-[10px] font-semibold text-[#FF9A00]">
-                      {showControlBar ? '✓ Aktif' : 'Mati'}
-                    </span>
-                  </button>
-                )}
-                <button
-                  type="button"
-                  onClick={() => {
-                    setOpenMenu(null);
-                    onToggleInspectorCollapsed?.();
-                  }}
-                  className="w-full px-3 py-1.5 text-left text-xs hover:bg-[#2F80ED] hover:text-white flex items-center justify-between"
-                >
-                  <span>{inspectorCollapsed ? 'Tampilkan Panel Inspector' : 'Sembunyikan Panel Inspector'}</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setOpenMenu(null);
-                    onFocusInspectorTab?.('properties');
-                  }}
-                  className="w-full px-3 py-1 text-left text-xs hover:bg-[#2F80ED] hover:text-white"
-                >
-                  Panel Properties
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setOpenMenu(null);
-                    onFocusInspectorTab?.('layers');
-                  }}
-                  className="w-full px-3 py-1 text-left text-xs hover:bg-[#2F80ED] hover:text-white"
-                >
-                  Panel Layers
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setOpenMenu(null);
-                    onFocusInspectorTab?.('swatches');
-                  }}
-                  className="w-full px-3 py-1 text-left text-xs hover:bg-[#2F80ED] hover:text-white"
-                >
-                  Panel Swatches &amp; Color
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setOpenMenu(null);
-                    onFocusInspectorTab?.('assets');
-                  }}
-                  className="w-full px-3 py-1 text-left text-xs hover:bg-[#2F80ED] hover:text-white"
-                >
-                  Panel Symbols, Patterns &amp; Styles
-                </button>
-                {onToggleFloatingPanel && (
-                  <>
-                    <div className="my-1 border-t border-[#32353D]" />
-                    <div className="px-3 py-1 text-[10px] text-[#9CA3AF] uppercase tracking-wider">
-                      Panel Mengambang
-                    </div>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setOpenMenu(null);
-                        onToggleFloatingPanel('appearance');
-                      }}
-                      className="w-full px-3 py-1 text-left text-xs hover:bg-[#2F80ED] hover:text-white flex items-center justify-between"
-                    >
-                      <span>Appearance</span>
-                      {floatingPanels?.appearance && <span className="text-[10px] font-semibold text-[#FF9A00]">✓</span>}
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setOpenMenu(null);
-                        onToggleFloatingPanel('history');
-                      }}
-                      className="w-full px-3 py-1 text-left text-xs hover:bg-[#2F80ED] hover:text-white flex items-center justify-between"
-                    >
-                      <span>History</span>
-                      {floatingPanels?.history && <span className="text-[10px] font-semibold text-[#FF9A00]">✓</span>}
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setOpenMenu(null);
-                        onToggleFloatingPanel('navigator');
-                      }}
-                      className="w-full px-3 py-1 text-left text-xs hover:bg-[#2F80ED] hover:text-white flex items-center justify-between"
-                    >
-                      <span>Navigator</span>
-                      {floatingPanels?.navigator && <span className="text-[10px] font-semibold text-[#FF9A00]">✓</span>}
-                    </button>
-                  </>
-                )}
-                {onOpenMacroModal && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setOpenMenu(null);
-                      onOpenMacroModal();
-                    }}
-                    className="w-full px-3 py-1 text-left text-xs hover:bg-[#2F80ED] hover:text-white"
-                  >
-                    Actions (Macro Recorder)...
-                  </button>
-                )}
-                <div className="my-1 border-t border-[#32353D]" />
-                <div className="px-3 py-1.5 space-y-1.5">
-                  <div className="flex items-center justify-between text-[11px] text-[#D1D5DB]">
+              <div className="absolute left-0 top-full mt-0.5 w-64 max-h-[82vh] overflow-y-auto bg-[#F4F4F4] border border-[#BFBFBF] rounded-[2px] shadow-[0_8px_24px_rgba(0,0,0,0.4)] py-1 z-50">
+                <MenuItem label="New Window" onClick={() => { setOpenMenu(null); onOpenNewDoc(); }} />
+                <SubMenu label="Arrange">
+                  <MenuItem label="Fit Artboard in Window" shortcut="Ctrl+0" onClick={() => { setOpenMenu(null); onFitArtboard(); }} />
+                  <MenuItem label="Reset Zoom (100%)" shortcut="Ctrl+1" onClick={() => { setOpenMenu(null); onZoomChange(1); }} />
+                </SubMenu>
+                <SubMenu label="Workspace">
+                  {WORKSPACE_PRESETS.map((wp) => (
+                    <MenuItem
+                      key={wp.id}
+                      label={wp.label}
+                      checked={workspacePreset === wp.id}
+                      onClick={() => { setOpenMenu(null); onApplyWorkspacePreset?.(wp.id); }}
+                    />
+                  ))}
+                  <MenuSep />
+                  <MenuItem label="Reset Workspace" onClick={() => { setOpenMenu(null); onResetWorkspace(); }} />
+                </SubMenu>
+                <MenuSep />
+                <MenuItem label="Control" checked={showControlBar} onClick={() => { setOpenMenu(null); onToggleControlBar?.(); }} />
+                <SubMenu label="Toolbars">
+                  <MenuItem label="Customize Left Toolbar..." onClick={() => { setOpenMenu(null); onOpenToolbarSettings?.(); }} />
+                  <MenuItem label="Keyboard Shortcuts..." onClick={() => { setOpenMenu(null); onOpenShortcutSettings?.(); }} />
+                </SubMenu>
+                <MenuSep />
+                <MenuItem label="Actions" onClick={() => { setOpenMenu(null); onOpenMacroModal?.(); }} />
+                <MenuItem label="Align" shortcut="Shift+F7" onClick={() => { setOpenMenu(null); onFocusInspectorTab?.('properties'); }} />
+                <MenuItem label="Appearance" shortcut="Shift+F6" checked={Boolean(floatingPanels?.appearance)} onClick={() => { setOpenMenu(null); onToggleFloatingPanel?.('appearance'); }} />
+                <MenuItem label="Artboards" onClick={() => { setOpenMenu(null); onFocusInspectorTab?.('properties'); }} />
+                <MenuItem label="Asset Export" onClick={() => { setOpenMenu(null); onOpenExportModal(); }} />
+                <MenuItem label="Brushes" shortcut="F5" onClick={() => { setOpenMenu(null); onSelectTool('brush'); }} />
+                <MenuItem label="Color" shortcut="F6" onClick={() => { setOpenMenu(null); onFocusInspectorTab?.('swatches'); }} />
+                <MenuItem label="Color Guide / Themes" shortcut="Shift+F3" onClick={() => { setOpenMenu(null); onFocusInspectorTab?.('swatches'); }} />
+                <MenuItem label="Gradient" shortcut="Ctrl+F9" onClick={() => { setOpenMenu(null); onSelectTool('gradient'); }} />
+                <MenuItem label="Graphic Styles" shortcut="Shift+F5" onClick={() => { setOpenMenu(null); onFocusInspectorTab?.('assets'); }} />
+                <MenuItem label="History" checked={Boolean(floatingPanels?.history)} onClick={() => { setOpenMenu(null); onToggleFloatingPanel?.('history'); }} />
+                <MenuItem label="Image Trace" onClick={() => { setOpenMenu(null); onOpenImageTrace?.(); }} />
+                <MenuItem label="Info" shortcut="Ctrl+F8" onClick={() => { setOpenMenu(null); onFocusInspectorTab?.('properties'); }} />
+                <MenuItem label="Layers" shortcut="F7" onClick={() => { setOpenMenu(null); onFocusInspectorTab?.('layers'); }} />
+                <MenuItem label="Libraries" onClick={() => { setOpenMenu(null); onFocusInspectorTab?.('assets'); }} />
+                <MenuItem label="Magic Wand" onClick={() => { setOpenMenu(null); onSelectTool('magicWand'); }} />
+                <MenuItem label="Navigator" checked={Boolean(floatingPanels?.navigator)} onClick={() => { setOpenMenu(null); onToggleFloatingPanel?.('navigator'); }} />
+                <MenuItem label="Pathfinder" shortcut="Shift+Ctrl+F9" checked={Boolean(floatingPanels?.pathfinder)} onClick={() => { setOpenMenu(null); onToggleFloatingPanel?.('pathfinder'); }} />
+                <MenuItem label="Pattern Options" onClick={() => { setOpenMenu(null); onOpenPatternMaker?.(); }} />
+                <MenuItem label="Properties" checked={!inspectorCollapsed} onClick={() => { setOpenMenu(null); onFocusInspectorTab?.('properties'); }} />
+                <MenuItem label="Separations Preview" checked={separationsEnabled} onClick={() => { setOpenMenu(null); onToggleSeparations?.(); }} />
+                <MenuItem label="Stroke" shortcut="Ctrl+F10" onClick={() => { setOpenMenu(null); onFocusInspectorTab?.('properties'); }} />
+                <MenuItem label="Swatches" onClick={() => { setOpenMenu(null); onFocusInspectorTab?.('swatches'); }} />
+                <MenuItem label="Symbols" shortcut="Shift+Ctrl+F11" onClick={() => { setOpenMenu(null); onFocusInspectorTab?.('assets'); }} />
+                <MenuItem label="Transform" shortcut="Shift+F8" onClick={() => { setOpenMenu(null); onFocusInspectorTab?.('properties'); }} />
+                <SubMenu label="Type">
+                  <MenuItem label="Character & Font Manager" shortcut="Ctrl+T" onClick={() => { setOpenMenu(null); onOpenFontManager(); }} />
+                  <MenuItem label="Glyphs" shortcut="Alt+Shift+F11" onClick={() => { setOpenMenu(null); onOpenGlyphsModal?.(); }} />
+                </SubMenu>
+                <MenuSep />
+                <SubMenu label="Brush Libraries">
+                  <MenuItem label="Artistic & Calligraphy" onClick={() => { setOpenMenu(null); onSelectTool('brush'); onFocusInspectorTab?.('properties'); }} />
+                  <MenuItem label="Pattern & Scatter Brushes" onClick={() => { setOpenMenu(null); onSelectTool('brush'); onFocusInspectorTab?.('properties'); }} />
+                </SubMenu>
+                <SubMenu label="Graphic Style Libraries">
+                  {['3D Effects', 'Artistic Effects', 'Buttons and Rollovers', 'Illuminate Styles', 'Neon Effects', 'Textures', 'Type Effects'].map((gs) => (
+                    <MenuItem key={gs} label={gs} onClick={() => { setOpenMenu(null); onFocusInspectorTab?.('assets'); }} />
+                  ))}
+                </SubMenu>
+                <SubMenu label="Swatch Libraries">
+                  <MenuItem label="Default Print & Global Swatches" onClick={() => { setOpenMenu(null); onFocusInspectorTab?.('swatches'); }} />
+                  <MenuItem label="Spot & Packaging Inks" onClick={() => { setOpenMenu(null); onFocusInspectorTab?.('swatches'); }} />
+                </SubMenu>
+                <SubMenu label="Symbol Libraries">
+                  <MenuItem label="Vector Badges & Icons" onClick={() => { setOpenMenu(null); onFocusInspectorTab?.('assets'); }} />
+                </SubMenu>
+                <MenuSep />
+                <div className="px-2 py-1 space-y-1">
+                  <div className="flex items-center justify-between text-[11px] text-[#4A4A4A] px-2">
                     <span>UI Brightness</span>
-                    <span className="text-[10px] text-[#FF9A00] font-medium">
-                      {themeMode === 'illustrator'
-                        ? 'Darkest'
-                        : themeMode === 'mediumDark'
-                          ? 'Medium Dark'
-                          : themeMode === 'dark'
-                            ? 'Dark'
-                            : 'Light'}
+                    <span className="font-semibold text-[#1A1A1A]">
+                      {themeMode === 'illustrator' ? 'Darkest' : themeMode === 'mediumDark' ? 'Medium Dark' : themeMode === 'dark' ? 'Dark' : 'Light'}
                     </span>
                   </div>
-                  <div className="grid grid-cols-4 gap-1.5">
+                  <div className="grid grid-cols-4 gap-1 px-2">
                     {(
                       [
                         { id: 'illustrator', label: 'Darkest', swatch: '#202020' },
@@ -2149,49 +1209,26 @@ export const TopBar: React.FC<TopBarProps> = ({
                           else onToggleThemeMode?.();
                           setOpenMenu(null);
                         }}
-                        className={`h-5 rounded border transition-transform ${
-                          themeMode === opt.id
-                            ? 'ring-2 ring-[#FF9A00] border-white scale-105'
-                            : 'border-[#555555] hover:border-[#9CA3AF]'
+                        className={`h-4 rounded border transition-transform ${
+                          themeMode === opt.id ? 'ring-2 ring-[#2680EB] border-[#2680EB] scale-105' : 'border-[#8E8E8E]'
                         }`}
                         style={{ backgroundColor: opt.swatch }}
                       />
                     ))}
                   </div>
                 </div>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setOpenMenu(null);
-                    onOpenShortcutSettings?.();
-                  }}
-                  className="w-full px-3 py-1.5 text-left text-xs hover:bg-[#2680EB] hover:text-white"
-                >
-                  Atur Shortcut Keyboard...
-                </button>
-                {onOpenToolbarSettings && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setOpenMenu(null);
-                      onOpenToolbarSettings();
-                    }}
-                    className="w-full px-3 py-1.5 text-left text-xs hover:bg-[#2680EB] hover:text-white"
-                  >
-                    Kustomisasi Toolbar Kiri...
-                  </button>
-                )}
-                {onOpenPluginModal && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setOpenMenu(null);
-                      onOpenPluginModal();
-                    }}
-                    className="w-full px-3 py-1.5 text-left text-xs hover:bg-[#2680EB] hover:text-white flex items-center gap-2"
-                  >
-                    <Code2 className="w-3.5 h-3.5 text-[#FF9A00]" /> Plugin &amp; Otomasi Studio...
-                  </button>
+                {documents.length > 0 && (
+                  <>
+                    <MenuSep />
+                    {documents.map((d) => (
+                      <MenuItem
+                        key={d.id}
+                        label={formatDocumentTabTitle(d.title, zoom, documentColorSpace, outlineMode, d.sourceFormat)}
+                        checked={d.id === activeDocId}
+                        onClick={() => { setOpenMenu(null); onSelectDoc?.(d.id); }}
+                      />
+                    ))}
+                  </>
                 )}
               </div>
             )}
@@ -2202,131 +1239,55 @@ export const TopBar: React.FC<TopBarProps> = ({
             <button
               type="button"
               onClick={() => setOpenMenu(openMenu === 'help' ? null : 'help')}
-              className={`px-2 py-1 rounded hover:bg-[#323232] transition-colors whitespace-nowrap shrink-0 ${
-                openMenu === 'help' ? 'bg-[#323232] text-[#FF9A00]' : ''
+              onMouseEnter={() => openMenu && openMenu !== 'workspace' && setOpenMenu('help')}
+              className={`px-2 py-1 rounded hover:bg-[#3A3A3A] transition-colors whitespace-nowrap shrink-0 ${
+                openMenu === 'help' ? 'bg-[#464646] text-white' : ''
               }`}
             >
               Help
             </button>
             {openMenu === 'help' && (
-              <div className="absolute left-0 top-full mt-1 w-64 bg-[#2B2B2B] border border-[#454545] rounded-lg shadow-xl py-1.5 z-50">
+              <div className="absolute left-0 top-full mt-0.5 w-60 bg-[#F4F4F4] border border-[#BFBFBF] rounded-[2px] shadow-[0_8px_24px_rgba(0,0,0,0.4)] py-1 z-50">
                 {onOpenAboutModal && (
                   <>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setOpenMenu(null);
-                        onOpenAboutModal();
-                      }}
-                      className="w-full px-3 py-1.5 text-left text-xs hover:bg-[#FF9A00] hover:text-[#1E1E1E] font-medium flex items-center gap-2"
-                    >
-                      <Info className="w-3.5 h-3.5 text-[#FF9A00]" /> About Naysoft Vecta...
-                    </button>
-                    <div className="my-1 border-t border-[#454545]" />
+                    <MenuItem label="About Naysoft Vecta..." onClick={() => { setOpenMenu(null); onOpenAboutModal(); }} />
+                    <MenuSep />
                   </>
                 )}
-                <button
-                  type="button"
-                  onClick={() => {
-                    setOpenMenu(null);
-                    onOpenCommandSearch?.();
-                  }}
-                  className="w-full px-3 py-1.5 text-left text-xs hover:bg-[#2F80ED] hover:text-white flex items-center justify-between"
-                >
-                  <span className="flex items-center gap-2">
-                    <Search className="w-3.5 h-3.5" /> Pencarian Perintah
-                  </span>
-                  <span className="text-[10px] opacity-60 font-mono-num">Ctrl+K</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setOpenMenu(null);
-                    onOpenShortcutSettings?.();
-                  }}
-                  className="w-full px-3 py-1.5 text-left text-xs hover:bg-[#2F80ED] hover:text-white flex items-center gap-2"
-                >
-                  <Keyboard className="w-3.5 h-3.5" /> Daftar &amp; Edit Shortcut...
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setOpenMenu(null);
-                    onOpenHelpModal?.();
-                  }}
-                  className="w-full px-3 py-1.5 text-left text-xs hover:bg-[#2F80ED] hover:text-white flex items-center gap-2"
-                >
-                  <HelpCircle className="w-3.5 h-3.5" /> Panduan Studio
-                </button>
+                <MenuItem label="Search Tools & Commands..." shortcut="Ctrl+K" onClick={() => { setOpenMenu(null); onOpenCommandSearch?.(); }} />
+                <MenuItem label="Keyboard Shortcuts..." onClick={() => { setOpenMenu(null); onOpenShortcutSettings?.(); }} />
+                <MenuItem label="Studio Help & Reference" onClick={() => { setOpenMenu(null); onOpenHelpModal?.(); }} />
                 {onStartTutorialTour && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setOpenMenu(null);
-                      onStartTutorialTour();
-                    }}
-                    className="w-full px-3 py-1.5 text-left text-xs hover:bg-[#2F80ED] hover:text-white flex items-center gap-2"
-                  >
-                    <Compass className="w-3.5 h-3.5 text-[#10B981]" /> Mulai Tur Tutorial Interaktif...
-                  </button>
+                  <MenuItem label="Interactive Workspace Tour..." onClick={() => { setOpenMenu(null); onStartTutorialTour(); }} />
                 )}
                 {onOpenShowcaseGallery && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setOpenMenu(null);
-                      onOpenShowcaseGallery();
-                    }}
-                    className="w-full px-3 py-1.5 text-left text-xs hover:bg-[#2F80ED] hover:text-white flex items-center gap-2"
-                  >
-                    <BookOpen className="w-3.5 h-3.5 text-[#FF9A00]" /> Galeri Karya Contoh (6 Proyek)...
-                  </button>
+                  <MenuItem label="Templates & Showcase Gallery..." onClick={() => { setOpenMenu(null); onOpenShowcaseGallery(); }} />
                 )}
                 {onOpenRecoveryModal && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setOpenMenu(null);
-                      onOpenRecoveryModal('benchmark');
-                    }}
-                    className="w-full px-3 py-1.5 text-left text-xs hover:bg-[#2F80ED] hover:text-white flex items-center gap-2"
-                  >
-                    <Activity className="w-3.5 h-3.5 text-[#10B981]" /> Benchmark Performa...
-                  </button>
+                  <MenuItem label="Performance Benchmark..." onClick={() => { setOpenMenu(null); onOpenRecoveryModal('benchmark'); }} />
                 )}
                 {onOpenUpdateModal && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setOpenMenu(null);
-                      onOpenUpdateModal();
-                    }}
-                    className="w-full px-3 py-1.5 text-left text-xs hover:bg-[#2F80ED] hover:text-white flex items-center justify-between gap-2"
-                  >
-                    <span className="flex items-center gap-2">
-                      <RefreshCw className="w-3.5 h-3.5 text-[#60A5FA]" /> Cek Pembaruan (GitHub)...
-                    </span>
-                    {updateAvailableVersion && (
-                      <span className="text-[10px] font-mono-num text-[#FF9A00]">
-                        v{updateAvailableVersion}
-                      </span>
-                    )}
-                  </button>
+                  <MenuItem
+                    label={updateAvailableVersion ? `Check for Updates (v${updateAvailableVersion})...` : 'Check for Updates...'}
+                    onClick={() => { setOpenMenu(null); onOpenUpdateModal(); }}
+                  />
                 )}
-                <div className="my-1 border-t border-[#32353D]" />
-                <button
-                  type="button"
-                  onClick={() => {
-                    setOpenMenu(null);
-                    onResetWorkspace();
-                  }}
-                  className="w-full px-3 py-1.5 text-left text-xs hover:bg-[#2F80ED] hover:text-white"
-                >
-                  Reset Kanvas Bawaan
-                </button>
+                <MenuSep />
+                <MenuItem label="Reset Default Document" onClick={() => { setOpenMenu(null); onResetWorkspace(); }} />
               </div>
             )}
           </div>
+
+          <div className="h-3.5 w-px bg-[#424242] mx-1" />
+          <button
+            type="button"
+            aria-label="Arrange Documents / Fit Artboard"
+            title="Fit Artboard in Window (Ctrl+0)"
+            onClick={onFitArtboard}
+            className="p-1 rounded text-[#B8B8B8] hover:text-white hover:bg-[#3A3A3A] transition-colors shrink-0"
+          >
+            <LayoutGrid className="w-3.5 h-3.5" />
+          </button>
         </nav>
       </div>
 
@@ -2365,24 +1326,23 @@ export const TopBar: React.FC<TopBarProps> = ({
         )}
       </div>
 
-      {/* Right: Workspace Switcher, Search, Undo/Redo, Zoom, Studio Tools & Export */}
+      {/* Right: Workspace Switcher, Search, & Clean Monochrome Illustrator Controls */}
       <div className="flex items-center gap-1 shrink-0">
         {onApplyWorkspacePreset && (
           <div className="relative hidden lg:block" ref={workspaceRef}>
             <button
               type="button"
               onClick={() => setOpenMenu(openMenu === 'workspace' ? null : 'workspace')}
-              title="Switch Workspace (Adobe Illustrator Preset)"
-              className="flex items-center gap-1 px-2 py-1 rounded bg-[#141518] border border-[#32353D] hover:border-[#60A5FA] text-[11px] text-[#E5E7EB] whitespace-nowrap shrink-0"
+              title="Switch Workspace"
+              className="flex items-center gap-1.5 px-2 py-0.5 rounded bg-transparent hover:bg-[#3A3A3A] border border-transparent hover:border-[#4A4A4A] text-[11px] text-[#E0E0E0] whitespace-nowrap shrink-0 transition-colors"
             >
-              <Layers className="w-3 h-3 text-[#FF9A00]" />
-              <span>{WORKSPACE_PRESETS.find((w) => w.id === workspacePreset)?.label ?? 'Esensial'}</span>
-              <ChevronDown className="w-3 h-3 opacity-60" />
+              <span>{WORKSPACE_PRESETS.find((w) => w.id === workspacePreset)?.label ?? 'Essentials'}</span>
+              <ChevronDown className="w-3 h-3 opacity-70" />
             </button>
             {openMenu === 'workspace' && (
               <div className="absolute right-0 top-full mt-1 w-56 bg-[#2B2B2B] border border-[#454545] rounded-lg shadow-xl py-1.5 z-50">
                 <div className="px-3 py-1 text-[10px] text-[#9CA3AF] uppercase tracking-wider">
-                  Workspace Presets
+                  Workspace
                 </div>
                 {WORKSPACE_PRESETS.map((wp) => (
                   <button
@@ -2396,7 +1356,7 @@ export const TopBar: React.FC<TopBarProps> = ({
                   >
                     <span>{wp.label}</span>
                     {workspacePreset === wp.id && (
-                      <span className="text-[10px] font-semibold text-[#FF9A00]">Aktif</span>
+                      <span className="text-[10px] font-semibold text-[#FF9A00]">Active</span>
                     )}
                   </button>
                 ))}
@@ -2409,24 +1369,26 @@ export const TopBar: React.FC<TopBarProps> = ({
           <button
             type="button"
             aria-label="Pencarian Perintah (Ctrl+K)"
-            title="Cari Alat & Perintah (Ctrl+K)"
+            title="Search Tools & Commands (Ctrl+K)"
             onClick={onOpenCommandSearch}
-            className="hidden xl:flex items-center gap-1.5 px-2 py-1 rounded bg-[#141518] border border-[#32353D] hover:border-[#60A5FA] text-[11px] text-[#9CA3AF] hover:text-white transition-colors shrink-0 whitespace-nowrap"
+            className="hidden xl:flex items-center gap-1.5 px-2 py-0.5 rounded bg-[#222222] border border-[#424242] hover:border-[#60A5FA] text-[11px] text-[#B0B0B0] hover:text-white transition-colors shrink-0 whitespace-nowrap min-w-[136px] justify-between"
           >
-            <Search className="w-3 h-3 shrink-0" />
-            <span className="hidden 2xl:inline">Cari...</span>
-            <kbd className="text-[9px] px-1 rounded bg-[#25272C] text-[#D1D5DB] font-mono-num">Ctrl+K</kbd>
+            <span className="flex items-center gap-1.5">
+              <Search className="w-3 h-3 shrink-0 opacity-80" />
+              <span>Search Tools...</span>
+            </span>
+            <kbd className="text-[9px] text-[#8E8E8E] font-mono-num">Ctrl+K</kbd>
           </button>
         )}
 
-        <div className="hidden sm:flex items-center gap-0.5">
+        <div className="hidden sm:flex items-center gap-0.5 ml-0.5">
           <button
             type="button"
             aria-label="Undo"
             title="Undo (Ctrl+Z)"
             disabled={!canUndo}
             onClick={onUndo}
-            className="p-1 rounded text-[#D1D5DB] hover:bg-[#323232] disabled:opacity-35 transition-colors"
+            className="p-1 rounded text-[#B8B8B8] hover:text-white hover:bg-[#3A3A3A] disabled:opacity-35 transition-colors"
           >
             <Undo2 className="w-3.5 h-3.5" />
           </button>
@@ -2436,48 +1398,44 @@ export const TopBar: React.FC<TopBarProps> = ({
             title="Redo (Ctrl+Y)"
             disabled={!canRedo}
             onClick={onRedo}
-            className="p-1 rounded text-[#D1D5DB] hover:bg-[#323232] disabled:opacity-35 transition-colors"
+            className="p-1 rounded text-[#B8B8B8] hover:text-white hover:bg-[#3A3A3A] disabled:opacity-35 transition-colors"
           >
             <Redo2 className="w-3.5 h-3.5" />
           </button>
         </div>
 
-        <div className="hidden sm:flex items-center bg-[#141518] border border-[#32353D] rounded px-1 py-0.5">
-          <button
-            type="button"
-            aria-label="Perkecil Zoom"
-            onClick={() => onZoomChange(Math.max(0.05, +(zoom / 1.25).toFixed(3)))}
-            className="p-0.5 text-[#9CA3AF] hover:text-white"
-          >
-            <ZoomOut className="w-3 h-3" />
-          </button>
-          <button
-            type="button"
-            aria-label="Reset Zoom"
-            onClick={onFitArtboard}
-            className="px-1 text-[11px] font-mono-num text-[#E5E7EB] hover:text-white min-w-[40px] text-center"
-          >
-            {Math.round(zoom * 100)}%
-          </button>
-          <button
-            type="button"
-            aria-label="Perbesar Zoom"
-            onClick={() => onZoomChange(Math.min(64, +(zoom * 1.25).toFixed(3)))}
-            className="p-0.5 text-[#9CA3AF] hover:text-white"
-          >
-            <ZoomIn className="w-3 h-3" />
-          </button>
-        </div>
+        <button
+          type="button"
+          onClick={onOpenFileModal}
+          aria-label="Buka File"
+          title="Open File (.AI, .SVG, .PDF, .EPS, .PSD)"
+          className="px-2 py-0.5 rounded bg-[#363636] hover:bg-[#444444] border border-[#4A4A4A] text-[11px] text-[#E5E5E5] flex items-center gap-1 transition-colors whitespace-nowrap shrink-0"
+        >
+          <FolderOpen className="w-3 h-3 text-[#C8C8C8]" />
+          <span className="hidden sm:inline">Open</span>
+        </button>
+
+        <button
+          type="button"
+          data-tour="export-btn"
+          onClick={onOpenExportModal}
+          aria-label="Ekspor"
+          title="Export Artwork (.AI, .SVG, .PDF, .EPS, .PNG)"
+          className="px-2 py-0.5 rounded bg-[#2680EB] hover:bg-[#1D6FE0] text-[11px] font-medium text-white flex items-center gap-1 transition-colors whitespace-nowrap shrink-0"
+        >
+          <Download className="w-3 h-3" />
+          <span>Export</span>
+        </button>
 
         {onOpenAiVectorModal && (
           <button
             type="button"
             onClick={onOpenAiVectorModal}
-            title="AI Vector Studio — Generate Ilustrasi & Ikon Vektor"
-            className="p-1.5 rounded bg-[#25272C] hover:bg-[#32353D] border border-[#3B3F4A] text-[#F3F4F6] flex items-center gap-1 text-[11px] transition-colors whitespace-nowrap shrink-0"
+            aria-label="AI Vector Studio"
+            title="AI Vector Studio — Generate Vektor & Ikon"
+            className="hidden md:flex p-1 rounded text-[#B8B8B8] hover:text-white hover:bg-[#3A3A3A] items-center transition-colors shrink-0"
           >
-            <Sparkles className="w-3.5 h-3.5 text-[#F59E0B]" />
-            <span className="hidden 2xl:inline">AI Vector</span>
+            <Sparkles className="w-3.5 h-3.5" />
           </button>
         )}
 
@@ -2488,18 +1446,18 @@ export const TopBar: React.FC<TopBarProps> = ({
             aria-label="Cloud Sync & Kolaborasi Live"
             title={
               collabConnected
-                ? `Kolaborasi Live Aktif (${collabParticipantCount} pengguna)`
+                ? `Cloud Collab Active (${collabParticipantCount})`
                 : cloudUserEmail
-                  ? `Cloud Sync (${cloudUserEmail}) & Kolaborasi`
-                  : 'Cloud Sync, Aset Bersama & Kolaborasi Live'
+                  ? `Cloud Sync (${cloudUserEmail})`
+                  : 'Cloud Sync & Live Collaboration'
             }
-            className={`p-1.5 rounded border text-[11px] font-medium flex items-center gap-1 transition-colors whitespace-nowrap shrink-0 ${
+            className={`hidden md:flex p-1 rounded items-center gap-1 transition-colors shrink-0 ${
               collabConnected
-                ? 'bg-emerald-500/15 border-emerald-500/50 text-emerald-300 hover:bg-emerald-500/25'
-                : 'bg-[#25272C] hover:bg-[#32353D] border-[#3B3F4A] text-[#F3F4F6]'
+                ? 'bg-emerald-500/20 text-emerald-300'
+                : 'text-[#B8B8B8] hover:text-white hover:bg-[#3A3A3A]'
             }`}
           >
-            <Cloud className={`w-3.5 h-3.5 ${collabConnected ? 'text-emerald-400' : 'text-[#38BDF8]'}`} />
+            <Cloud className="w-3.5 h-3.5" />
             {collabConnected && <span className="font-mono-num text-[10px]">{collabParticipantCount}</span>}
           </button>
         )}
@@ -2509,44 +1467,22 @@ export const TopBar: React.FC<TopBarProps> = ({
             type="button"
             onClick={() => onOpenPrintSetup('setup')}
             aria-label="Setup Cetak & Profil Warna ICC"
-            title="Setup Cetak, Profil Warna ICC & Preflight"
-            className="p-1.5 rounded bg-[#25272C] hover:bg-[#32353D] border border-[#3B3F4A] text-[#F3F4F6] flex items-center transition-colors shrink-0"
+            title="Document Setup, ICC Color Profile & Preflight"
+            className="hidden xl:flex p-1 rounded text-[#B8B8B8] hover:text-white hover:bg-[#3A3A3A] items-center transition-colors shrink-0"
           >
-            <Printer className="w-3.5 h-3.5 text-[#38BDF8]" />
+            <Printer className="w-3.5 h-3.5" />
           </button>
         )}
-
-        <button
-          type="button"
-          onClick={onOpenFileModal}
-          aria-label="Buka File"
-          title="Buka File (.AI, .SVG, .PDF, .EPS, .PSD)"
-          className="px-2 py-1 rounded bg-[#25272C] hover:bg-[#32353D] border border-[#3B3F4A] text-[11px] font-medium text-[#F3F4F6] flex items-center gap-1 transition-colors whitespace-nowrap shrink-0"
-        >
-          <FolderOpen className="w-3.5 h-3.5 text-[#FF9A00]" />
-          <span className="hidden sm:inline">Buka</span>
-        </button>
 
         {onOpenUpdateModal && updateAvailableVersion && (
           <button
             type="button"
             onClick={onOpenUpdateModal}
-            title={`Pembaruan v${updateAvailableVersion} tersedia di GitHub Release`}
-            className="px-2 py-1 rounded bg-[#331E0B] hover:bg-[#472B10] border border-[#FF9A00]/60 text-[11px] font-medium text-[#FBBF24] flex items-center gap-1 transition-colors whitespace-nowrap shrink-0"
+            title={`Update v${updateAvailableVersion} available`}
+            className="px-1.5 py-0.5 rounded bg-[#3A3A3A] border border-[#525252] text-[10px] text-[#E5E5E5] flex items-center gap-1 shrink-0"
           >
             <RefreshCw className="w-3 h-3" />
             <span className="font-mono-num">v{updateAvailableVersion}</span>
-          </button>
-        )}
-
-        {onOpenShowcaseGallery && (
-          <button
-            type="button"
-            onClick={onOpenShowcaseGallery}
-            title="Galeri Hasil Karya NAYSOFT VECTA"
-            className="hidden md:flex p-1.5 rounded bg-[#2B2B2B] hover:bg-[#323232] border border-[#454545] text-[#F2F2F2] items-center transition-colors shrink-0"
-          >
-            <BookOpen className="w-3.5 h-3.5 text-[#FF9A00]" />
           </button>
         )}
 
@@ -2554,22 +1490,13 @@ export const TopBar: React.FC<TopBarProps> = ({
           <button
             type="button"
             onClick={onStartTutorialTour}
-            title="Tur Tutorial Interaktif Ruang Kerja"
-            className="hidden md:flex p-1.5 rounded bg-[#2B2B2B] hover:bg-[#323232] border border-[#454545] text-[#F2F2F2] items-center transition-colors shrink-0"
+            aria-label="Tur Tutorial Interaktif Ruang Kerja"
+            title="Interactive Workspace Tour"
+            className="hidden xl:flex p-1 rounded text-[#B8B8B8] hover:text-white hover:bg-[#3A3A3A] items-center transition-colors shrink-0"
           >
-            <Compass className="w-3.5 h-3.5 text-[#10B981]" />
+            <Compass className="w-3.5 h-3.5" />
           </button>
         )}
-
-        <button
-          type="button"
-          data-tour="export-btn"
-          onClick={onOpenExportModal}
-          className="px-2.5 py-1 rounded bg-[#FF9A00] hover:bg-[#FF5A1F] text-[11px] font-semibold text-[#1E1E1E] flex items-center gap-1 transition-colors whitespace-nowrap shrink-0"
-        >
-          <Download className="w-3.5 h-3.5" />
-          <span>Ekspor</span>
-        </button>
 
         {onToggleThemeMode && (
           <button
@@ -2577,28 +1504,20 @@ export const TopBar: React.FC<TopBarProps> = ({
             aria-label="Ganti Tema Studio"
             title={
               themeMode === 'illustrator'
-                ? 'Tema Charcoal (Klik untuk Medium Dark Ai)'
+                ? 'UI Theme: Dark (Click for Medium Dark)'
                 : themeMode === 'mediumDark'
-                  ? 'Tema Medium Dark Ai (Klik untuk Gelap Pekat)'
+                  ? 'UI Theme: Medium Dark (Click for Deep Dark)'
                   : themeMode === 'dark'
-                    ? 'Tema Gelap (Klik untuk Terang)'
-                    : 'Tema Terang (Klik untuk Charcoal)'
+                    ? 'UI Theme: Deep Dark (Click for Light)'
+                    : 'UI Theme: Light (Click for Dark)'
             }
             onClick={onToggleThemeMode}
-            className="hidden md:flex p-1.5 rounded bg-[#25272C] hover:bg-[#32353D] border border-[#32353D] text-[#E5E7EB]"
+            className="hidden md:flex p-1 rounded text-[#B8B8B8] hover:text-white hover:bg-[#3A3A3A] transition-colors"
           >
             {themeMode === 'light' ? (
-              <Moon className="w-3.5 h-3.5 text-sky-400" />
+              <Moon className="w-3.5 h-3.5" />
             ) : (
-              <Sun
-                className={`w-3.5 h-3.5 ${
-                  themeMode === 'illustrator'
-                    ? 'text-[#FF9A00]'
-                    : themeMode === 'mediumDark'
-                      ? 'text-[#E5E7EB]'
-                      : 'text-amber-400'
-                }`}
-              />
+              <Sun className="w-3.5 h-3.5" />
             )}
           </button>
         )}
@@ -2607,9 +1526,9 @@ export const TopBar: React.FC<TopBarProps> = ({
           <button
             type="button"
             aria-label={inspectorCollapsed ? 'Tampilkan Panel Kanan' : 'Sembunyikan Panel Kanan'}
-            title={inspectorCollapsed ? 'Tampilkan Panel Kanan' : 'Sembunyikan Panel Kanan'}
+            title={inspectorCollapsed ? 'Expand Right Panels' : 'Collapse Right Panels'}
             onClick={onToggleInspectorCollapsed}
-            className="hidden lg:flex p-1.5 rounded bg-[#25272C] hover:bg-[#32353D] border border-[#32353D] text-[#E5E7EB]"
+            className="hidden lg:flex p-1 rounded text-[#B8B8B8] hover:text-white hover:bg-[#3A3A3A] transition-colors"
           >
             {inspectorCollapsed ? <PanelRightOpen className="w-3.5 h-3.5" /> : <PanelRightClose className="w-3.5 h-3.5" />}
           </button>

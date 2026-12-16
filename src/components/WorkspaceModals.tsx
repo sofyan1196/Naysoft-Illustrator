@@ -26,8 +26,8 @@ export interface WorkspacePresetInfo {
 export const WORKSPACE_PRESETS: WorkspacePresetInfo[] = [
   {
     id: 'esensial',
-    label: 'Esensial',
-    description: 'Layout seimbang untuk desain umum dan editing cepat',
+    label: 'Essentials',
+    description: 'Layout seimbang khas Adobe Illustrator untuk desain umum',
     defaultTab: 'properties',
     showRulers: false,
     showGrid: false,
@@ -35,8 +35,8 @@ export const WORKSPACE_PRESETS: WorkspacePresetInfo[] = [
   },
   {
     id: 'ilustrasi',
-    label: 'Ilustrasi',
-    description: 'Fokus Brush, Aset Simbol, Pattern, & Gradient Mesh',
+    label: 'Painting',
+    description: 'Fokus Brush, Swatches, Graphic Styles, & Gradient Mesh',
     defaultTab: 'assets',
     showRulers: false,
     showGrid: true,
@@ -44,8 +44,8 @@ export const WORKSPACE_PRESETS: WorkspacePresetInfo[] = [
   },
   {
     id: 'tipografi',
-    label: 'Tipografi',
-    description: 'Ruang lega untuk Font, Paragraf, Area Type & Teks di Kurva',
+    label: 'Typography',
+    description: 'Ruang lega untuk Character, Paragraph, Area Type & Type on Path',
     defaultTab: 'properties',
     showRulers: true,
     showGrid: false,
@@ -53,8 +53,8 @@ export const WORKSPACE_PRESETS: WorkspacePresetInfo[] = [
   },
   {
     id: 'percetakan',
-    label: 'Percetakan',
-    description: 'Aktifkan penggaris, Swatch CMYK/Spot & kesiapan cetak',
+    label: 'Printing & Proofing',
+    description: 'Aktifkan penggaris, Swatches CMYK/Spot & preflight cetak',
     defaultTab: 'swatches',
     showRulers: true,
     showGrid: false,
@@ -162,7 +162,7 @@ export const DEFAULT_SHORTCUTS: ShortcutEntry[] = [
   { id: 'tool_gradient', label: 'Gradient Tool', combo: 'U' },
   { id: 'tool_gradientMesh', label: 'Gradient Mesh Tool', combo: 'Shift+U' },
   { id: 'tool_eyedropper', label: 'Eyedropper Tool', combo: 'I' },
-  { id: 'tool_measure', label: 'Measure & Dimension Tool', combo: 'Shift+D' },
+  { id: 'tool_measure', label: 'Measure & Dimension Tool', combo: '' },
   { id: 'tool_symbolSprayer', label: 'Symbol Sprayer Tool', combo: 'Shift+S' },
   { id: 'tool_artboard', label: 'Artboard Tool', combo: 'Shift+O' },
   { id: 'tool_hand', label: 'Hand Tool', combo: 'H' },
@@ -183,7 +183,10 @@ export function loadCustomShortcuts(): Record<ShortcutActionId, string> {
     const parsed = JSON.parse(raw) as Record<string, string>;
     for (const def of DEFAULT_SHORTCUTS) {
       if (typeof parsed[def.id] === 'string' && parsed[def.id].trim()) {
-        map[def.id] = parsed[def.id].trim();
+        const val = parsed[def.id].trim();
+        // Shift+D is reserved for Draw Mode cycling (Normal -> Behind -> Inside) as in Illustrator
+        if (def.id === 'tool_measure' && val.toLowerCase() === 'shift+d') continue;
+        map[def.id] = val;
       }
     }
   } catch {
@@ -427,7 +430,7 @@ export const ShortcutSettingsModal: React.FC<ShortcutSettingsModalProps> = ({
                       : 'bg-[#141518] border-[#32353D] text-[#F3F4F6] hover:border-[#60A5FA]'
                   }`}
                 >
-                  {isCapturing ? 'Tekan tombol...' : shortcuts[item.id] ?? item.combo}
+                  {isCapturing ? 'Tekan tombol...' : (shortcuts[item.id] ?? item.combo) || '—'}
                 </button>
               </div>
             );
@@ -634,7 +637,7 @@ export const CUSTOMIZABLE_TOOLBAR_ITEMS: Array<{ id: ToolId; label: string; grou
   { id: 'gradient', label: 'Gradient Tool (U)', group: 'Warna & Navigasi' },
   { id: 'gradientMesh', label: 'Gradient Mesh Tool (Shift+U)', group: 'Warna & Navigasi' },
   { id: 'eyedropper', label: 'Eyedropper Tool (I)', group: 'Warna & Navigasi' },
-  { id: 'measure', label: 'Measure & Dimension Tool (Shift+D)', group: 'Warna & Navigasi' },
+  { id: 'measure', label: 'Measure & Dimension Tool', group: 'Warna & Navigasi' },
   { id: 'artboard', label: 'Artboard Tool (Shift+O)', group: 'Warna & Navigasi' },
   { id: 'hand', label: 'Hand Tool (H)', group: 'Warna & Navigasi' },
   { id: 'rotateView', label: 'Rotate View Kanvas (Shift+H)', group: 'Warna & Navigasi' },

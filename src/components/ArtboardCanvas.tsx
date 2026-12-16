@@ -252,6 +252,8 @@ interface ArtboardCanvasProps {
   rotatePivot?: { x: number; y: number } | null;
   onChangeRotatePivot?: (pivot: { x: number; y: number } | null) => void;
   onOpenRotateDialog?: (pivot?: { x: number; y: number }) => void;
+  onOpenTransformDialog?: (kind: 'move' | 'scale' | 'reflect' | 'shear', pivot?: { x: number; y: number }) => void;
+  drawInsideTargetId?: string | null;
   onCommitRotateCopy?: (
     objects: VectorObject[],
     newIds: string[],
@@ -702,6 +704,8 @@ export const ArtboardCanvas: React.FC<ArtboardCanvasProps> = ({
   rotatePivot = null,
   onChangeRotatePivot,
   onOpenRotateDialog,
+  onOpenTransformDialog,
+  drawInsideTargetId = null,
   onCommitRotateCopy,
   onCommitMoveCopy,
   onCreateTextOutlines,
@@ -4611,6 +4615,7 @@ export const ArtboardCanvas: React.FC<ArtboardCanvasProps> = ({
         : undefined;
 
     const isMaskObj = Boolean(obj.isClipMask);
+    const hideMaskPaint = isMaskObj && !obj.preserveMaskAppearance;
     const isSelected = selectedIds.includes(obj.id);
 
     const displayFillHex = obj.fill ? resolveDisplayHex(obj.fill, obj.fillSwatchId) : null;
@@ -4618,7 +4623,7 @@ export const ArtboardCanvas: React.FC<ArtboardCanvasProps> = ({
 
     const hasActivePattern = Boolean(obj.patternId && patterns.some((p) => p.id === obj.patternId));
     const fillProp =
-      outlineMode || isMaskObj
+      outlineMode || hideMaskPaint
         ? 'none'
         : hasActivePattern
         ? `url(#pat_${obj.patternId})`
@@ -4628,7 +4633,7 @@ export const ArtboardCanvas: React.FC<ArtboardCanvasProps> = ({
 
     const strokeProp = outlineMode
       ? '#E2E8F0'
-      : isMaskObj
+      : hideMaskPaint
       ? isSelected
         ? '#06B6D4'
         : 'transparent'
@@ -4637,7 +4642,7 @@ export const ArtboardCanvas: React.FC<ArtboardCanvasProps> = ({
       : displayStrokeHex ?? 'none';
     const strokeWidthProp = outlineMode
       ? 1 / zoom
-      : isMaskObj
+      : hideMaskPaint
       ? 1.25 / zoom
       : obj.stroke || obj.strokeGradient
       ? obj.strokeWidth
@@ -6743,6 +6748,39 @@ export const ArtboardCanvas: React.FC<ArtboardCanvasProps> = ({
                       strokeWidth={1.5 / zoom}
                     />
                   </g>
+                ))}
+              </g>
+            );
+          })()}
+
+          {/* Draw Inside Corner Brackets (Adobe Illustrator Indicator) */}
+          {drawInsideTargetId && (() => {
+            const container = objects.find((o) => o.id === drawInsideTargetId);
+            if (!container) return null;
+            const cb = getObjectBounds(container);
+            const pad = 7 / zoom;
+            const arm = Math.max(10 / zoom, Math.min(20 / zoom, Math.min(cb.width, cb.height) * 0.25));
+            const x1 = cb.x - pad;
+            const y1 = cb.y - pad;
+            const x2 = cb.x + cb.width + pad;
+            const y2 = cb.y + cb.height + pad;
+            const cornerPaths = [
+              `M ${x1} ${y1 + arm} V ${y1} H ${x1 + arm}`,
+              `M ${x2 - arm} ${y1} H ${x2} V ${y1 + arm}`,
+              `M ${x1} ${y2 - arm} V ${y2} H ${x1 + arm}`,
+              `M ${x2 - arm} ${y2} H ${x2} V ${y2 - arm}`,
+            ];
+            return (
+              <g data-testid="draw-inside-brackets" className="pointer-events-none">
+                {cornerPaths.map((d, i) => (
+                  <path
+                    key={i}
+                    d={d}
+                    fill="none"
+                    stroke="#FF9A00"
+                    strokeWidth={1.75 / zoom}
+                    strokeDasharray={`${3.5 / zoom} ${2.5 / zoom}`}
+                  />
                 ))}
               </g>
             );
@@ -9248,6 +9286,50 @@ export const ArtboardCanvas: React.FC<ArtboardCanvasProps> = ({
                 </button>
               )}
               <div className="my-1 border-t border-[#454545]" />
+              {onOpenTransformDialog && (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setContextMenu(null);
+                      onOpenTransformDialog('move', selectionPivot ?? undefined);
+                    }}
+                    className="w-full px-3 py-1.5 text-left hover:bg-[#2680EB] hover:text-white"
+                  >
+                    Transform → Move...
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setContextMenu(null);
+                      onOpenTransformDialog('scale', selectionPivot ?? undefined);
+                    }}
+                    className="w-full px-3 py-1.5 text-left hover:bg-[#2680EB] hover:text-white"
+                  >
+                    Transform → Scale...
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setContextMenu(null);
+                      onOpenTransformDialog('reflect', selectionPivot ?? undefined);
+                    }}
+                    className="w-full px-3 py-1.5 text-left hover:bg-[#2680EB] hover:text-white"
+                  >
+                    Transform → Reflect...
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setContextMenu(null);
+                      onOpenTransformDialog('shear', selectionPivot ?? undefined);
+                    }}
+                    className="w-full px-3 py-1.5 text-left hover:bg-[#2680EB] hover:text-white"
+                  >
+                    Transform → Shear...
+                  </button>
+                </>
+              )}
               {onOpenRotateDialog && (
                 <button
                   type="button"
@@ -9398,43 +9480,57 @@ export const ArtboardCanvas: React.FC<ArtboardCanvasProps> = ({
 
       {isolatedGroupId && (() => {
         const ancestors = getGroupAncestors(groups, isolatedGroupId);
+        const parentGroupId = ancestors.length > 1 ? ancestors[ancestors.length - 2].id : null;
         return (
           <div
+            role="region"
+            aria-label="Bar Mode Isolasi Grup"
             onMouseDown={(e) => e.stopPropagation()}
-            className="absolute top-7 left-1/2 -translate-x-1/2 z-40 bg-[#1C1D21]/95 border border-[#FF9A00]/60 rounded-lg px-3 py-1.5 text-xs text-[#F3F4F6] shadow-xl flex items-center gap-2 whitespace-nowrap"
+            className={`absolute ${showRulers ? 'top-[18px] left-[18px]' : 'top-0 left-0'} right-0 z-40 h-7 bg-[#2B2B2B] border-b border-[#FF9A00]/75 px-3 text-[11px] text-[#F2F2F2] shadow-md flex items-center justify-between gap-2 whitespace-nowrap`}
           >
+            <div className="flex items-center gap-1.5 min-w-0">
+              <button
+                type="button"
+                aria-label="Kembali Satu Tingkat Isolasi"
+                title="Kembali satu tingkat isolasi"
+                onClick={() => onIsolateGroup?.(parentGroupId)}
+                className="w-5 h-5 rounded bg-[#1E1E1E] hover:bg-[#383838] border border-[#454545] flex items-center justify-center text-[#F2F2F2] transition-colors shrink-0"
+              >
+                ←
+              </button>
+              <button
+                type="button"
+                onClick={() => onIsolateGroup?.(null)}
+                className="text-[#A0A0A0] hover:text-white transition-colors"
+              >
+                Kanvas
+              </button>
+              {ancestors.map((anc, idx) => {
+                const isLast = idx === ancestors.length - 1;
+                return (
+                  <React.Fragment key={anc.id}>
+                    <span className="text-[#6B7280]">&gt;</span>
+                    <button
+                      type="button"
+                      onClick={() => onIsolateGroup?.(anc.id)}
+                      className={
+                        isLast
+                          ? 'text-[#FF9A00] font-semibold truncate'
+                          : 'text-[#D1D5DB] hover:text-white truncate'
+                      }
+                    >
+                      {anc.name}
+                    </button>
+                  </React.Fragment>
+                );
+              })}
+            </div>
             <button
               type="button"
               onClick={() => onIsolateGroup?.(null)}
-              className="text-[#9CA3AF] hover:text-white transition-colors"
+              className="px-2 py-0.5 rounded bg-[#1E1E1E] hover:bg-[#FF9A00] hover:text-[#1E1E1E] border border-[#454545] text-[10px] font-medium text-[#F2F2F2] transition-colors shrink-0"
             >
-              Kanvas
-            </button>
-            {ancestors.map((anc, idx) => {
-              const isLast = idx === ancestors.length - 1;
-              return (
-                <React.Fragment key={anc.id}>
-                  <span className="text-[#6B7280]">&gt;</span>
-                  <button
-                    type="button"
-                    onClick={() => onIsolateGroup?.(anc.id)}
-                    className={
-                      isLast
-                        ? 'text-[#FF9A00] font-semibold'
-                        : 'text-[#D1D5DB] hover:text-white'
-                    }
-                  >
-                    {anc.name}
-                  </button>
-                </React.Fragment>
-              );
-            })}
-            <button
-              type="button"
-              onClick={() => onIsolateGroup?.(null)}
-              className="ml-1 px-2 py-0.5 rounded bg-[#25272C] hover:bg-[#32353D] border border-[#3B3F4A] text-[11px] text-white"
-            >
-              Keluar (Esc)
+              Keluar Mode Isolasi (Esc)
             </button>
           </div>
         );

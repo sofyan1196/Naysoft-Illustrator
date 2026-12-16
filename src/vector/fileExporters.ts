@@ -172,7 +172,7 @@ function objectToSvgElement(
   patterns: PatternSwatch[] = [],
   threadLayout?: Map<string, ThreadedTextSlice>
 ): string {
-  if (!obj.visible || obj.isClipMask) return '';
+  if (!obj.visible || (obj.isClipMask && !obj.preserveMaskAppearance)) return '';
 
   if (obj.effects?.repeater?.enabled) {
     const instances = generateRepeaterInstances(obj, obj.effects.repeater);
@@ -1673,7 +1673,7 @@ function buildPageStream(
     streamLines.push(`%Layer: ${layer.name.replace(/[\r\n]/g, ' ')}`);
 
     for (const obj of layerObjs) {
-      if (!obj.visible || obj.isClipMask) continue;
+      if (!obj.visible || (obj.isClipMask && !obj.preserveMaskAppearance)) continue;
       streamLines.push('q');
       if (obj.overprintFill || obj.overprintStroke) {
         streamLines.push('/GSop gs');
@@ -1996,7 +1996,7 @@ export function exportToDxf(doc: VectorDocument): string {
   };
 
   for (const obj of doc.objects) {
-    if (!obj.visible || obj.isClipMask) continue;
+    if (!obj.visible || (obj.isClipMask && !obj.preserveMaskAppearance)) continue;
     const layerName = layerMap.get(obj.layerId) ?? 'Layer_1';
     const aci = hexToDxfAci(obj.stroke ?? obj.fill);
 
@@ -2174,7 +2174,7 @@ export function exportToPlt(doc: VectorDocument, options: { cutOnly?: boolean } 
 
   for (const obj of doc.objects) {
     const layer = layerMap.get(obj.layerId);
-    if (!obj.visible || (layer && !layer.visible) || obj.isClipMask) continue;
+    if (!obj.visible || (layer && !layer.visible) || (obj.isClipMask && !obj.preserveMaskAppearance)) continue;
     if (obj.type === 'image' || obj.type === 'symbol') continue;
 
     const { pen, isProductionContour } = getPltPenForObject(obj);
@@ -2297,7 +2297,7 @@ export function exportToEps(doc: VectorDocument, options: PrintExportOptions = {
 
   for (const obj of doc.objects) {
     const layer = layerMap.get(obj.layerId);
-    if (!obj.visible || (layer && !layer.visible) || obj.isClipMask) continue;
+    if (!obj.visible || (layer && !layer.visible) || (obj.isClipMask && !obj.preserveMaskAppearance)) continue;
     if (obj.type === 'image' || obj.type === 'symbol') continue;
 
     if (layer && layer.id !== currentLayerId) {

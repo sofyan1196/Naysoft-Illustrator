@@ -73,6 +73,7 @@ import {
 import { AppearancePanel } from './AppearancePanel';
 import { getGroupAncestors, getLayerDepth } from '../vector/hierarchy';
 import { computeEffectiveDpi } from '../vector/imageTrace';
+import { scaleProportionalDimensions } from '../vector/precisionTools';
 import {
   DEFAULT_SWATCHES,
   HarmonyMode,
@@ -616,6 +617,7 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
   const [draggingTab, setDraggingTab] = useState<InspectorTabId | null>(null);
   const [reorderTabsMode, setReorderTabsMode] = useState(false);
   const [collapsedSections, setCollapsedSections] = useState<Record<string, boolean>>({});
+  const [constrainProportions, setConstrainProportions] = useState<boolean>(false);
   const toggleSection = (key: string) =>
     setCollapsedSections((prev) => ({ ...prev, [key]: !prev[key] }));
   const updateTabOrder = (nextOrder: InspectorTabId[]) => {
@@ -795,7 +797,7 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
         </div>
         {reorderTabsMode && (
           <div className="flex items-center justify-between gap-1 bg-[#141518] px-2 py-1 border-t border-[#2A2D34] text-[10px]">
-            <span className="text-[#9CA3AF]">Geser Tab Aktif:</span>
+            <span className="text-[#9CA3AF]">Move Tab:</span>
             <div className="flex items-center gap-1">
               <button
                 type="button"
@@ -803,7 +805,7 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                 onClick={() => moveTab(tab, -1)}
                 className="px-1.5 py-0.5 rounded bg-[#25272C] hover:bg-[#32353D] disabled:opacity-35 text-[#E5E7EB] flex items-center"
               >
-                <ChevronLeft className="w-3 h-3" /> Kiri
+                <ChevronLeft className="w-3 h-3" /> Left
               </button>
               <button
                 type="button"
@@ -811,7 +813,7 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                 onClick={() => moveTab(tab, 1)}
                 className="px-1.5 py-0.5 rounded bg-[#25272C] hover:bg-[#32353D] disabled:opacity-35 text-[#E5E7EB] flex items-center"
               >
-                Kanan <ChevronRight className="w-3 h-3" />
+                Right <ChevronRight className="w-3 h-3" />
               </button>
             </div>
           </div>
@@ -832,7 +834,7 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                     onClick={() => setTab('assets')}
                     className="text-[10px] text-[#60A5FA] hover:underline"
                   >
-                    Buka Aset
+                    Open Libraries
                   </button>
                 </div>
                 <select
@@ -1347,14 +1349,14 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
               <div className="p-2.5 rounded-lg bg-[#141518] border border-[#FF9A00]/45 space-y-2.5">
                 <div className="flex items-center justify-between gap-1">
                   <span className="text-[11px] font-medium text-[#FF9A00] flex items-center gap-1.5">
-                    <Type className="w-3.5 h-3.5" /> Character (Default Teks)
+                    <Type className="w-3.5 h-3.5" /> Character (Default)
                   </span>
                   <button
                     type="button"
                     onClick={onOpenFontManager}
                     className="text-[10px] text-[#60A5FA] hover:text-[#93C5FD]"
                   >
-                    + Kelola Font
+                    + Font Manager
                   </button>
                 </div>
                 <FontFamilyPicker
@@ -1371,7 +1373,7 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                 <div className="grid grid-cols-2 gap-2">
                   <div>
                     <label htmlFor="default-fs" className="block text-[10px] text-[#9CA3AF] mb-0.5">
-                      Ukuran (pt)
+                      Size (pt)
                     </label>
                     <FontSizeCombo
                       id="default-fs"
@@ -1382,7 +1384,7 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                   </div>
                   <div>
                     <label htmlFor="default-fw" className="block text-[10px] text-[#9CA3AF] mb-0.5">
-                      Ketebalan
+                      Style
                     </label>
                     <select
                       id="default-fw"
@@ -1445,7 +1447,7 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                   </div>
                 </div>
                 <p className="text-[10px] text-[#9CA3AF] leading-relaxed">
-                  Klik di kanvas untuk membuat Point Type, atau seret untuk membuat Area Type.
+                  Click on canvas for Point Type, or drag to create Area Type.
                 </p>
               </div>
             )}
@@ -1612,7 +1614,7 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                       onClick={onAddArtboard}
                       className="px-2 py-1 rounded bg-[#25272C] hover:bg-[#32353D] text-[10px] text-[#E5E7EB] flex items-center gap-1"
                     >
-                      <Plus className="w-3 h-3" /> Tambah Artboard
+                      <Plus className="w-3 h-3" /> New Artboard
                     </button>
                   </div>
                   <div className="space-y-1 max-h-32 overflow-y-auto pr-0.5">
@@ -1658,7 +1660,7 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                 <div className="pt-2 border-t border-[#32353D] space-y-2.5">
                   <div>
                     <label htmlFor="ab-name" className="block text-[11px] text-[#9CA3AF] mb-1">
-                      Nama Artboard Aktif
+                      Artboard Name
                     </label>
                     <input
                       id="ab-name"
@@ -1682,7 +1684,7 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                     <div className="grid grid-cols-2 gap-2.5">
                       <div>
                         <label htmlFor="ab-x" className="block text-[11px] text-[#9CA3AF] mb-1">
-                          Posisi X
+                          X
                         </label>
                         <input
                           id="ab-x"
@@ -1699,7 +1701,7 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                       </div>
                       <div>
                         <label htmlFor="ab-y" className="block text-[11px] text-[#9CA3AF] mb-1">
-                          Posisi Y
+                          Y
                         </label>
                         <input
                           id="ab-y"
@@ -1720,7 +1722,7 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                   <div className="grid grid-cols-2 gap-2.5">
                     <div>
                       <label htmlFor="ab-w" className="block text-[11px] text-[#9CA3AF] mb-1">
-                        Lebar (px)
+                        W (px)
                       </label>
                       <input
                         id="ab-w"
@@ -1736,7 +1738,7 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                     </div>
                     <div>
                       <label htmlFor="ab-h" className="block text-[11px] text-[#9CA3AF] mb-1">
-                        Tinggi (px)
+                        H (px)
                       </label>
                       <input
                         id="ab-h"
@@ -1755,7 +1757,7 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
 
                 <div>
                   <label htmlFor="ab-bg" className="block text-[11px] text-[#9CA3AF] mb-1">
-                    Latar Belakang Artboard
+                    Artboard Background
                   </label>
                   <div className="flex items-center gap-2">
                     <input
@@ -1773,7 +1775,7 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
 
                 <div className="pt-2 border-t border-[#32353D] space-y-2">
                   <div className="flex items-center justify-between">
-                    <span className="text-[11px] font-medium text-[#9CA3AF]">Ukuran Cepat</span>
+                    <span className="text-[11px] font-medium text-[#9CA3AF]">Quick Sizes</span>
                     <button
                       type="button"
                       onClick={() =>
@@ -1785,7 +1787,7 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                       }
                       className="px-2 py-0.5 rounded bg-[#25272C] hover:bg-[#32353D] text-[10px] text-[#E5E7EB] flex items-center gap-1"
                     >
-                      <ArrowLeftRight className="w-3 h-3" /> Tukar W/H
+                      <ArrowLeftRight className="w-3 h-3" /> Swap W/H
                     </button>
                   </div>
                   <div className="grid grid-cols-2 gap-1.5">
@@ -1808,7 +1810,7 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
               <div className="space-y-4">
                 <div className="flex items-center justify-between">
                   <span className="text-xs font-semibold text-white truncate">
-                    {primary ? primary.name : `${selectedObjs.length} Objek Dipilih`}
+                    {primary ? primary.name : `${selectedObjs.length} Objects Selected`}
                   </span>
                   <div className="flex items-center gap-1">
                     <button
@@ -1841,7 +1843,7 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                       className="text-[11px] font-medium text-[#9CA3AF] hover:text-white flex items-center gap-1"
                     >
                       {collapsedSections.align ? <ChevronRight className="w-3 h-3" /> : <ChevronDown className="w-3 h-3" />}
-                      Perataan (Align)
+                      Align
                     </button>
                     <button
                       type="button"
@@ -1850,8 +1852,8 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                       className="px-1.5 py-0.5 rounded bg-[#25272C] hover:bg-[#32353D] text-[10px] text-[#D1D5DB]"
                     >
                       {alignToArtboard || selectedObjs.length <= 1
-                        ? 'Ke Artboard'
-                        : 'Ke Seleksi'}
+                        ? 'Align to Artboard'
+                        : 'Align to Selection'}
                     </button>
                   </div>
                   {!collapsedSections.align && (
@@ -2188,7 +2190,7 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                         className="text-[11px] font-medium text-[#9CA3AF] hover:text-white flex items-center gap-1"
                       >
                         {collapsedSections.transform ? <ChevronRight className="w-3 h-3" /> : <ChevronDown className="w-3 h-3" />}
-                        Transformasi
+                        Transform
                       </button>
                       <div className="flex items-center gap-1">
                         {onOpenTransformEach && (
@@ -2204,7 +2206,7 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                         <button
                           type="button"
                           aria-label="Balik Horizontal"
-                          title="Balik Horizontal (Flip H)"
+                          title="Flip Horizontal"
                           onClick={() => onFlip('horizontal')}
                           className="p-1 rounded bg-[#25272C] hover:bg-[#32353D] text-[#D1D5DB]"
                         >
@@ -2213,7 +2215,7 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                         <button
                           type="button"
                           aria-label="Balik Vertikal"
-                          title="Balik Vertikal (Flip V)"
+                          title="Flip Vertical"
                           onClick={() => onFlip('vertical')}
                           className="p-1 rounded bg-[#25272C] hover:bg-[#32353D] text-[#D1D5DB]"
                         >
@@ -2254,9 +2256,25 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                         />
                       </div>
                       <div>
-                        <label htmlFor="prop-w" className="block text-[10px] text-[#9CA3AF] mb-0.5">
-                          Lebar (W)
-                        </label>
+                        <div className="flex items-center justify-between mb-0.5">
+                          <label htmlFor="prop-w" className="text-[10px] text-[#9CA3AF]">
+                            W
+                          </label>
+                          <button
+                            type="button"
+                            aria-label="Kunci Proporsi Lebar & Tinggi (Panel)"
+                            aria-pressed={constrainProportions}
+                            title={constrainProportions ? 'Constrain Proportions: Locked' : 'Constrain Proportions'}
+                            onClick={() => setConstrainProportions((v) => !v)}
+                            className={`p-0.5 rounded transition-colors ${
+                              constrainProportions
+                                ? 'text-[#FF9A00] bg-[#FF9A00]/15'
+                                : 'text-[#6B7280] hover:text-white'
+                            }`}
+                          >
+                            {constrainProportions ? <Link2 className="w-3 h-3" /> : <Unlink className="w-3 h-3" />}
+                          </button>
+                        </div>
                         <input
                           id="prop-w"
                           type="number"
@@ -2264,8 +2282,14 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                           value={round2(primaryBounds.width)}
                           onChange={(e) => {
                             const nw = Math.max(2, Number(e.target.value));
+                            const dims = scaleProportionalDimensions(
+                              primaryBounds.width,
+                              primaryBounds.height,
+                              { width: nw },
+                              constrainProportions
+                            );
                             updateSelectedProp((o) =>
-                              scaleObjectToBounds(o, { ...primaryBounds, width: nw })
+                              scaleObjectToBounds(o, { ...primaryBounds, width: dims.width, height: dims.height })
                             );
                           }}
                           className="w-full bg-[#141518] border border-[#32353D] rounded px-2 py-1 text-xs font-mono-num text-white focus:border-[#2F80ED] focus:outline-none"
@@ -2273,7 +2297,7 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                       </div>
                       <div>
                         <label htmlFor="prop-h" className="block text-[10px] text-[#9CA3AF] mb-0.5">
-                          Tinggi (H)
+                          H
                         </label>
                         <input
                           id="prop-h"
@@ -2282,8 +2306,14 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                           value={round2(primaryBounds.height)}
                           onChange={(e) => {
                             const nh = Math.max(2, Number(e.target.value));
+                            const dims = scaleProportionalDimensions(
+                              primaryBounds.width,
+                              primaryBounds.height,
+                              { height: nh },
+                              constrainProportions
+                            );
                             updateSelectedProp((o) =>
-                              scaleObjectToBounds(o, { ...primaryBounds, height: nh })
+                              scaleObjectToBounds(o, { ...primaryBounds, width: dims.width, height: dims.height })
                             );
                           }}
                           className="w-full bg-[#141518] border border-[#32353D] rounded px-2 py-1 text-xs font-mono-num text-white focus:border-[#2F80ED] focus:outline-none"
@@ -2291,7 +2321,7 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                       </div>
                       <div>
                         <label htmlFor="prop-rot" className="block text-[10px] text-[#9CA3AF] mb-0.5">
-                          Rotasi (°)
+                          Rotate (°)
                         </label>
                         <input
                           id="prop-rot"
@@ -2305,7 +2335,7 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                       </div>
                       <div>
                         <label htmlFor="prop-op" className="block text-[10px] text-[#9CA3AF] mb-0.5">
-                          Opasitas (%)
+                          Opacity (%)
                         </label>
                         <input
                           id="prop-op"
@@ -2336,7 +2366,7 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                       className="text-[11px] font-medium text-[#9CA3AF] hover:text-white flex items-center gap-1"
                     >
                       {collapsedSections.appearance ? <ChevronRight className="w-3 h-3" /> : <ChevronDown className="w-3 h-3" />}
-                      Tampilan & Gradien
+                      Appearance &amp; Gradient
                     </button>
                     <div className="flex bg-[#141518] p-0.5 rounded border border-[#32353D] text-[10px]">
                       <button
@@ -2422,7 +2452,7 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                             }
                             className="px-2 py-1 rounded bg-[#25272C] hover:bg-[#32353D] text-[10px] text-[#D1D5DB]"
                           >
-                            {refObj?.fill ? 'Hapus' : 'Isi'}
+                            {refObj?.fill ? 'Clear' : 'Add'}
                           </button>
                         </div>
                       </div>
@@ -2913,8 +2943,8 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                           className="bg-[#141518] border border-[#32353D] rounded px-1 py-1 text-[10px] text-[#E5E7EB]"
                         >
                           <option value="solid">Solid</option>
-                          <option value="dashed">Putus</option>
-                          <option value="dotted">Titik</option>
+                          <option value="dashed">Dashed</option>
+                          <option value="dotted">Dotted</option>
                         </select>
                         <select
                           aria-label="Ujung Garis Stroke"
@@ -2954,7 +2984,7 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                       <div className="bg-[#141518] p-2 rounded border border-[#32353D] space-y-1.5">
                         <div className="flex items-center justify-between gap-1">
                           <span className="text-[10px] font-medium text-[#22D3EE] flex items-center gap-1">
-                            <MoveHorizontal className="w-3 h-3" /> Profil Lebar (Width)
+                            <MoveHorizontal className="w-3 h-3" /> Width Profile
                           </span>
                           <div className="flex items-center gap-1">
                             {refObj.widthProfile && refObj.widthProfile.length > 0 && (
@@ -3559,7 +3589,7 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                   <div className="pt-2 border-t border-[#32353D] space-y-2.5">
                     <div className="flex items-center justify-between gap-1">
                       <label htmlFor="prop-text" className="text-[11px] font-medium text-[#9CA3AF]">
-                        Tipografi (Character & Paragraph)
+                        Character &amp; Paragraph
                       </label>
                       <span className="text-[10px] px-1.5 py-0.5 rounded bg-[#25272C] text-[#93C5FD] font-medium">
                         {primary.typeMode === 'area'
@@ -3567,7 +3597,7 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                           : primary.typeMode === 'onPath'
                             ? 'Type on Path'
                             : primary.verticalText
-                              ? 'Vertikal'
+                              ? 'Vertical Type'
                               : 'Point Type'}
                       </span>
                     </div>
@@ -3582,7 +3612,7 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                             ? {
                                 ...o,
                                 text: e.target.value,
-                                name: e.target.value.split('\n')[0]?.slice(0, 24) || 'Teks',
+                                name: e.target.value.split('\n')[0]?.slice(0, 24) || 'Text',
                               }
                             : o
                         )
@@ -3608,7 +3638,7 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                               : 'bg-[#141518] border-[#32353D] text-[#9CA3AF] hover:text-white'
                           }`}
                         >
-                          Point
+                          Point Type
                         </button>
                         <button
                           type="button"
@@ -3631,7 +3661,7 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                               : 'bg-[#141518] border-[#32353D] text-[#9CA3AF] hover:text-white'
                           }`}
                         >
-                          Area Frame
+                          Area Type
                         </button>
                         <button
                           type="button"
@@ -3648,7 +3678,7 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                               : 'bg-[#141518] border-[#32353D] text-[#9CA3AF] hover:text-white'
                           }`}
                         >
-                          Vertikal
+                          Vertical
                         </button>
                       </div>
                     )}
@@ -3658,7 +3688,7 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                       <div className="grid grid-cols-2 gap-2">
                         <div>
                           <label htmlFor="prop-boxw" className="block text-[10px] text-[#9CA3AF] mb-0.5">
-                            Lebar Kotak (px)
+                            Frame Width (px)
                           </label>
                           <input
                             id="prop-boxw"
@@ -3678,7 +3708,7 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                         </div>
                         <div>
                           <label htmlFor="prop-boxh" className="block text-[10px] text-[#9CA3AF] mb-0.5">
-                            Tinggi Kotak (px)
+                            Frame Height (px)
                           </label>
                           <input
                             id="prop-boxh"
@@ -3702,13 +3732,13 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                     {/* Font Family with Illustrator-style Searchable Portal Font Picker + Font Manager Button */}
                     <div className="space-y-1">
                       <div className="flex items-center justify-between">
-                        <span className="text-[10px] text-[#9CA3AF]">Keluarga Font & Pratinjau</span>
+                        <span className="text-[10px] text-[#9CA3AF]">Font Family</span>
                         <button
                           type="button"
                           onClick={onOpenFontManager}
                           className="text-[10px] text-[#60A5FA] hover:text-[#93C5FD]"
                         >
-                          + Kelola Font
+                          + Font Manager
                         </button>
                       </div>
                       <FontFamilyPicker
@@ -3736,7 +3766,7 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                     <div className="grid grid-cols-2 gap-2">
                       <div>
                         <label htmlFor="prop-fs" className="block text-[10px] text-[#9CA3AF] mb-0.5">
-                          Ukuran (pt)
+                          Font Size (pt)
                         </label>
                         <FontSizeCombo
                           id="prop-fs"
@@ -3751,7 +3781,7 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                       </div>
                       <div>
                         <label htmlFor="prop-fw" className="block text-[10px] text-[#9CA3AF] mb-0.5">
-                          Ketebalan
+                          Font Style
                         </label>
                         <select
                           id="prop-fw"
@@ -3837,7 +3867,7 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                     <div className="grid grid-cols-3 gap-1.5">
                       <div>
                         <label htmlFor="prop-sx" className="block text-[10px] text-[#9CA3AF] mb-0.5">
-                          Skala H (%)
+                          Scale H (%)
                         </label>
                         <input
                           id="prop-sx"
@@ -3858,7 +3888,7 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                       </div>
                       <div>
                         <label htmlFor="prop-sy" className="block text-[10px] text-[#9CA3AF] mb-0.5">
-                          Skala V (%)
+                          Scale V (%)
                         </label>
                         <input
                           id="prop-sy"
@@ -3879,7 +3909,7 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                       </div>
                       <div>
                         <label htmlFor="prop-bshift" className="block text-[10px] text-[#9CA3AF] mb-0.5">
-                          Baseline
+                          Baseline Shift
                         </label>
                         <input
                           id="prop-bshift"

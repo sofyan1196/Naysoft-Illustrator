@@ -202,7 +202,9 @@ interface ToolRailProps {
   onClearActiveColor: () => void;
   hiddenTools?: ToolId[];
   onDoubleClickTool?: (tool: ToolId) => void;
-  drawMode?: 'normal' | 'behind';
+  onOpenColorPicker?: (target: 'fill' | 'stroke') => void;
+  drawMode?: 'normal' | 'behind' | 'inside';
+  drawInsideEligible?: boolean;
   onToggleDrawMode?: () => void;
   onToggleScreenMode?: () => void;
   onApplySolidColor?: () => void;
@@ -581,9 +583,8 @@ const TOOL_DEFS: Record<ToolId, ToolDef> = {
   },
   measure: {
     id: 'measure',
-    label: 'Measure & Dimension Tool (Shift+D)',
+    label: 'Measure & Dimension Tool',
     shortName: 'Measure Tool',
-    shortcut: 'Shift+D',
     hint: 'Ukur jarak, sudut, serta buat garis dimensi teknis.',
     icon: <Ruler className="w-4 h-4" />,
   },
@@ -706,7 +707,9 @@ export const ToolRail: React.FC<ToolRailProps> = ({
   onClearActiveColor,
   hiddenTools = [],
   onDoubleClickTool,
+  onOpenColorPicker,
   drawMode = 'normal',
+  drawInsideEligible = false,
   onToggleDrawMode,
   onToggleScreenMode,
   onApplySolidColor,
@@ -1090,8 +1093,9 @@ export const ToolRail: React.FC<ToolRailProps> = ({
           <button
             type="button"
             aria-label="Pilih Warna Stroke"
-            title="Warna Stroke (X)"
+            title="Warna Stroke (X) — Klik ganda untuk Color Picker"
             onClick={() => onSetColorTarget('stroke')}
+            onDoubleClick={() => onOpenColorPicker?.('stroke')}
             className={`absolute bottom-0.5 right-0.5 w-[19px] h-[19px] rounded-[2px] flex items-center justify-center overflow-hidden transition-transform ${
               activeColorTarget === 'stroke'
                 ? 'ring-2 ring-[#2680EB] z-10 scale-105'
@@ -1113,8 +1117,9 @@ export const ToolRail: React.FC<ToolRailProps> = ({
           <button
             type="button"
             aria-label="Pilih Warna Fill"
-            title="Warna Fill (X)"
+            title="Warna Fill (X) — Klik ganda untuk Color Picker"
             onClick={() => onSetColorTarget('fill')}
+            onDoubleClick={() => onOpenColorPicker?.('fill')}
             className={`absolute top-0.5 left-0.5 w-[19px] h-[19px] rounded-[2px] overflow-hidden transition-transform ${
               activeColorTarget === 'fill'
                 ? 'ring-2 ring-[#2680EB] z-10 scale-105'
@@ -1176,21 +1181,36 @@ export const ToolRail: React.FC<ToolRailProps> = ({
         >
           <button
             type="button"
-            aria-label={`Draw Mode: ${drawMode === 'behind' ? 'Draw Behind' : 'Draw Normal'}`}
+            aria-label={`Draw Mode: ${
+              drawMode === 'inside' ? 'Draw Inside' : drawMode === 'behind' ? 'Draw Behind' : 'Draw Normal'
+            }`}
             title={
-              drawMode === 'behind'
-                ? 'Draw Behind Aktif — Objek baru ditempatkan di belakang (Shift+D untuk Draw Normal)'
+              drawMode === 'inside'
+                ? 'Draw Inside Aktif — Objek baru otomatis masuk ke dalam batas bentuk wadah (Shift+D untuk keluar)'
+                : drawMode === 'behind'
+                ? drawInsideEligible
+                  ? 'Draw Behind Aktif — Klik lagi / Shift+D untuk Draw Inside (1 bentuk terseleksi)'
+                  : 'Draw Behind Aktif — Klik lagi / Shift+D untuk Draw Normal'
+                : drawInsideEligible
+                ? 'Draw Normal — Shift+D untuk Draw Behind / Draw Inside'
                 : 'Draw Normal — Klik untuk ubah ke Draw Behind (Shift+D)'
             }
             onClick={() => onToggleDrawMode?.()}
             className={`w-6 h-5 rounded-[3px] flex items-center justify-center transition-colors ${
-              drawMode === 'behind'
+              drawMode === 'inside'
+                ? 'bg-[#FF9A00]/25 text-[#FF9A00] ring-1 ring-[#FF9A00]/75'
+                : drawMode === 'behind'
                 ? 'bg-[#2680EB]/25 text-[#60A5FA] ring-1 ring-[#2680EB]/60'
                 : 'text-[#A0A0A0] hover:text-[#F2F2F2] hover:bg-[#323232]'
             }`}
           >
             <svg viewBox="0 0 16 16" className="w-3.5 h-3.5" fill="none" stroke="currentColor" strokeWidth="1.25" aria-hidden="true">
-              {drawMode === 'behind' ? (
+              {drawMode === 'inside' ? (
+                <>
+                  <rect x="2.5" y="2.5" width="11" height="11" rx="1.2" strokeDasharray="2 1.5" />
+                  <circle cx="8" cy="8" r="3.2" fill="currentColor" fillOpacity="0.45" />
+                </>
+              ) : drawMode === 'behind' ? (
                 <>
                   <rect x="6" y="6" width="7" height="7" rx="1" fill="currentColor" fillOpacity="0.3" />
                   <rect x="3" y="3" width="7" height="7" rx="1" fill="#202020" />

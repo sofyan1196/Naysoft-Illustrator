@@ -186,11 +186,14 @@ import {
   hexToCmykIcc,
   hexToGrayscalePct,
   hexToHsb,
+  hexToRgb255,
   hsbToHex,
   isOutOfGamut,
+  normalizeHex,
   parseIccProfileBytes,
   parsePaletteFile,
   recolorObjectsPalette,
+  rgb255ToHex,
   softProofHex,
   updateSwatchInDocument,
 } from './colorManagement';
@@ -238,11 +241,19 @@ import {
   buildIcoFromPngEntries,
 } from './brandAssets';
 import {
+  applyDrawInsideInsertion,
+  applyMoveTransformDialog,
   applyPowerDuplicateDelta,
+  applyReflectTransformDialog,
+  applyScaleTransformDialog,
+  applyShearTransformDialog,
   computeSelectionDelta,
   createDimensionCalloutObjects,
   distributeObjects,
+  formatDocumentTabTitle,
   generateContourSeries,
+  getSelectionTypeLabel,
+  scaleProportionalDimensions,
   transformEachObjects,
 } from './precisionTools';
 import {
@@ -4292,3 +4303,196 @@ test('typography: local system font classification and deduplicated library merg
   assert.equal(merged[sysIdxA].isSystem, true);
   assert.ok(merged.some((f) => f.family === 'Brand Custom Sans' && f.custom));
 });
+
+test('precisionTools: proportional W/H lock and Move/Scale/Reflect/Shear transform dialogs', () => {
+  const lockedW = scaleProportionalDimensions(200, 100, { width: 300 }, true);
+  assert.deepEqual(lockedW, { width: 300, height: 150 });
+  const lockedH = scaleProportionalDimensions(200, 100, { height: 50 }, true);
+  assert.deepEqual(lockedH, { width: 100, height: 50 });
+  const unlocked = scaleProportionalDimensions(200, 100, { width: 300 }, false);
+  assert.deepEqual(unlocked, { width: 300, height: 100 });
+
+  const baseRect = {
+    id: 'tx_r1',
+    type: 'rect' as const,
+    name: 'Kotak',
+    x: 100,
+    y: 100,
+    width: 100,
+    height: 60,
+    rx: 0,
+    fill: '#2680EB',
+    stroke: '#111827',
+    strokeWidth: 4,
+    opacity: 1,
+    rotation: 0,
+    visible: true,
+    locked: false,
+    layerId: 'l1',
+  };
+
+  // Move + Copy
+  const movedCopy = applyMoveTransformDialog([baseRect], ['tx_r1'], { dx: 40, dy: -20, copy: true });
+  assert.equal(movedCopy.objects.length, 2);
+  assert.equal(movedCopy.selectedIds.length, 1);
+  const movedClone = movedCopy.objects[1] as typeof baseRect;
+  assert.equal(movedClone.x, 140);
+  assert.equal(movedClone.y, 80);
+
+  // Scale with Scale Strokes & Effects enabled around center
+  const scaled = applyScaleTransformDialog([baseRect], ['tx_r1'], {
+    uniform: true,
+    uniformPct: 150,
+    scaleXPct: 150,
+    scaleYPct: 150,
+    scaleStrokesAndEffects: true,
+    pivot: { x: 150, y: 130 },
+    copy: false,
+  });
+  const scaledRect = scaled.objects[0] as typeof baseRect;
+  assert.equal(scaledRect.width, 150);
+  assert.equal(scaledRect.height, 90);
+  assert.equal(scaledRect.strokeWidth, 6);
+
+  // Reflect Copy across vertical axis at x=250
+  const reflectedCopy = applyReflectTransformDialog([baseRect], ['tx_r1'], {
+    axis: 'vertical',
+    angleDeg: 90,
+    pivot: { x: 250, y: 130 },
+    copy: true,
+  });
+  assert.equal(reflectedCopy.objects.length, 2);
+  const reflectedBounds = getObjectBounds(reflectedCopy.objects[1]);
+  assert.ok(Math.abs(reflectedBounds.x - 300) < 1, 'Reflected rect should sit symmetrically at x=300');
+
+  // Shear across arbitrary angle converts cleanly without NaN
+  const sheared = applyShearTransformDialog([baseRect], ['tx_r1'], {
+    shearAngleDeg: 20,
+    axis: 'angle',
+    axisAngleDeg: 30,
+    pivot: { x: 150, y: 130 },
+    copy: false,
+  });
+  const shearedBounds = getObjectBounds(sheared.objects[0]);
+  assert.ok(Number.isFinite(shearedBounds.width) && shearedBounds.width > 100);
+});
+
+test('precisionTools & exporters: Draw Inside clips inserted object while preserving container appearance', () => {
+  const doc = createStarterDocument();
+  const container = {
+    id: 'di_box',
+    type: 'rect' as const,
+    name: 'Wadah',
+    x: 50,
+    y: 50,
+    width: 200,
+    height: 140,
+    rx: 0,
+    fill: '#FF9A00',
+    stroke: '#111827',
+    strokeWidth: 3,
+    opacity: 1,
+    rotation: 0,
+    visible: true,
+    locked: false,
+    layerId: doc.layers[0].id,
+  };
+  const innerCircle = {
+    id: 'di_circle',
+    type: 'ellipse' as const,
+    name: 'Isi Lingkaran',
+    cx: 150,
+    cy: 120,
+    rx: 70,
+    ry: 70,
+    fill: '#2680EB',
+    stroke: null,
+    strokeWidth: 0,
+    opacity: 1,
+    rotation: 0,
+    visible: true,
+    locked: false,
+    layerId: doc.layers[0].id,
+  };
+
+  const inserted = applyDrawInsideInsertion([container], [container, innerCircle], 'di_box');
+  assert.ok(inserted);
+  assert.equal(inserted.addedIds.length, 1);
+  const updatedContainer = inserted.objects[0];
+  const updatedChild = inserted.objects[1];
+  assert.equal(updatedContainer.isClipMask, true);
+  assert.equal(updatedContainer.preserveMaskAppearance, true);
+  assert.equal(updatedChild.clipGroupId, inserted.clipGroupId);
+  assert.equal(updatedChild.isClipMask, false);
+
+  const svg = exportToSvg({ ...doc, objects: inserted.objects });
+  assert.ok(svg.includes('<clipPath'), 'Exported SVG must emit clipPath for Draw Inside group');
+  assert.ok(svg.includes('#FF9A00'), 'Exported SVG must preserve container fill when preserveMaskAppearance is true');
+});
+
+test('colorManagement: HSB / RGB / Hex / CMYK roundtrips for Color Picker modal', () => {
+  assert.equal(normalizeHex('f50'), '#FF5500');
+  assert.deepEqual(hexToRgb255('#FF5500'), [255, 85, 0]);
+  assert.equal(rgb255ToHex(255, 85, 0), '#FF5500');
+  const [h, s, b] = hexToHsb('#FF5500');
+  assert.equal(h, 20);
+  assert.equal(s, 100);
+  assert.equal(b, 100);
+  assert.equal(hsbToHex(h, s, b), '#FF5500');
+});
+
+test('precisionTools: Adobe Illustrator document tab formatting and Control Bar selection type labels', () => {
+  assert.equal(
+    formatDocumentTabTitle('Poster Geometris Nusantara', 1, 'CMYK', false, 'Studio'),
+    'Poster Geometris Nusantara @ 100% (CMYK/Preview)'
+  );
+  assert.equal(
+    formatDocumentTabTitle('Dewi - 6282332576344', 0.6667, 'RGB', true, 'AI'),
+    'Dewi - 6282332576344.ai @ 66.67% (RGB/Outline)'
+  );
+  assert.equal(
+    formatDocumentTabTitle('Divan.ai', 0.25, 'CMYK', false, 'AI'),
+    'Divan.ai @ 25% (CMYK/Preview)'
+  );
+
+  assert.equal(getSelectionTypeLabel([], false, 0), 'No Selection');
+  assert.equal(getSelectionTypeLabel([], true, 0), 'Characters');
+
+  const sampleDoc = createStarterDocument();
+  const rectObj = sampleDoc.objects.find((o) => o.type === 'rect');
+  const textObj = sampleDoc.objects.find((o) => o.type === 'text');
+  assert.ok(rectObj && textObj);
+
+  assert.equal(getSelectionTypeLabel([textObj], false, 0), 'Characters');
+  assert.equal(getSelectionTypeLabel([{ ...rectObj, groupId: undefined }], false, 0), 'Rectangle');
+  assert.equal(getSelectionTypeLabel([{ ...rectObj, groupId: 'grp_1' }], false, 0), 'Group');
+  assert.equal(
+    getSelectionTypeLabel(
+      [
+        {
+          id: 'p1',
+          type: 'path',
+          name: 'Curva',
+          points: [
+            { x: 0, y: 0 },
+            { x: 10, y: 10 },
+          ],
+          closed: false,
+          fill: null,
+          stroke: '#000000',
+          strokeWidth: 1,
+          opacity: 1,
+          rotation: 0,
+          visible: true,
+          locked: false,
+          layerId: 'l1',
+        },
+      ],
+      false,
+      1
+    ),
+    'Anchor Point'
+  );
+  assert.equal(getSelectionTypeLabel([rectObj, textObj], false, 0), 'Mixed Objects');
+});
+

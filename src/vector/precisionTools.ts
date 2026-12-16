@@ -8,6 +8,11 @@ import {
   translateObject,
   uid,
 } from './geometry';
+import {
+  reflectObjectsAcrossAxis,
+  scaleObjectsAroundPivot,
+  shearObjectsAroundPivot,
+} from './illustratorTools';
 import { formatUnitValue, UNIT_LABELS } from './prepress';
 import type {
   AnchorPoint,
@@ -627,3 +632,391 @@ export function computeBoundsSummary(objects: VectorObject[], selectedIds: strin
   if (selected.length === 0) return null;
   return getMultiBounds(selected);
 }
+
+/**
+ * Computes proportional Width / Height when Constrain Proportions lock is active.
+ */
+export function scaleProportionalDimensions(
+  prevWidth: number,
+  prevHeight: number,
+  patch: { width?: number; height?: number },
+  lockProportions: boolean
+): { width: number; height: number } {
+  const safePrevW = Math.max(2, prevWidth || 2);
+  const safePrevH = Math.max(2, prevHeight || 2);
+  if (!lockProportions) {
+    return {
+      width: patch.width !== undefined ? Math.max(2, round2(patch.width)) : safePrevW,
+      height: patch.height !== undefined ? Math.max(2, round2(patch.height)) : safePrevH,
+    };
+  }
+  if (patch.width !== undefined && patch.height === undefined) {
+    const nextW = Math.max(2, round2(patch.width));
+    const ratio = nextW / safePrevW;
+    return { width: nextW, height: Math.max(2, round2(safePrevH * ratio)) };
+  }
+  if (patch.height !== undefined && patch.width === undefined) {
+    const nextH = Math.max(2, round2(patch.height));
+    const ratio = nextH / safePrevH;
+    return { width: Math.max(2, round2(safePrevW * ratio)), height: nextH };
+  }
+  return {
+    width: patch.width !== undefined ? Math.max(2, round2(patch.width)) : safePrevW,
+    height: patch.height !== undefined ? Math.max(2, round2(patch.height)) : safePrevH,
+  };
+}
+
+function cloneForTransformCopy(
+  transformed: VectorObject,
+  suffix: string
+): VectorObject {
+  return {
+    ...transformed,
+    id: uid('tx'),
+    name: `${transformed.name} ${suffix}`,
+    groupId: null,
+  };
+}
+
+export interface MoveDialogOptions {
+  dx: number;
+  dy: number;
+  copy?: boolean;
+}
+
+export function applyMoveTransformDialog(
+  objects: VectorObject[],
+  targetIds: string[],
+  opts: MoveDialogOptions,
+  isLockedFn?: (obj: VectorObject) => boolean
+): { objects: VectorObject[]; selectedIds: string[] } {
+  const idSet = new Set(targetIds);
+  const clones: VectorObject[] = [];
+  const newIds: string[] = [];
+
+  const nextObjects = objects.map((obj) => {
+    if (!idSet.has(obj.id) || (isLockedFn && isLockedFn(obj))) return obj;
+    const moved = translateObject(obj, opts.dx, opts.dy);
+    if (opts.copy) {
+      const cloned = cloneForTransformCopy(moved, 'Salinan');
+      newIds.push(cloned.id);
+      clones.push(cloned);
+      return obj;
+    }
+    return moved;
+  });
+
+  if (opts.copy && clones.length > 0) {
+    return { objects: [...nextObjects, ...clones], selectedIds: newIds };
+  }
+  return { objects: nextObjects, selectedIds: targetIds };
+}
+
+export interface ScaleDialogOptions {
+  uniform: boolean;
+  uniformPct: number;
+  scaleXPct: number;
+  scaleYPct: number;
+  scaleStrokesAndEffects: boolean;
+  pivot: { x: number; y: number };
+  copy?: boolean;
+}
+
+function scaleObjectStrokesAndEffects(obj: VectorObject, factor: number): VectorObject {
+  if (!Number.isFinite(factor) || Math.abs(factor - 1) < 1e-4) return obj;
+  const f = Math.max(0.05, Math.abs(factor));
+  return {
+    ...obj,
+    strokeWidth: obj.strokeWidth > 0 ? round2(Math.max(0.25, obj.strokeWidth * f)) : obj.strokeWidth,
+    widthProfile: obj.widthProfile?.map((wp) => ({
+      ...wp,
+      widthLeft: round2(wp.widthLeft * f),
+      widthRight: round2(wp.widthRight * f),
+    })),
+    effects: obj.effects
+      ? {
+          ...obj.effects,
+          dropShadow: obj.effects.dropShadow
+            ? {
+                ...obj.effects.dropShadow,
+                dx: round2(obj.effects.dropShadow.dx * f),
+                dy: round2(obj.effects.dropShadow.dy * f),
+                blur: round2(obj.effects.dropShadow.blur * f),
+              }
+            : undefined,
+          blur: obj.effects.blur !== undefined ? round2(obj.effects.blur * f) : undefined,
+          outerGlow: obj.effects.outerGlow
+            ? { ...obj.effects.outerGlow, blur: round2(obj.effects.outerGlow.blur * f) }
+            : undefined,
+          innerGlow: obj.effects.innerGlow
+            ? { ...obj.effects.innerGlow, blur: round2(obj.effects.innerGlow.blur * f) }
+            : undefined,
+          liveOffsetPath: obj.effects.liveOffsetPath
+            ? { ...obj.effects.liveOffsetPath, offset: round2(obj.effects.liveOffsetPath.offset * f) }
+            : undefined,
+        }
+      : obj.effects,
+  };
+}
+
+export function applyScaleTransformDialog(
+  objects: VectorObject[],
+  targetIds: string[],
+  opts: ScaleDialogOptions,
+  isLockedFn?: (obj: VectorObject) => boolean
+): { objects: VectorObject[]; selectedIds: string[] } {
+  const sx = Math.max(0.05, (opts.uniform ? opts.uniformPct : opts.scaleXPct) / 100);
+  const sy = Math.max(0.05, (opts.uniform ? opts.uniformPct : opts.scaleYPct) / 100);
+  const strokeFactor = (sx + sy) / 2;
+
+  let scaled = scaleObjectsAroundPivot(objects, targetIds, sx, sy, opts.pivot, isLockedFn);
+  if (opts.scaleStrokesAndEffects) {
+    const idSet = new Set(targetIds);
+    scaled = scaled.map((o) =>
+      idSet.has(o.id) && !(isLockedFn && isLockedFn(o)) ? scaleObjectStrokesAndEffects(o, strokeFactor) : o
+    );
+  }
+
+  if (opts.copy) {
+    const idSet = new Set(targetIds);
+    const clones: VectorObject[] = [];
+    const newIds: string[] = [];
+    for (const o of scaled) {
+      if (idSet.has(o.id) && !(isLockedFn && isLockedFn(o))) {
+        const cloned = cloneForTransformCopy(o, 'Skala');
+        newIds.push(cloned.id);
+        clones.push(cloned);
+      }
+    }
+    if (clones.length > 0) {
+      return { objects: [...objects, ...clones], selectedIds: newIds };
+    }
+  }
+  return { objects: scaled, selectedIds: targetIds };
+}
+
+export interface ReflectDialogOptions {
+  axis: 'horizontal' | 'vertical' | 'angle';
+  angleDeg: number;
+  pivot: { x: number; y: number };
+  copy?: boolean;
+}
+
+export function applyReflectTransformDialog(
+  objects: VectorObject[],
+  targetIds: string[],
+  opts: ReflectDialogOptions,
+  isLockedFn?: (obj: VectorObject) => boolean
+): { objects: VectorObject[]; selectedIds: string[] } {
+  const resolvedAngle =
+    opts.axis === 'horizontal' ? 0 : opts.axis === 'vertical' ? 90 : opts.angleDeg;
+  const reflected = reflectObjectsAcrossAxis(objects, targetIds, opts.pivot, resolvedAngle, isLockedFn);
+
+  if (opts.copy) {
+    const idSet = new Set(targetIds);
+    const clones: VectorObject[] = [];
+    const newIds: string[] = [];
+    for (const o of reflected) {
+      if (idSet.has(o.id) && !(isLockedFn && isLockedFn(o))) {
+        const cloned = cloneForTransformCopy(o, 'Cermin');
+        newIds.push(cloned.id);
+        clones.push(cloned);
+      }
+    }
+    if (clones.length > 0) {
+      return { objects: [...objects, ...clones], selectedIds: newIds };
+    }
+  }
+  return { objects: reflected, selectedIds: targetIds };
+}
+
+export interface ShearDialogOptions {
+  shearAngleDeg: number;
+  axis: 'horizontal' | 'vertical' | 'angle';
+  axisAngleDeg: number;
+  pivot: { x: number; y: number };
+  copy?: boolean;
+}
+
+export function applyShearTransformDialog(
+  objects: VectorObject[],
+  targetIds: string[],
+  opts: ShearDialogOptions,
+  isLockedFn?: (obj: VectorObject) => boolean
+): { objects: VectorObject[]; selectedIds: string[] } {
+  const clampedDeg = Math.max(-85, Math.min(85, opts.shearAngleDeg));
+  const tanVal = Math.tan((clampedDeg * Math.PI) / 180);
+  const resolvedAxisDeg =
+    opts.axis === 'horizontal' ? 0 : opts.axis === 'vertical' ? 90 : opts.axisAngleDeg;
+
+  let sheared: VectorObject[];
+  if (Math.abs(resolvedAxisDeg % 180) < 0.01) {
+    sheared = shearObjectsAroundPivot(objects, targetIds, tanVal, 0, opts.pivot, isLockedFn);
+  } else if (Math.abs((resolvedAxisDeg - 90) % 180) < 0.01) {
+    sheared = shearObjectsAroundPivot(objects, targetIds, 0, tanVal, opts.pivot, isLockedFn);
+  } else {
+    const idSet = new Set(targetIds);
+    const preRotated = objects.map((o) =>
+      idSet.has(o.id) && !(isLockedFn && isLockedFn(o))
+        ? rotateObjectAroundPivot(o, -resolvedAxisDeg, opts.pivot.x, opts.pivot.y)
+        : o
+    );
+    const axisSheared = shearObjectsAroundPivot(preRotated, targetIds, tanVal, 0, opts.pivot, isLockedFn);
+    sheared = axisSheared.map((o) =>
+      idSet.has(o.id) && !(isLockedFn && isLockedFn(o))
+        ? rotateObjectAroundPivot(o, resolvedAxisDeg, opts.pivot.x, opts.pivot.y)
+        : o
+    );
+  }
+
+  if (opts.copy) {
+    const idSet = new Set(targetIds);
+    const clones: VectorObject[] = [];
+    const newIds: string[] = [];
+    for (const o of sheared) {
+      if (idSet.has(o.id) && !(isLockedFn && isLockedFn(o))) {
+        const cloned = cloneForTransformCopy(o, 'Shear');
+        newIds.push(cloned.id);
+        clones.push(cloned);
+      }
+    }
+    if (clones.length > 0) {
+      return { objects: [...objects, ...clones], selectedIds: newIds };
+    }
+  }
+  return { objects: sheared, selectedIds: targetIds };
+}
+
+/**
+ * Inserts newly created objects inside `targetContainerId` as clipped children (Adobe Illustrator Draw Inside),
+ * converting the container into a visible-appearance clipping boundary (`isClipMask: true`, `preserveMaskAppearance: true`)
+ * and placing the new objects immediately above it in stack order.
+ */
+export function applyDrawInsideInsertion(
+  prevObjects: VectorObject[],
+  nextObjects: VectorObject[],
+  targetContainerId: string
+): { objects: VectorObject[]; clipGroupId: string; addedIds: string[] } | null {
+  const target = nextObjects.find((o) => o.id === targetContainerId);
+  if (!target) return null;
+
+  const prevIds = new Set(prevObjects.map((o) => o.id));
+  const added = nextObjects.filter((o) => !prevIds.has(o.id));
+  if (added.length === 0) return null;
+
+  const clipGroupId = target.clipGroupId || uid('clipin');
+  const taggedTarget: VectorObject = {
+    ...target,
+    clipGroupId,
+    isClipMask: true,
+    preserveMaskAppearance: target.preserveMaskAppearance ?? true,
+  };
+  const clippedAdded = added.map((o) => ({
+    ...o,
+    clipGroupId,
+    isClipMask: false,
+    layerId: target.layerId,
+    groupId: target.groupId ?? o.groupId,
+  }));
+
+  const result: VectorObject[] = [];
+  for (const o of nextObjects) {
+    if (!prevIds.has(o.id)) continue;
+    if (o.id === targetContainerId) {
+      result.push(taggedTarget, ...clippedAdded);
+    } else {
+      result.push(o);
+    }
+  }
+
+  return {
+    objects: result,
+    clipGroupId,
+    addedIds: clippedAdded.map((o) => o.id),
+  };
+}
+
+/**
+ * Formats an Illustrator-style document tab label:
+ * e.g. "Poster Geometris Nusantara @ 100% (CMYK/Preview)"
+ */
+export function formatDocumentTabTitle(
+  title: string,
+  zoom: number,
+  colorSpace: string = 'CMYK',
+  outlineMode: boolean = false,
+  sourceFormat?: string
+): string {
+  const cleanTitle = (title || 'Untitled').trim();
+  const pctRaw = zoom * 100;
+  const pctLabel =
+    Math.abs(pctRaw - 66.67) < 0.25
+      ? '66.67%'
+      : Math.abs(pctRaw - 12.5) < 0.2
+      ? '12.5%'
+      : Math.abs(pctRaw - 6.25) < 0.2
+      ? '6.25%'
+      : `${Math.round(pctRaw)}%`;
+  const viewMode = outlineMode ? 'Outline' : 'Preview';
+  const extHint =
+    sourceFormat && sourceFormat !== 'Studio' && !cleanTitle.toLowerCase().endsWith(`.${sourceFormat.toLowerCase()}`)
+      ? `.${sourceFormat.toLowerCase()}`
+      : '';
+  return `${cleanTitle}${extHint} @ ${pctLabel} (${colorSpace}/${viewMode})`;
+}
+
+/**
+ * Returns the leftmost Illustrator Control Bar selection type link label
+ * ("Characters", "Path", "Group", "No Selection", etc.).
+ */
+export function getSelectionTypeLabel(
+  selectedObjects: VectorObject[],
+  isTypeToolActive: boolean,
+  anchorCount: number = 0
+): string {
+  if (selectedObjects.length === 0) {
+    return isTypeToolActive ? 'Characters' : 'No Selection';
+  }
+  if (anchorCount > 0 && selectedObjects.some((o) => o.type === 'path')) {
+    return 'Anchor Point';
+  }
+  if (
+    selectedObjects.every((o) => o.type === 'text') ||
+    (isTypeToolActive && selectedObjects.some((o) => o.type === 'text'))
+  ) {
+    return 'Characters';
+  }
+  if (selectedObjects.length > 1) {
+    const firstGroup = selectedObjects[0].groupId;
+    if (firstGroup && selectedObjects.every((o) => o.groupId === firstGroup)) {
+      return 'Group';
+    }
+    const firstClip = selectedObjects[0].clipGroupId;
+    if (firstClip && selectedObjects.every((o) => o.clipGroupId === firstClip)) {
+      return 'Clip Group';
+    }
+    return 'Mixed Objects';
+  }
+  const single = selectedObjects[0];
+  if (single.clipGroupId && single.isClipMask) return 'Clip Group';
+  if (single.groupId) return 'Group';
+  switch (single.type) {
+    case 'text':
+      return 'Characters';
+    case 'path':
+      return single.holes && single.holes.length > 0 ? 'Compound Path' : 'Path';
+    case 'rect':
+      return 'Rectangle';
+    case 'ellipse':
+      return 'Ellipse';
+    case 'polygon':
+      return 'Polygon';
+    case 'image':
+      return 'Linked Image';
+    case 'symbol':
+      return 'Symbol';
+    default:
+      return 'Object';
+  }
+}
+

@@ -474,6 +474,7 @@ export interface BaseVectorObject {
   parentId?: string | null;
   clipGroupId?: string | null;
   isClipMask?: boolean;
+  preserveMaskAppearance?: boolean;
   metadata?: Record<string, unknown>;
 }
 

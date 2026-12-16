@@ -1,29 +1,31 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { User } from 'firebase/auth';
 import {
-  ChevronDown,
-  ChevronLeft,
-  ChevronRight,
-  ChevronsLeft,
-  ChevronsRight,
   Compass,
+  Download,
   History,
   Layers2,
   Palette,
+  PanelRightClose,
   PanelRightOpen,
   SlidersHorizontal,
   Sparkles,
   Stamp,
+  Type,
   X,
 } from 'lucide-react';
 import { AppearancePanel } from './components/AppearancePanel';
+import { PathfinderPanel } from './components/PathfinderPanel';
 import { ArtboardCanvas } from './components/ArtboardCanvas';
 import { CloudCollabModal, CloudCollabTab } from './components/CloudCollabModal';
+import { ColorPickerModal } from './components/ColorPickerModal';
 import { ControlBar } from './components/ControlBar';
 import { ExportFormatId, ExportModal, NewDocCreateOptions, NewDocModal, OpenFileModal } from './components/FileModals';
 import { InspectorPanel } from './components/InspectorPanel';
+import { StatusBar } from './components/StatusBar';
 import { ToolRail } from './components/ToolRail';
 import { TopBar } from './components/TopBar';
+import { TransformDialogKind, TransformDialogPayload, TransformDialogs } from './components/TransformDialogs';
 import { TransformEachModal } from './components/TransformEachModal';
 import { RotateModal } from './components/RotateModal';
 import { FindReplaceModal, FontManagerModal, GlyphsModal } from './components/TypeModals';
@@ -135,8 +137,6 @@ import {
 import { createDefaultPerspectiveGrid } from './vector/advancedEffects';
 import {
   DEFAULT_PRINT_SETTINGS,
-  UNIT_LABELS,
-  formatUnitValue,
   getPrintSettings,
   isCutContourOrDieObject,
 } from './vector/prepress';
@@ -298,7 +298,12 @@ import {
   DistributeMode,
   PowerDuplicateDelta,
   TransformEachOptions,
+  applyDrawInsideInsertion,
+  applyMoveTransformDialog,
   applyPowerDuplicateDelta,
+  applyReflectTransformDialog,
+  applyScaleTransformDialog,
+  applyShearTransformDialog,
   computeSelectionDelta,
   distributeObjects,
   generateContourSeries,
@@ -306,56 +311,56 @@ import {
 } from './vector/precisionTools';
 
 const TOOL_LABELS: Record<ToolId, string> = {
-  select: 'Selection Tool (V) — Seret untuk memindahkan, mengubah ukuran, atau Shift+Klik multi-pilih',
-  groupSelect: 'Group Selection Tool (Shift+A) — Klik objek di dalam grup, klik kedua untuk seluruh grup',
-  direct: 'Direct Selection Tool (A) — Seret titik anchor atau handle Bezier',
-  lasso: 'Lasso Tool (Q) — Seret bebas mengelilingi objek untuk multi-pilih',
-  magicWand: 'Magic Wand Tool (Y) — Klik objek untuk memilih semua objek dengan warna serupa',
-  pen: 'Pen Tool (P) — Klik untuk titik sudut, seret untuk kurva Bezier halus',
-  addAnchor: 'Add Anchor Point Tool (+) — Klik pada segmen path untuk menambahkan titik anchor',
-  deleteAnchor: 'Delete Anchor Point Tool (-) — Klik pada titik anchor untuk menghapusnya',
-  anchorPoint: 'Anchor Point Tool (Shift+C) — Klik ubah ke sudut, seret sudut tarik handle, seret handle pecah sudut',
-  curvature: 'Curvature Tool (Shift+~) — Klik titik berturut-turut untuk membentuk kurva halus otomatis',
-  pencil: 'Pencil Tool (N) — Gambar bebas untuk membuat kurva vektor halus otomatis',
-  smooth: 'Smooth Tool (Shift+V) — Seret sepanjang path terseleksi untuk menghaluskan kurva & mengurangi titik',
-  brush: 'Brush Tool (B) — Gambar sapuan Brush Kaligrafi, Art Brush, Pattern, atau Scatter vektor',
-  blobBrush: 'Blob Brush (Shift+B) — Gambar sapuan isi tertutup dan gabungkan otomatis dengan warna fill yang sama',
-  scissors: 'Scissors Tool (C) — Klik segmen garis pada path untuk memotongnya menjadi dua',
-  knife: 'Knife Tool (K) — Seret garis bebas melintasi objek untuk memotong menjadi bagian terpisah',
-  eraser: 'Eraser Tool (Shift+E) — Sapukan kuas untuk menghapus bagian objek vektor',
-  shapeBuilder: 'Shape Builder Tool (Shift+M) — Seret melintasi irisan untuk gabung, Alt+Seret untuk hapus',
-  livePaint: 'Live Paint Tool (Shift+L) — Klik area tertutup antar objek untuk mewarnai secara terpisah',
-  width: 'Width Tool (Shift+W) — Klik & seret garis untuk mengubah ketebalan stroke (Alt+Seret asimetris)',
-  blend: 'Blend Tool (W) — Klik objek pertama lalu objek kedua untuk membuat transisi Live Blend',
-  rotate: 'Rotate Tool (R) — Klik untuk atur pivot, seret untuk putar (Shift 45°, Alt+Seret salin, klik 2× dialog)',
-  reflect: 'Reflect Tool (O) — Klik untuk atur pivot, seret sumbu untuk cerminkan objek (Alt+Seret salin)',
-  scaleTool: 'Scale Tool (Shift+K) — Klik untuk atur pivot, seret untuk skala dari pivot (Shift proporsional, Alt salin)',
-  shear: 'Shear Tool (Shift+Q) — Klik untuk atur pivot, seret untuk memiringkan/skew objek (Alt salin)',
-  freeTransform: 'Free Transform Tool (E) — Seret sudut/sisi untuk Distort, Perspective, atau Shear langsung',
-  liquify: 'Liquify Tool (Shift+R) — Sapukan kuas Warp, Twirl, Pucker, Bloat, Scallop, Crystallize, atau Wrinkle',
-  gradientMesh: 'Gradient Mesh Tool (Shift+U) — Klik objek atau seret titik mesh untuk gradasi warna 2D',
-  line: 'Line Segment Tool (\\) — Seret untuk membuat garis lurus',
-  arc: 'Arc Tool (Shift+J) — Seret untuk kurva busur (tahan Alt untuk balik arah lengkungan)',
-  rect: 'Rectangle Tool (M) — Seret untuk membuat persegi atau kotak',
-  roundedRect: 'Rounded Rectangle Tool (Shift+N) — Seret untuk membuat kotak bersudut membulat',
-  ellipse: 'Ellipse Tool (L) — Seret untuk membuat lingkaran atau elips',
-  polygon: 'Polygon Tool (G) — Seret untuk membuat segienam',
-  star: 'Star Tool (S) — Seret untuk membuat bentuk bintang',
-  spiral: 'Spiral Tool (Shift+P) — Seret dari pusat keluar untuk menggambar kurva spiral vektor',
-  rectGrid: 'Rectangular Grid Tool (Shift+G) — Seret untuk membuat grid baris & kolom vektor',
-  polarGrid: 'Polar Grid Tool (Shift+Y) — Seret untuk membuat lingkaran konsentris & garis radial polar',
-  symbolSprayer: 'Symbol Sprayer Tool (Shift+S) — Klik atau seret pada kanvas untuk menyemprot instance simbol',
-  measure: 'Measure & Dimension Tool (Shift+D) — Seret untuk mengukur jarak presisi & buat garis dimensi CAD',
-  text: 'Type Tool (T) — Klik pada kanvas untuk menulis teks vektor',
-  areaType: 'Area Type Tool — Seret kotak bingkai untuk membuat teks paragraf yang membungkus otomatis',
-  typeOnPath: 'Type on Path Tool (Shift+T) — Klik bentuk atau kurva vektor untuk menempelkan teks mengikuti garis path',
-  verticalType: 'Vertical Type Tool (Shift+I) — Klik pada kanvas untuk menulis teks vertikal ke bawah',
-  gradient: 'Gradient Tool (U) — Seret pada objek atau atur titik sudut gradien langsung',
-  eyedropper: 'Eyedropper Tool (I) — Klik objek untuk menyalin warna & gaya',
-  artboard: 'Artboard Tool (Shift+O) — Klik/seret artboard atau gambar artboard baru',
-  hand: 'Hand Tool (H) — Seret untuk menggeser area kerja',
-  rotateView: 'Rotate View Tool (Shift+H) — Seret untuk memutar kanvas secara non-destruktif',
-  zoom: 'Zoom Tool (Z) — Klik untuk memperbesar, Alt+Klik untuk memperkecil',
+  select: 'Selection (V) — Drag to move/scale, or Shift+Click multi-select',
+  groupSelect: 'Group Selection (Shift+A) — Click inside group, second click for parent group',
+  direct: 'Direct Selection (A) — Drag anchor points or Bezier handles',
+  lasso: 'Lasso (Q) — Freehand drag around anchor points or objects',
+  magicWand: 'Magic Wand (Y) — Click to select objects with matching fill/stroke attributes',
+  pen: 'Pen (P) — Click for corner points, drag for smooth Bezier curves',
+  addAnchor: 'Add Anchor Point (+) — Click on a path segment to add an anchor point',
+  deleteAnchor: 'Delete Anchor Point (-) — Click on an anchor point to remove it',
+  anchorPoint: 'Anchor Point (Shift+C) — Click to convert corner/smooth, drag handles independently',
+  curvature: 'Curvature (Shift+~) — Click points sequentially for smooth automatic curves',
+  pencil: 'Pencil (N) — Draw freehand smooth vector paths',
+  smooth: 'Smooth (Shift+V) — Drag along selected path to simplify and smooth curves',
+  brush: 'Paintbrush (B) — Draw Calligraphic, Art, Pattern, or Scatter brush strokes',
+  blobBrush: 'Blob Brush (Shift+B) — Paint merged filled shapes matching active fill color',
+  scissors: 'Scissors (C) — Click path segments to split paths at points',
+  knife: 'Knife (K) — Drag freehand cut lines across closed shapes',
+  eraser: 'Eraser (Shift+E) — Drag brush across objects to erase vector geometry',
+  shapeBuilder: 'Shape Builder (Shift+M) — Drag across regions to merge, Alt+Drag to subtract',
+  livePaint: 'Live Paint Bucket (Shift+L) — Click enclosed faces to fill regions independently',
+  width: 'Width (Shift+W) — Drag path edges to vary stroke width (Alt+Drag asymmetric)',
+  blend: 'Blend (W) — Click two objects to build an editable Live Blend',
+  rotate: 'Rotate (R) — Click to set pivot, drag to rotate (Shift 45°, Alt+Drag copy, 2×Click dialog)',
+  reflect: 'Reflect (O) — Click to set pivot, drag axis to mirror objects (Alt+Drag copy)',
+  scaleTool: 'Scale (Shift+K) — Click to set pivot, drag to resize (Shift proportional, Alt copy)',
+  shear: 'Shear (Shift+Q) — Click to set pivot, drag to skew objects (Alt copy)',
+  freeTransform: 'Free Transform (E) — Drag corners/edges to Transform, Perspective Distort, or Shear',
+  liquify: 'Warp / Liquify (Shift+R) — Brush Warp, Twirl, Pucker, Bloat, Scallop, Crystallize, or Wrinkle',
+  gradientMesh: 'Gradient Mesh (Shift+U) — Click object or drag mesh points for 2D color shading',
+  line: 'Line Segment (\\) — Drag to draw straight vector lines',
+  arc: 'Arc (Shift+J) — Drag to draw arc curves (hold Alt to flip curve)',
+  rect: 'Rectangle (M) — Drag to draw rectangles or squares (Hold Shift)',
+  roundedRect: 'Rounded Rectangle (Shift+N) — Drag to draw rounded-corner rectangles',
+  ellipse: 'Ellipse (L) — Drag to draw ellipses or circles (Hold Shift)',
+  polygon: 'Polygon (G) — Drag to draw multi-sided polygons',
+  star: 'Star (S) — Drag to draw multi-point stars',
+  spiral: 'Spiral (Shift+P) — Drag outward from center to draw spiral paths',
+  rectGrid: 'Rectangular Grid (Shift+G) — Drag to create row/column grids',
+  polarGrid: 'Polar Grid (Shift+Y) — Drag to draw concentric circles and radial dividers',
+  symbolSprayer: 'Symbol Sprayer (Shift+S) — Click or drag on canvas to spray symbol instances',
+  measure: 'Measure & Dimension — Drag to measure precision distances & CAD callouts',
+  text: 'Type (T) — Click on canvas to create Point Type, or drag for Area Type',
+  areaType: 'Area Type — Drag text frame to create auto-wrapping paragraph text',
+  typeOnPath: 'Type on a Path (Shift+T) — Click a vector shape or path to attach text along curve',
+  verticalType: 'Vertical Type (Shift+I) — Click on canvas to create vertical column text',
+  gradient: 'Gradient (U) — Drag across object or adjust gradient stops directly',
+  eyedropper: 'Eyedropper (I) — Click object to sample fill, stroke, and type attributes',
+  artboard: 'Artboard (Shift+O) — Drag to move/resize artboards or draw new artboards',
+  hand: 'Hand (H) — Drag to pan canvas workspace',
+  rotateView: 'Rotate View (Shift+H) — Drag to rotate canvas preview non-destructively',
+  zoom: 'Zoom (Z) — Click to zoom in, Alt+Click to zoom out',
 };
 
 const LAYER_COLORS = ['#2F80ED', '#F59E0B', '#10B981', '#EC4899', '#8B5CF6', '#06B6D4'];
@@ -629,7 +634,8 @@ export default function App() {
   const [pixelPreview, setPixelPreview] = useState<boolean>(false);
   const [presentationMode, setPresentationMode] = useState<boolean>(false);
   const [showControlBar, setShowControlBar] = useState<boolean>(true);
-  const [drawMode, setDrawMode] = useState<'normal' | 'behind'>('normal');
+  const [drawMode, setDrawMode] = useState<'normal' | 'behind' | 'inside'>('normal');
+  const [drawInsideTargetId, setDrawInsideTargetId] = useState<string | null>(null);
   const [showRulers, setShowRulers] = useState<boolean>(true);
   const [outlineMode, setOutlineMode] = useState<boolean>(false);
   const [smartGuides, setSmartGuides] = useState<boolean>(true);
@@ -651,8 +657,6 @@ export default function App() {
   const [inspectorWidth, setInspectorWidth] = useState<number>(296);
   const [inspectorCollapsed, setInspectorCollapsed] = useState<boolean>(false);
   const [inspectorTab, setInspectorTab] = useState<'properties' | 'layers' | 'swatches' | 'assets'>('properties');
-  const [footerZoomOpen, setFooterZoomOpen] = useState<boolean>(false);
-  const footerZoomRef = useRef<HTMLDivElement | null>(null);
   const inspectorCollapsedRef = useRef(inspectorCollapsed);
   inspectorCollapsedRef.current = inspectorCollapsed;
   const inspectorWidthRef = useRef(inspectorWidth);
@@ -673,10 +677,12 @@ export default function App() {
     navigator: boolean;
     history: boolean;
     appearance: boolean;
+    pathfinder: boolean;
   }>({
     navigator: false,
     history: false,
     appearance: false,
+    pathfinder: false,
   });
   const [customShortcuts, setCustomShortcuts] = useState<Record<ShortcutActionId, string>>(loadCustomShortcuts);
   const [hiddenTools, setHiddenTools] = useState<ToolId[]>(loadHiddenTools);
@@ -743,6 +749,10 @@ export default function App() {
     pointCount: 0,
   });
   const [transformEachOpen, setTransformEachOpen] = useState(false);
+  const [colorPickerTarget, setColorPickerTarget] = useState<'fill' | 'stroke' | null>(null);
+  const [transformDialogKind, setTransformDialogKind] = useState<TransformDialogKind | null>(null);
+  const [transformDialogPivot, setTransformDialogPivot] = useState<{ x: number; y: number } | null>(null);
+  const transformPreviewBaseObjectsRef = useRef<VectorObject[] | null>(null);
   const [rotateModalOpen, setRotateModalOpen] = useState(false);
   const [rotatePivot, setRotatePivot] = useState<{ x: number; y: number } | null>(null);
   const [rotateDefaultCenter, setRotateDefaultCenter] = useState<{ x: number; y: number } | null>(null);
@@ -1082,15 +1092,11 @@ export default function App() {
   }, [fitArtboard]);
 
   useEffect(() => {
-    if (!footerZoomOpen) return;
-    const onDown = (ev: MouseEvent) => {
-      if (footerZoomRef.current && !footerZoomRef.current.contains(ev.target as Node)) {
-        setFooterZoomOpen(false);
-      }
-    };
-    window.addEventListener('mousedown', onDown);
-    return () => window.removeEventListener('mousedown', onDown);
-  }, [footerZoomOpen]);
+    if (drawMode === 'inside' && (!drawInsideTargetId || !doc.objects.some((o) => o.id === drawInsideTargetId))) {
+      setDrawMode('normal');
+      setDrawInsideTargetId(null);
+    }
+  }, [drawMode, drawInsideTargetId, doc.objects]);
 
   // IndexedDB crash-guard lifecycle & workspace hydration
   useEffect(() => {
@@ -1464,6 +1470,17 @@ export default function App() {
 
   const handleCanvasCommitObjects = useCallback(
     (nextObjects: VectorObject[], nextSelected?: string[]) => {
+      if (drawMode === 'inside' && drawInsideTargetId && nextObjects.length > doc.objects.length) {
+        const inserted = applyDrawInsideInsertion(doc.objects, nextObjects, drawInsideTargetId);
+        if (inserted) {
+          commitObjects(
+            inserted.objects,
+            nextSelected ?? inserted.addedIds,
+            'Gambar di Dalam (Draw Inside)'
+          );
+          return;
+        }
+      }
       if (drawMode === 'behind' && nextObjects.length > doc.objects.length) {
         const prevIds = new Set(doc.objects.map((o) => o.id));
         const added = nextObjects.filter((o) => !prevIds.has(o.id));
@@ -1475,7 +1492,7 @@ export default function App() {
       }
       commitObjects(nextObjects, nextSelected);
     },
-    [drawMode, doc.objects, commitObjects]
+    [drawMode, drawInsideTargetId, doc.objects, commitObjects]
   );
 
   const previewObjects = useCallback(
@@ -2034,15 +2051,170 @@ export default function App() {
     [commitObjects, handleCommitRotateCopy, appendMacroStep]
   );
 
+  const executeTransformDialogPayload = useCallback(
+    (
+      base: VectorObject[],
+      targetIds: string[],
+      payload: TransformDialogPayload,
+      pivot: { x: number; y: number },
+      copy: boolean
+    ) => {
+      const isLocked = (o: VectorObject) => isObjectEffectivelyLocked(o, docRef.current.layers);
+      if (payload.kind === 'move') {
+        return applyMoveTransformDialog(base, targetIds, { dx: payload.dx, dy: payload.dy, copy }, isLocked);
+      }
+      if (payload.kind === 'scale') {
+        return applyScaleTransformDialog(
+          base,
+          targetIds,
+          {
+            uniform: payload.uniform,
+            uniformPct: payload.uniformPct,
+            scaleXPct: payload.scaleXPct,
+            scaleYPct: payload.scaleYPct,
+            scaleStrokesAndEffects: payload.scaleStrokesAndEffects,
+            pivot,
+            copy,
+          },
+          isLocked
+        );
+      }
+      if (payload.kind === 'reflect') {
+        return applyReflectTransformDialog(
+          base,
+          targetIds,
+          { axis: payload.axis, angleDeg: payload.angleDeg, pivot, copy },
+          isLocked
+        );
+      }
+      return applyShearTransformDialog(
+        base,
+        targetIds,
+        {
+          shearAngleDeg: payload.shearAngleDeg,
+          axis: payload.axis,
+          axisAngleDeg: payload.axisAngleDeg,
+          pivot,
+          copy,
+        },
+        isLocked
+      );
+    },
+    []
+  );
+
+  const handleOpenTransformDialog = useCallback(
+    (kind: TransformDialogKind, explicitPivot?: { x: number; y: number }) => {
+      const curSelected = selectedIdsRef.current;
+      const curObjects = docRef.current.objects;
+      if (curSelected.length === 0) {
+        setNoticeBanner('Pilih minimal satu objek terlebih dahulu untuk transformasi presisi.');
+        return;
+      }
+      const center = computeSelectionRotateCenter(curObjects, curSelected) ?? { x: 0, y: 0 };
+      const piv = explicitPivot ?? rotatePivot ?? center;
+      transformPreviewBaseObjectsRef.current = curObjects;
+      setTransformDialogPivot(piv);
+      setTransformDialogKind(kind);
+    },
+    [computeSelectionRotateCenter, rotatePivot]
+  );
+
+  const handlePreviewTransformDialog = useCallback(
+    (payload: TransformDialogPayload | null) => {
+      const base = transformPreviewBaseObjectsRef.current;
+      if (!base) return;
+      if (!payload) {
+        previewObjects(base);
+        return;
+      }
+      const curSelected = selectedIdsRef.current;
+      const piv = transformDialogPivot ?? computeSelectionRotateCenter(base, curSelected) ?? { x: 0, y: 0 };
+      const res = executeTransformDialogPayload(base, curSelected, payload, piv, false);
+      previewObjects(res.objects);
+    },
+    [computeSelectionRotateCenter, executeTransformDialogPayload, previewObjects, transformDialogPivot]
+  );
+
+  const handleApplyTransformDialog = useCallback(
+    (payload: TransformDialogPayload, copy: boolean) => {
+      const base = transformPreviewBaseObjectsRef.current ?? docRef.current.objects;
+      const curSelected = selectedIdsRef.current;
+      const piv = transformDialogPivot ?? computeSelectionRotateCenter(base, curSelected) ?? { x: 0, y: 0 };
+      transformPreviewBaseObjectsRef.current = null;
+      setTransformDialogKind(null);
+      if (curSelected.length === 0) return;
+
+      const res = executeTransformDialogPayload(base, curSelected, payload, piv, copy);
+      const actionLabel =
+        payload.kind === 'move'
+          ? copy ? 'Salin & Geser (Move)' : 'Move (Geser Presisi)'
+          : payload.kind === 'scale'
+          ? copy ? 'Salin & Skala (Scale)' : 'Scale (Skala Presisi)'
+          : payload.kind === 'reflect'
+          ? copy ? 'Salin & Cermin (Reflect)' : 'Reflect (Cermin)'
+          : copy ? 'Salin & Shear' : 'Shear (Miringkan)';
+
+      if (copy && res.selectedIds.length > 0) {
+        if (payload.kind === 'move') {
+          powerDuplicateDeltaRef.current = { dx: payload.dx, dy: payload.dy, dRotation: 0, scaleX: 1, scaleY: 1 };
+        } else if (payload.kind === 'scale') {
+          const sx = Math.max(0.05, (payload.uniform ? payload.uniformPct : payload.scaleXPct) / 100);
+          const sy = Math.max(0.05, (payload.uniform ? payload.uniformPct : payload.scaleYPct) / 100);
+          powerDuplicateDeltaRef.current = { dx: 0, dy: 0, dRotation: 0, scaleX: sx, scaleY: sy };
+        } else {
+          powerDuplicateDeltaRef.current = null;
+        }
+        if (powerDuplicateDeltaRef.current) {
+          powerDuplicateSeedRef.current = { ids: res.selectedIds, baseObjects: res.objects };
+        }
+      }
+
+      commitObjects(res.objects, copy ? res.selectedIds : undefined, actionLabel);
+      appendMacroStep('transform', actionLabel, { ...payload, copy, pivot: piv });
+      setNoticeBanner(
+        copy && powerDuplicateDeltaRef.current
+          ? `${actionLabel} diterapkan — tekan Ctrl+D untuk mengulang (Power Duplicate).`
+          : `${actionLabel} diterapkan.`
+      );
+    },
+    [appendMacroStep, commitObjects, computeSelectionRotateCenter, executeTransformDialogPayload, transformDialogPivot]
+  );
+
+  const handleApplyColorPicker = useCallback(
+    (hex: string, target: 'fill' | 'stroke') => {
+      if (target === 'fill') {
+        setActiveFill(hex);
+      } else {
+        setActiveStroke(hex);
+      }
+      if (selectedIds.length > 0) {
+        commitObjects(
+          doc.objects.map((o) => {
+            if (!selectedIds.includes(o.id)) return o;
+            if (target === 'fill') {
+              return { ...o, fill: hex, fillSwatchId: null, gradient: null, patternId: null };
+            }
+            return { ...o, stroke: hex, strokeSwatchId: null, strokeWidth: Math.max(1, o.strokeWidth) };
+          }),
+          undefined,
+          target === 'fill' ? 'Color Picker (Fill)' : 'Color Picker (Stroke)'
+        );
+      }
+      setColorPickerTarget(null);
+    },
+    [selectedIds, doc.objects, commitObjects]
+  );
+
   useEffect(() => {
     setRotatePivot(null);
   }, [selectedIds]);
 
   useEffect(() => {
-    if (!['rotate', 'reflect', 'scaleTool', 'shear'].includes(activeTool) && !rotateModalOpen) {
+    if (!['rotate', 'reflect', 'scaleTool', 'shear'].includes(activeTool) && !rotateModalOpen && !transformDialogKind) {
       setRotatePivot(null);
     }
-  }, [activeTool, rotateModalOpen]);
+  }, [activeTool, rotateModalOpen, transformDialogKind]);
 
   const handleGenerateContour = useCallback(
     (direction: 'outward' | 'inward', steps: number, offsetPx: number, endFillColor?: string | null) => {
@@ -2687,8 +2859,68 @@ export default function App() {
   }, [doc.objects, selectedIds, commitObjects]);
 
   const handleUnlockAll = useCallback(() => {
-    commitObjects(doc.objects.map((o) => ({ ...o, locked: false })));
+    commitObjects(doc.objects.map((o) => ({ ...o, locked: false })), undefined, 'Unlock All');
   }, [doc.objects, commitObjects]);
+
+  const handleHideSelected = useCallback(() => {
+    if (selectedIds.length === 0) return;
+    commitObjects(
+      doc.objects.map((o) => (selectedIds.includes(o.id) ? { ...o, visible: false } : o)),
+      [],
+      'Hide Selection'
+    );
+  }, [doc.objects, selectedIds, commitObjects]);
+
+  const handleShowAllHidden = useCallback(() => {
+    commitObjects(
+      doc.objects.map((o) => ({ ...o, visible: true })),
+      undefined,
+      'Show All'
+    );
+  }, [doc.objects, commitObjects]);
+
+  const handleChangeTextCase = useCallback(
+    (mode: 'upper' | 'lower' | 'title' | 'sentence') => {
+      if (selectedIds.length === 0) return;
+      const transform = (str: string) => {
+        if (mode === 'upper') return str.toUpperCase();
+        if (mode === 'lower') return str.toLowerCase();
+        if (mode === 'title') {
+          return str.replace(/\b\w+/g, (w) => w.charAt(0).toUpperCase() + w.slice(1).toLowerCase());
+        }
+        const trimmed = str.toLowerCase();
+        return trimmed.charAt(0).toUpperCase() + trimmed.slice(1);
+      };
+      let changed = false;
+      const next = doc.objects.map((o) => {
+        if (!selectedIds.includes(o.id) || o.type !== 'text') return o;
+        changed = true;
+        return { ...o, text: transform(o.text) };
+      });
+      if (changed) {
+        commitObjects(next, undefined, 'Change Case');
+      }
+    },
+    [doc.objects, selectedIds, commitObjects]
+  );
+
+  const handleSetTextOrientation = useCallback(
+    (vertical: boolean) => {
+      const hasTextSel = doc.objects.some((o) => selectedIds.includes(o.id) && o.type === 'text');
+      if (hasTextSel) {
+        commitObjects(
+          doc.objects.map((o) =>
+            selectedIds.includes(o.id) && o.type === 'text' ? { ...o, verticalText: vertical } : o
+          ),
+          undefined,
+          vertical ? 'Vertical Type' : 'Horizontal Type'
+        );
+      } else {
+        setActiveTool(vertical ? 'verticalType' : 'text');
+      }
+    },
+    [doc.objects, selectedIds, commitObjects]
+  );
 
   const handleToggleAnchorSmooth = useCallback(
     (objectId: string, pointIdx: number) => {
@@ -2731,7 +2963,7 @@ export default function App() {
   );
 
   const handleToggleFloatingPanel = useCallback(
-    (panel: 'navigator' | 'history' | 'appearance') => {
+    (panel: 'navigator' | 'history' | 'appearance' | 'pathfinder') => {
       setFloatingPanels((prev) => ({ ...prev, [panel]: !prev[panel] }));
     },
     []
@@ -3165,14 +3397,34 @@ export default function App() {
   }, [activeFill, activeTool, selectedIds, doc.objects, commitObjects]);
 
   const handleToggleDrawMode = useCallback(() => {
+    const selObjs = docRef.current.objects.filter((o) => selectedIdsRef.current.includes(o.id));
+    const eligibleTarget =
+      selObjs.length === 1 &&
+      selObjs[0].type !== 'text' &&
+      selObjs[0].type !== 'image' &&
+      selObjs[0].type !== 'symbol'
+        ? selObjs[0]
+        : null;
+
     setDrawMode((prev) => {
-      const next = prev === 'normal' ? 'behind' : 'normal';
-      setNoticeBanner(
-        next === 'behind'
-          ? 'Mode Menggambar: Draw Behind aktif (objek baru ditempatkan di belakang).'
-          : 'Mode Menggambar: Draw Normal aktif.'
-      );
-      return next;
+      if (prev === 'normal') {
+        setDrawInsideTargetId(null);
+        setNoticeBanner('Mode Menggambar: Draw Behind aktif (objek baru ditempatkan di belakang).');
+        return 'behind';
+      }
+      if (prev === 'behind') {
+        if (eligibleTarget) {
+          setDrawInsideTargetId(eligibleTarget.id);
+          setNoticeBanner(`Mode Menggambar: Draw Inside aktif di dalam "${eligibleTarget.name}" (Esc / Shift+D untuk keluar).`);
+          return 'inside';
+        }
+        setDrawInsideTargetId(null);
+        setNoticeBanner('Mode Menggambar: Draw Normal aktif.');
+        return 'normal';
+      }
+      setDrawInsideTargetId(null);
+      setNoticeBanner('Mode Menggambar: Draw Normal aktif.');
+      return 'normal';
     });
   }, []);
 
@@ -4517,10 +4769,16 @@ export default function App() {
     { id: 'cmd_cloud_assets', label: 'Pustaka Aset Cloud Bersama (Simbol/Palet)', category: 'Cloud', action: () => { setCloudModalTab('sharedAssets'); setCloudModalOpen(true); } },
     { id: 'cmd_cloud_collab', label: 'Kolaborasi Live Multi-Pengguna (WebSocket)', category: 'Cloud', action: () => { setCloudModalTab('collab'); setCloudModalOpen(true); } },
     { id: 'cmd_transform_each', label: 'Transform Each (Skala/Rotasi Tiap Objek)', category: 'Objek', shortcut: 'Ctrl+Alt+Shift+D', disabled: selectedIds.length === 0, action: () => setTransformEachOpen(true) },
+    { id: 'cmd_move_dialog', label: 'Move (Geser Presisi)...', category: 'Objek', shortcut: 'Ctrl+Shift+M', disabled: selectedIds.length === 0, action: () => handleOpenTransformDialog('move') },
+    { id: 'cmd_scale_dialog', label: 'Scale (Skala Presisi)...', category: 'Objek', disabled: selectedIds.length === 0, action: () => handleOpenTransformDialog('scale') },
+    { id: 'cmd_reflect_dialog', label: 'Reflect (Cerminkan Objek)...', category: 'Objek', disabled: selectedIds.length === 0, action: () => handleOpenTransformDialog('reflect') },
+    { id: 'cmd_shear_dialog', label: 'Shear (Miringkan / Skew)...', category: 'Objek', disabled: selectedIds.length === 0, action: () => handleOpenTransformDialog('shear') },
     { id: 'cmd_rotate_dialog', label: 'Rotate (Putar Objek dengan Sudut & Pivot)...', category: 'Objek', disabled: selectedIds.length === 0, action: () => handleOpenRotateModal() },
+    { id: 'cmd_color_picker', label: 'Buka Color Picker (HSB / RGB / CMYK / Hex)', category: 'Warna', action: () => setColorPickerTarget(activeColorTarget) },
     { id: 'cmd_dist_h', label: 'Distribusi Jarak Horizontal Sama Rata', category: 'Objek', disabled: selectedIds.length < 2, action: () => handleDistribute('space-h', false) },
     { id: 'cmd_dist_v', label: 'Distribusi Jarak Vertikal Sama Rata', category: 'Objek', disabled: selectedIds.length < 2, action: () => handleDistribute('space-v', false) },
     { id: 'cmd_contour', label: 'Buat Kontur Konsentris (3 Lapis Luar)', category: 'Objek', disabled: selectedIds.length === 0, action: () => handleGenerateContour('outward', 3, 8, '#F59E0B') },
+    { id: 'cmd_pathfinder_panel', label: 'Buka/Tutup Panel Pathfinder (Shape Modes & Pathfinders)', category: 'Jendela', shortcut: 'Shift+Ctrl+F9', action: () => handleToggleFloatingPanel('pathfinder') },
     ...(Object.keys(TOOL_LABELS) as ToolId[]).map((tid) => ({
       id: `cmd_tool_${tid}`,
       label: `Alat: ${TOOL_LABELS[tid].split('—')[0].trim()}`,
@@ -4545,6 +4803,8 @@ export default function App() {
     handleToggle3DExtrude,
     handleCheckForUpdates,
     handleOpenRotateModal,
+    handleOpenTransformDialog,
+    activeColorTarget,
     themeMode,
   ]);
 
@@ -4568,11 +4828,28 @@ export default function App() {
           setIsolatedGroupId(chain.length > 1 ? chain[chain.length - 2].id : null);
           return;
         }
+        if (drawMode === 'inside') {
+          e.preventDefault();
+          setDrawMode('normal');
+          setDrawInsideTargetId(null);
+          setNoticeBanner('Keluar dari Mode Draw Inside.');
+          return;
+        }
         if (presentationMode) {
           e.preventDefault();
           setPresentationMode(false);
           return;
         }
+      }
+      if (meta && e.shiftKey && e.key === 'F9') {
+        e.preventDefault();
+        handleToggleFloatingPanel('pathfinder');
+        return;
+      }
+      if (meta && e.shiftKey && e.key.toLowerCase() === 'm') {
+        e.preventDefault();
+        handleOpenTransformDialog('move');
+        return;
       }
       if (!meta && e.shiftKey && e.key.toLowerCase() === 'f') {
         e.preventDefault();
@@ -4730,10 +5007,32 @@ export default function App() {
         setNewDocModal(true);
         return;
       }
-      if (e.key === 'Enter' && !meta && activeTool === 'rotate' && selectedIds.length > 0 && !rotateModalOpen) {
-        e.preventDefault();
-        handleOpenRotateModal();
-        return;
+      if (e.key === 'Enter' && !meta && selectedIds.length > 0 && !rotateModalOpen && !transformDialogKind) {
+        if (activeTool === 'rotate') {
+          e.preventDefault();
+          handleOpenRotateModal();
+          return;
+        }
+        if (activeTool === 'scaleTool' || activeTool === 'freeTransform') {
+          e.preventDefault();
+          handleOpenTransformDialog('scale');
+          return;
+        }
+        if (activeTool === 'reflect') {
+          e.preventDefault();
+          handleOpenTransformDialog('reflect');
+          return;
+        }
+        if (activeTool === 'shear') {
+          e.preventDefault();
+          handleOpenTransformDialog('shear');
+          return;
+        }
+        if (activeTool === 'select') {
+          e.preventDefault();
+          handleOpenTransformDialog('move');
+          return;
+        }
       }
       if (e.key === 'Delete' || e.key === 'Backspace') {
         if (activeTool === 'direct' && (selectedAnchors.length > 0 || selectedAnchor)) {
@@ -4814,10 +5113,16 @@ export default function App() {
         }
       }
 
+      const k = e.key.toLowerCase();
+      if (k === 'd' && !meta && !e.altKey && e.shiftKey) {
+        handleToggleDrawMode();
+        return;
+      }
+
       const pressedCombo = formatEventCombo(e);
       if (pressedCombo) {
         const matchedAction = (Object.entries(customShortcuts) as Array<[ShortcutActionId, string]>).find(
-          ([, combo]) => combo.toLowerCase() === pressedCombo.toLowerCase()
+          ([, combo]) => combo.trim() !== '' && combo.toLowerCase() === pressedCombo.toLowerCase()
         )?.[0];
         if (matchedAction && matchedAction.startsWith('tool_')) {
           setActiveTool(matchedAction.slice(5) as ToolId);
@@ -4825,7 +5130,6 @@ export default function App() {
         }
       }
 
-      const k = e.key.toLowerCase();
       if (k === 'x') {
         if (e.shiftKey) handleSwapFillStroke();
         else setActiveColorTarget((t) => (t === 'fill' ? 'stroke' : 'fill'));
@@ -4834,8 +5138,7 @@ export default function App() {
       } else if ((e.key === '~' || e.key === '`') && e.shiftKey) {
         setActiveTool('curvature');
       } else if (k === 'd' && !meta) {
-        if (e.shiftKey) handleToggleDrawMode();
-        else handleResetColors();
+        handleResetColors();
       } else if (k === 'f' && !meta && !e.shiftKey) {
         setPresentationMode((v) => !v);
       } else if (e.key === ',' && !meta) {
@@ -4876,6 +5179,7 @@ export default function App() {
     selectedAnchor,
     selectedAnchors,
     isolatedGroupId,
+    drawMode,
     doc.groups,
     handleDuplicateSelected,
     handleGroupSelected,
@@ -4894,7 +5198,9 @@ export default function App() {
     customShortcuts,
     presentationMode,
     rotateModalOpen,
+    transformDialogKind,
     handleOpenRotateModal,
+    handleOpenTransformDialog,
   ]);
 
   useEffect(() => {
@@ -4907,6 +5213,12 @@ export default function App() {
     () => doc.objects.filter((o) => selectedIds.includes(o.id)),
     [doc.objects, selectedIds]
   );
+
+  const drawInsideEligible = useMemo(() => {
+    if (selectedObjects.length !== 1) return false;
+    const target = selectedObjects[0];
+    return target.type !== 'text' && target.type !== 'image' && target.type !== 'symbol';
+  }, [selectedObjects]);
 
   useEffect(() => {
     if (selectedObjects.length === 1 && selectedObjects[0].type === 'text') {
@@ -5156,6 +5468,7 @@ export default function App() {
         onDistribute={handleDistribute}
         onOpenTransformEach={() => setTransformEachOpen(true)}
         onOpenRotateModal={() => handleOpenRotateModal()}
+        onOpenTransformDialog={(kind) => handleOpenTransformDialog(kind)}
         onGenerateContour={(dir, steps, offset) => handleGenerateContour(dir, steps, offset, '#F59E0B')}
         onOpenRecolorModal={() => setRecolorModalOpen(true)}
         onOpenGraphModal={() => setGraphModalOpen(true)}
@@ -5187,6 +5500,61 @@ export default function App() {
           setTutorialTourOpen(true);
         }}
         onOpenAboutModal={() => setAboutModalOpen(true)}
+        onSaveDocument={() => handleExport('ai')}
+        onQuickExportPng={() => handleExport('png', 2)}
+        onCloseActiveDoc={() => {
+          if (documents.length <= 1) {
+            handleResetWorkspace();
+            return;
+          }
+          const remaining = documents.filter((d) => d.id !== doc.id);
+          setDocuments(remaining);
+          const nextDoc = remaining[remaining.length - 1];
+          setActiveDocId(nextDoc.id);
+          setSelectedIds([]);
+          setActiveLayerId(nextDoc.layers[0]?.id ?? 'layer_1');
+          fitArtboard(nextDoc.artboard);
+        }}
+        onPasteInPlace={() => handlePaste(true)}
+        onHideSelected={handleHideSelected}
+        onShowAll={handleShowAllHidden}
+        onGroupSelected={handleGroupSelected}
+        onUngroupSelected={handleUngroupSelected}
+        onAlignSelected={(mode) => handleAlign(mode, selectedIds.length <= 1)}
+        onQuickPathfinder={handlePathfinder}
+        onAddArtboard={handleAddArtboard}
+        documentColorSpace={
+          getIccProfile(docPrintSettings.iccProfileId, doc.customIccProfiles ?? []).colorSpace === 'RGB'
+            ? 'RGB'
+            : 'CMYK'
+        }
+        onChangeDocumentColorSpace={(cs) =>
+          handleUpdatePrintSettings({
+            ...docPrintSettings,
+            iccProfileId: cs === 'RGB' ? 'srgb' : 'fogra39',
+          })
+        }
+        recentFontFamilies={recentFontFamilies}
+        activeFontSize={activeFontSize}
+        onChangeTextCharacter={handleChangeTextCharacter}
+        onChangeTextCase={handleChangeTextCase}
+        onSetTextOrientation={handleSetTextOrientation}
+        smartGuides={smartGuides}
+        onToggleSmartGuides={() => setSmartGuides((v) => !v)}
+        documents={documents.map((d) => ({
+          id: d.id,
+          title: d.title,
+          sourceFormat: d.sourceFormat,
+        }))}
+        activeDocId={doc.id}
+        onSelectDoc={(id) => {
+          const target = documents.find((d) => d.id === id);
+          if (!target) return;
+          setActiveDocId(id);
+          setSelectedIds([]);
+          setActiveLayerId(target.layers[0]?.id ?? 'layer_1');
+          fitArtboard(target.artboard);
+        }}
       />
       )}
 
@@ -5353,7 +5721,10 @@ export default function App() {
         systemFontCount={systemFonts.length}
         localFontStatus={localFontStatus}
         onLoadLocalFonts={handleLoadLocalFonts}
+        onOpenColorPicker={(target) => setColorPickerTarget(target)}
         showOptionsStrip={showControlBar}
+        zoom={zoom}
+        colorSpaceLabel={getIccProfile(docPrintSettings.iccProfileId, doc.customIccProfiles ?? []).colorSpace}
       />
       )}
 
@@ -5366,19 +5737,27 @@ export default function App() {
           onDoubleClickTool={(tool) => {
             if (tool === 'rotate') {
               handleOpenRotateModal();
-            } else if (tool === 'reflect' && selectedIds.length > 0) {
-              handleFlipSelected('horizontal');
+            } else if (tool === 'select') {
+              handleOpenTransformDialog('move');
+            } else if (tool === 'scaleTool' || tool === 'freeTransform') {
+              handleOpenTransformDialog('scale');
+            } else if (tool === 'reflect') {
+              handleOpenTransformDialog('reflect');
+            } else if (tool === 'shear') {
+              handleOpenTransformDialog('shear');
             }
           }}
           activeFill={activeFill}
           activeStroke={activeStroke}
           activeColorTarget={activeColorTarget}
           onSetColorTarget={setActiveColorTarget}
+          onOpenColorPicker={(target) => setColorPickerTarget(target)}
           onSwapFillStroke={handleSwapFillStroke}
           onResetColors={handleResetColors}
           onClearActiveColor={handleClearActiveColor}
           hiddenTools={hiddenTools}
           drawMode={drawMode}
+          drawInsideEligible={drawInsideEligible}
           onToggleDrawMode={handleToggleDrawMode}
           onToggleScreenMode={() => setPresentationMode((v) => !v)}
           onApplySolidColor={handleApplySolidColor}
@@ -5459,9 +5838,41 @@ export default function App() {
             </div>
           )}
 
-          {/* Desktop Floating Mini-Panels (Window → Navigator / History / Appearance) */}
-          {!presentationMode && (floatingPanels.navigator || floatingPanels.history || floatingPanels.appearance) && (
+          {/* Desktop Floating Mini-Panels (Window → Pathfinder / Navigator / History / Appearance) */}
+          {!presentationMode && (floatingPanels.navigator || floatingPanels.history || floatingPanels.appearance || floatingPanels.pathfinder) && (
             <div className="hidden lg:flex flex-col gap-2.5 absolute top-3 right-3 z-30 w-72 max-h-[calc(100%-24px)] overflow-y-auto pointer-events-auto">
+              {floatingPanels.pathfinder && (
+                <div className="bg-[#1E1E1E]/95 backdrop-blur-sm border border-[#454545] rounded-lg shadow-2xl overflow-hidden">
+                  <div className="px-2.5 py-1.5 bg-[#252525] border-b border-[#383838] flex items-center justify-between">
+                    <span className="text-[11px] font-semibold text-[#F2F2F2] flex items-center gap-1.5">
+                      <svg width="13" height="11" viewBox="0 0 18 14" fill="none" className="text-[#FF9A00]" aria-hidden="true">
+                        <rect x="1.5" y="1.5" width="8.5" height="7.5" stroke="currentColor" strokeWidth="1.4" />
+                        <rect x="8" y="5" width="8.5" height="7.5" fill="currentColor" fillOpacity="0.35" stroke="currentColor" strokeWidth="1.4" />
+                      </svg>
+                      Pathfinder
+                    </span>
+                    <button
+                      type="button"
+                      aria-label="Tutup Panel Pathfinder"
+                      onClick={() => handleToggleFloatingPanel('pathfinder')}
+                      className="p-0.5 rounded text-[#A0A0A0] hover:text-white hover:bg-[#323232]"
+                    >
+                      <X className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                  <div className="p-2.5">
+                    <PathfinderPanel
+                      nonTextSelectedCount={selectedObjects.filter((o) => o.type !== 'text').length}
+                      primary={selectedObjects[0] ?? null}
+                      onPathfinder={handlePathfinder}
+                      onCreateCompoundShape={handleCreateCompoundShape}
+                      onUpdateCompoundShapeOp={handleUpdateCompoundShapeOp}
+                      onExpandCompoundShape={handleExpandCompoundShape}
+                    />
+                  </div>
+                </div>
+              )}
+
               {floatingPanels.appearance && (
                 <div className="bg-[#1E1E1E]/95 backdrop-blur-sm border border-[#454545] rounded-lg shadow-2xl overflow-hidden">
                   <div className="px-2.5 py-1.5 bg-[#252525] border-b border-[#383838] flex items-center justify-between">
@@ -5794,6 +6205,8 @@ export default function App() {
             rotatePivot={rotatePivot}
             onChangeRotatePivot={setRotatePivot}
             onOpenRotateDialog={(piv) => handleOpenRotateModal(piv)}
+            onOpenTransformDialog={(kind, piv) => handleOpenTransformDialog(kind, piv)}
+            drawInsideTargetId={drawMode === 'inside' ? drawInsideTargetId : null}
             onCommitRotateCopy={handleCommitRotateCopy}
             onCommitMoveCopy={handleCommitMoveCopy}
             penHistoryRef={penHistoryRef}
@@ -5813,29 +6226,33 @@ export default function App() {
           />
         </main>
 
-        {/* Desktop Right Inspector (Collapsible to Icon Rail & Resizable 260-460px) */}
-        {!presentationMode && inspectorCollapsed && (
+        {/* Desktop Right Icon Dock (Always Visible — Adobe Illustrator CC Layout) */}
+        {!presentationMode && (
           <aside
             aria-label="Dock Ikon Panel Kanan"
-            className="hidden lg:flex flex-col items-center w-10 bg-[#1E1E1E] border-l border-[#454545] py-2 gap-1.5 shrink-0 select-none z-20"
+            className="hidden lg:flex flex-col items-center w-9 bg-[#222222] border-l border-[#3A3A3A] py-1.5 gap-1 shrink-0 select-none z-20"
           >
             <button
               type="button"
-              aria-label="Buka Panel Kanan"
-              title="Buka Panel Inspector"
-              onClick={() => setInspectorCollapsed(false)}
-              className="w-7 h-7 rounded flex items-center justify-center text-[#A0A0A0] hover:text-[#F2F2F2] hover:bg-[#323232] transition-colors"
+              aria-label={inspectorCollapsed ? 'Buka Panel Kanan' : 'Ciutkan Panel Kanan'}
+              title={inspectorCollapsed ? 'Expand Panels' : 'Collapse to Icons'}
+              onClick={() => setInspectorCollapsed((v) => !v)}
+              className="w-7 h-6 rounded flex items-center justify-center text-[#A0A0A0] hover:text-[#F2F2F2] hover:bg-[#323232] transition-colors"
             >
-              <PanelRightOpen className="w-4 h-4" />
+              {inspectorCollapsed ? (
+                <PanelRightOpen className="w-3.5 h-3.5" />
+              ) : (
+                <PanelRightClose className="w-3.5 h-3.5" />
+              )}
             </button>
-            <div className="w-6 h-px bg-[#454545] my-0.5" />
+            <div className="w-5 h-px bg-[#3A3A3A] my-0.5" />
             {([
-              { id: 'properties', label: 'Properties', icon: <SlidersHorizontal className="w-4 h-4" /> },
-              { id: 'layers', label: 'Layers', icon: <Layers2 className="w-4 h-4" /> },
-              { id: 'swatches', label: 'Swatches & Color', icon: <Palette className="w-4 h-4" /> },
-              { id: 'assets', label: 'Symbols, Patterns & Graphic Styles', icon: <Stamp className="w-4 h-4" /> },
+              { id: 'properties', label: 'Properties', icon: <SlidersHorizontal className="w-3.5 h-3.5" /> },
+              { id: 'layers', label: 'Layers', icon: <Layers2 className="w-3.5 h-3.5" /> },
+              { id: 'swatches', label: 'Swatches & Color', icon: <Palette className="w-3.5 h-3.5" /> },
+              { id: 'assets', label: 'Libraries & Assets', icon: <Stamp className="w-3.5 h-3.5" /> },
             ] as const).map((item) => {
-              const isSelectedTab = inspectorTab === item.id;
+              const isSelectedTab = !inspectorCollapsed && inspectorTab === item.id;
               return (
                 <button
                   key={item.id}
@@ -5848,53 +6265,90 @@ export default function App() {
                   }}
                   className={`w-7 h-7 rounded flex items-center justify-center transition-colors relative ${
                     isSelectedTab
-                      ? 'bg-[#323232] text-[#FF9A00]'
-                      : 'text-[#A0A0A0] hover:text-[#F2F2F2] hover:bg-[#2B2B2B]'
+                      ? 'bg-[#363636] text-[#FF9A00]'
+                      : 'text-[#B0B0B0] hover:text-[#F2F2F2] hover:bg-[#2F2F2F]'
                   }`}
                 >
+                  {isSelectedTab && (
+                    <span className="absolute left-0 top-1 bottom-1 w-0.5 rounded-r bg-[#FF9A00]" />
+                  )}
                   {item.icon}
                 </button>
               );
             })}
-            <div className="w-6 h-px bg-[#454545] my-0.5" />
+            <div className="w-5 h-px bg-[#3A3A3A] my-0.5" />
+            <button
+              type="button"
+              aria-label="Character & Font Manager"
+              title="Character / Font Manager"
+              onClick={() => setFontManagerModalOpen(true)}
+              className="w-7 h-7 rounded flex items-center justify-center text-[#B0B0B0] hover:text-[#F2F2F2] hover:bg-[#2F2F2F] transition-colors"
+            >
+              <Type className="w-3.5 h-3.5" />
+            </button>
+            <button
+              type="button"
+              aria-label="Panel Pathfinder Mengambang"
+              title="Pathfinder (Shift+Ctrl+F9)"
+              onClick={() => handleToggleFloatingPanel('pathfinder')}
+              className={`w-7 h-7 rounded flex items-center justify-center transition-colors ${
+                floatingPanels.pathfinder
+                  ? 'bg-[#363636] text-[#FF9A00]'
+                  : 'text-[#B0B0B0] hover:text-[#F2F2F2] hover:bg-[#2F2F2F]'
+              }`}
+            >
+              <svg width="14" height="12" viewBox="0 0 18 14" fill="none" aria-hidden="true">
+                <rect x="1.5" y="1.5" width="8.5" height="7.5" stroke="currentColor" strokeWidth="1.4" />
+                <rect x="8" y="5" width="8.5" height="7.5" fill="currentColor" fillOpacity="0.35" stroke="currentColor" strokeWidth="1.4" />
+              </svg>
+            </button>
             <button
               type="button"
               aria-label="Panel Appearance Mengambang"
-              title="Appearance (Floating)"
+              title="Appearance"
               onClick={() => handleToggleFloatingPanel('appearance')}
               className={`w-7 h-7 rounded flex items-center justify-center transition-colors ${
                 floatingPanels.appearance
-                  ? 'bg-[#323232] text-[#FF9A00]'
-                  : 'text-[#A0A0A0] hover:text-[#F2F2F2] hover:bg-[#2B2B2B]'
+                  ? 'bg-[#363636] text-[#FF9A00]'
+                  : 'text-[#B0B0B0] hover:text-[#F2F2F2] hover:bg-[#2F2F2F]'
               }`}
             >
-              <Sparkles className="w-4 h-4" />
+              <Sparkles className="w-3.5 h-3.5" />
             </button>
             <button
               type="button"
               aria-label="Panel History Mengambang"
-              title="History (Floating)"
+              title="History"
               onClick={() => handleToggleFloatingPanel('history')}
               className={`w-7 h-7 rounded flex items-center justify-center transition-colors ${
                 floatingPanels.history
-                  ? 'bg-[#323232] text-[#FF9A00]'
-                  : 'text-[#A0A0A0] hover:text-[#F2F2F2] hover:bg-[#2B2B2B]'
+                  ? 'bg-[#363636] text-[#FF9A00]'
+                  : 'text-[#B0B0B0] hover:text-[#F2F2F2] hover:bg-[#2F2F2F]'
               }`}
             >
-              <History className="w-4 h-4" />
+              <History className="w-3.5 h-3.5" />
             </button>
             <button
               type="button"
               aria-label="Panel Navigator Mengambang"
-              title="Navigator (Floating)"
+              title="Navigator"
               onClick={() => handleToggleFloatingPanel('navigator')}
               className={`w-7 h-7 rounded flex items-center justify-center transition-colors ${
                 floatingPanels.navigator
-                  ? 'bg-[#323232] text-[#FF9A00]'
-                  : 'text-[#A0A0A0] hover:text-[#F2F2F2] hover:bg-[#2B2B2B]'
+                  ? 'bg-[#363636] text-[#FF9A00]'
+                  : 'text-[#B0B0B0] hover:text-[#F2F2F2] hover:bg-[#2F2F2F]'
               }`}
             >
-              <Compass className="w-4 h-4" />
+              <Compass className="w-3.5 h-3.5" />
+            </button>
+            <button
+              type="button"
+              aria-label="Asset Export"
+              title="Asset Export"
+              onClick={() => setExportModal(true)}
+              className="w-7 h-7 rounded flex items-center justify-center text-[#B0B0B0] hover:text-[#F2F2F2] hover:bg-[#2F2F2F] transition-colors mt-auto"
+            >
+              <Download className="w-3.5 h-3.5" />
             </button>
           </aside>
         )}
@@ -6288,205 +6742,42 @@ export default function App() {
         )}
       </div>
 
-      {/* Bottom Studio Context Bar (Illustrator Zoom Dropdown + Artboard Stepper + Live Readouts) */}
-      {!presentationMode && (() => {
-        const selBounds = selectedObjects.length > 0 ? getMultiBounds(selectedObjects) : null;
-        const activeIcc = getIccProfile(docPrintSettings.iccProfileId, doc.customIccProfiles ?? []);
-        const unitLabel = UNIT_LABELS[docPrintSettings.unit];
-        const activeAbIdx = Math.max(0, docArtboards.findIndex((ab) => ab.id === activeArtboardId));
-        const zoomPresets = [0.0625, 0.125, 0.25, 0.5, 0.6667, 1, 1.5, 2, 3, 4, 8, 16, 32, 64];
-        return (
-          <footer className="h-7 bg-[#202020] border-t border-[#454545] px-2.5 flex items-center justify-between text-[11px] text-[#A0A0A0] select-none shrink-0 gap-2 z-20">
-            <div className="flex items-center gap-2 min-w-0">
-              {/* Interactive Zoom Preset Selector (Illustrator Status Bar) */}
-              <div ref={footerZoomRef} className="relative shrink-0">
-                <button
-                  type="button"
-                  aria-label="Pilih Level Zoom Kanvas"
-                  title="Klik untuk memilih tingkat pembesaran kanvas"
-                  onClick={() => setFooterZoomOpen((v) => !v)}
-                  className="h-5 px-1.5 rounded bg-[#1E1E1E] hover:bg-[#323232] border border-[#454545] text-[#F2F2F2] font-mono-num text-[11px] flex items-center gap-1 transition-colors"
-                >
-                  <span>{Math.round(zoom * 100)}%</span>
-                  <ChevronDown className="w-3 h-3 opacity-70" />
-                </button>
-                {footerZoomOpen && (
-                  <div
-                    role="menu"
-                    aria-label="Preset Level Zoom"
-                    className="footer-zoom-menu absolute left-0 bottom-full mb-1 w-40 bg-[#2B2B2B] border border-[#454545] rounded-md shadow-2xl py-1 z-50 max-h-64 overflow-y-auto"
-                  >
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setFooterZoomOpen(false);
-                        fitArtboard(doc.artboard);
-                      }}
-                      className="w-full px-2.5 py-1 text-left text-[11px] text-[#F2F2F2] hover:bg-[#2680EB] hover:text-white flex items-center justify-between"
-                    >
-                      <span>Fit Artboard</span>
-                      <span className="text-[10px] opacity-65 font-mono-num">Ctrl+0</span>
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setFooterZoomOpen(false);
-                        setZoom(1);
-                      }}
-                      className="w-full px-2.5 py-1 text-left text-[11px] text-[#F2F2F2] hover:bg-[#2680EB] hover:text-white flex items-center justify-between"
-                    >
-                      <span>Actual Size</span>
-                      <span className="text-[10px] opacity-65 font-mono-num">100%</span>
-                    </button>
-                    <div className="my-1 border-t border-[#454545]" />
-                    {zoomPresets.map((zVal) => {
-                      const pctLabel =
-                        zVal === 0.0625
-                          ? '6.25%'
-                          : zVal === 0.125
-                          ? '12.5%'
-                          : zVal === 0.6667
-                          ? '66.67%'
-                          : `${Math.round(zVal * 100)}%`;
-                      const isCurrent = Math.abs(zoom - zVal) < 0.01;
-                      return (
-                        <button
-                          key={zVal}
-                          type="button"
-                          onClick={() => {
-                            setFooterZoomOpen(false);
-                            setZoom(zVal);
-                          }}
-                          className={`w-full px-2.5 py-1 text-left text-[11px] font-mono-num flex items-center justify-between hover:bg-[#2680EB] hover:text-white ${
-                            isCurrent ? 'text-[#FF9A00] font-semibold' : 'text-[#F2F2F2]'
-                          }`}
-                        >
-                          <span>{pctLabel}</span>
-                          {isCurrent && <span className="text-[9px]">●</span>}
-                        </button>
-                      );
-                    })}
-                  </div>
-                )}
-              </div>
-
-              {/* Artboard Stepper Navigation (Illustrator Status Bar) */}
-              <div className="hidden md:flex items-center gap-0.5 shrink-0">
-                <button
-                  type="button"
-                  aria-label="Artboard Pertama"
-                  title="Artboard Pertama"
-                  disabled={activeAbIdx <= 0}
-                  onClick={() => handleSelectArtboard(docArtboards[0].id)}
-                  className="p-0.5 rounded hover:bg-[#323232] disabled:opacity-30 text-[#A0A0A0] hover:text-[#F2F2F2]"
-                >
-                  <ChevronsLeft className="w-3.5 h-3.5" />
-                </button>
-                <button
-                  type="button"
-                  aria-label="Artboard Sebelumnya"
-                  title="Artboard Sebelumnya"
-                  disabled={activeAbIdx <= 0}
-                  onClick={() => handleSelectArtboard(docArtboards[Math.max(0, activeAbIdx - 1)].id)}
-                  className="p-0.5 rounded hover:bg-[#323232] disabled:opacity-30 text-[#A0A0A0] hover:text-[#F2F2F2]"
-                >
-                  <ChevronLeft className="w-3.5 h-3.5" />
-                </button>
-                <select
-                  aria-label="Pilih Artboard Aktif"
-                  value={activeArtboardId}
-                  onChange={(e) => handleSelectArtboard(e.target.value)}
-                  className="bg-[#1E1E1E] border border-[#454545] rounded px-1.5 py-0.5 text-[11px] text-[#F2F2F2] font-mono-num max-w-[190px]"
-                >
-                  {docArtboards.map((ab, idx) => (
-                    <option key={ab.id} value={ab.id}>
-                      {String(idx + 1).padStart(2, '0')} {ab.name} ({round2(ab.width)}×{round2(ab.height)})
-                    </option>
-                  ))}
-                </select>
-                <button
-                  type="button"
-                  aria-label="Artboard Berikutnya"
-                  title="Artboard Berikutnya"
-                  disabled={activeAbIdx >= docArtboards.length - 1}
-                  onClick={() =>
-                    handleSelectArtboard(docArtboards[Math.min(docArtboards.length - 1, activeAbIdx + 1)].id)
-                  }
-                  className="p-0.5 rounded hover:bg-[#323232] disabled:opacity-30 text-[#A0A0A0] hover:text-[#F2F2F2]"
-                >
-                  <ChevronRight className="w-3.5 h-3.5" />
-                </button>
-                <button
-                  type="button"
-                  aria-label="Artboard Terakhir"
-                  title="Artboard Terakhir"
-                  disabled={activeAbIdx >= docArtboards.length - 1}
-                  onClick={() => handleSelectArtboard(docArtboards[docArtboards.length - 1].id)}
-                  className="p-0.5 rounded hover:bg-[#323232] disabled:opacity-30 text-[#A0A0A0] hover:text-[#F2F2F2]"
-                >
-                  <ChevronsRight className="w-3.5 h-3.5" />
-                </button>
-              </div>
-
-              <div className="hidden lg:block h-3.5 w-px bg-[#454545] shrink-0" />
-              <span className="truncate pr-2 text-[#F2F2F2]">{TOOL_LABELS[activeTool]}</span>
-            </div>
-
-            <div className="flex items-center gap-2.5 shrink-0 font-mono-num">
-              {selBounds && (
-                <span className="hidden xl:inline text-[#2680EB]" title="Koordinat & Ukuran Seleksi">
-                  Sel: {formatUnitValue(selBounds.x, docPrintSettings.unit)},{' '}
-                  {formatUnitValue(selBounds.y, docPrintSettings.unit)} ·{' '}
-                  {formatUnitValue(selBounds.width, docPrintSettings.unit)}×
-                  {formatUnitValue(selBounds.height, docPrintSettings.unit)} {unitLabel}
-                </span>
-              )}
-              <span className="hidden sm:inline">
-                X: {formatUnitValue(cursorPos.x, docPrintSettings.unit)} · Y:{' '}
-                {formatUnitValue(cursorPos.y, docPrintSettings.unit)}
-                <button
-                  type="button"
-                  title="Klik untuk ganti unit (px / mm / cm / in / pt / pica)"
-                  onClick={() => {
-                    const order: DocumentUnit[] = ['px', 'mm', 'cm', 'in', 'pt', 'pica'];
-                    const idx = order.indexOf(docPrintSettings.unit);
-                    const nextUnit = order[(idx + 1) % order.length];
-                    handleUpdatePrintSettings({ ...docPrintSettings, unit: nextUnit });
-                  }}
-                  className="ml-1 px-1 rounded hover:bg-[#323232] text-[#F2F2F2] transition-colors"
-                >
-                  {unitLabel}
-                </button>
-              </span>
-              <button
-                type="button"
-                onClick={() => {
-                  setPrintModalTab('color');
-                  setPrintModalOpen(true);
-                }}
-                className={`hidden 2xl:inline px-1.5 py-0.5 rounded text-[10px] border transition-colors ${
-                  docPrintSettings.softProofing
-                    ? 'border-[#FF9A00]/60 text-[#FF9A00] bg-[#FF9A00]/10'
-                    : 'border-[#454545] text-[#F2F2F2] bg-[#1E1E1E] hover:bg-[#323232]'
-                }`}
-                title={`${activeIcc.name} — Klik untuk pengaturan ICC & Soft Proofing`}
-              >
-                {activeIcc.colorSpace}
-                {docPrintSettings.softProofing ? ' (Proof)' : ''}
-              </button>
-              <span>{doc.objects.length} objek</span>
-              <button
-                type="button"
-                onClick={() => setAboutModalOpen(true)}
-                title="NAYSOFT VECTA — Klik untuk Info & Ekspor Logo"
-                className="text-[#FF9A00] hover:text-[#FF5A1F] transition-colors font-medium"
-              >
-                v{APP_VERSION} · Build {APP_BUILD}
-              </button>
-            </div>
-          </footer>
-        );
-      })()}
+      {/* Bottom Studio Context Bar (Illustrator Zoom Dropdown + Artboard Stepper + Status Switcher) */}
+      {!presentationMode && (
+        <StatusBar
+          appVersion={APP_VERSION}
+          appBuild={APP_BUILD}
+          zoom={zoom}
+          onZoomChange={setZoom}
+          onFitArtboard={() => fitArtboard(doc.artboard)}
+          artboards={docArtboards}
+          activeArtboardId={activeArtboardId}
+          onSelectArtboard={handleSelectArtboard}
+          activeToolLabel={TOOL_LABELS[activeTool]}
+          activeTool={activeTool}
+          selectedObjects={selectedObjects}
+          totalObjectsCount={doc.objects.length}
+          cursorPos={cursorPos}
+          unit={docPrintSettings.unit}
+          onCycleUnit={() => {
+            const order: DocumentUnit[] = ['px', 'mm', 'cm', 'in', 'pt', 'pica'];
+            const idx = order.indexOf(docPrintSettings.unit);
+            const nextUnit = order[(idx + 1) % order.length];
+            handleUpdatePrintSettings({ ...docPrintSettings, unit: nextUnit });
+          }}
+          activeIcc={getIccProfile(docPrintSettings.iccProfileId, doc.customIccProfiles ?? [])}
+          softProofing={docPrintSettings.softProofing}
+          outlineMode={outlineMode}
+          drawMode={drawMode}
+          undoCount={activeHist.idx}
+          redoCount={Math.max(0, activeHist.stack.length - 1 - activeHist.idx)}
+          onOpenPrintColorModal={() => {
+            setPrintModalTab('color');
+            setPrintModalOpen(true);
+          }}
+          onOpenAboutModal={() => setAboutModalOpen(true)}
+        />
+      )}
 
       <OpenFileModal
         isOpen={openFileModal}
@@ -6881,6 +7172,33 @@ export default function App() {
           }
           setRotateModalOpen(false);
         }}
+      />
+
+      <TransformDialogs
+        kind={transformDialogKind}
+        selectionCount={selectedIds.length}
+        pivot={transformDialogPivot}
+        onPreview={handlePreviewTransformDialog}
+        onApply={handleApplyTransformDialog}
+        onClose={() => {
+          if (transformPreviewBaseObjectsRef.current) {
+            previewObjects(transformPreviewBaseObjectsRef.current);
+            transformPreviewBaseObjectsRef.current = null;
+          }
+          setTransformDialogKind(null);
+        }}
+      />
+
+      <ColorPickerModal
+        isOpen={colorPickerTarget !== null}
+        target={colorPickerTarget ?? 'fill'}
+        initialColor={colorPickerTarget === 'stroke' ? activeStroke : activeFill}
+        iccProfileId={docPrintSettings.iccProfileId}
+        renderingIntent={docPrintSettings.renderingIntent}
+        customIccProfiles={doc.customIccProfiles ?? []}
+        swatches={doc.swatches ?? DEFAULT_SWATCHES}
+        onApply={handleApplyColorPicker}
+        onClose={() => setColorPickerTarget(null)}
       />
 
       <AiVectorModal
