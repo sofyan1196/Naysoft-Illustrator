@@ -254,6 +254,10 @@ export const ControlBar: React.FC<ControlBarProps> = ({
     top: 68,
   });
   const [snapPopoverOpen, setSnapPopoverOpen] = useState(false);
+  const [snapPopoverPos, setSnapPopoverPos] = useState<{ left: number; top: number }>({
+    left: 8,
+    top: 68,
+  });
   const [anchorCornerRadius, setAnchorCornerRadius] = useState(12);
   const swatchPopoverRef = useRef<HTMLDivElement>(null);
   const strokeTriggerRef = useRef<HTMLButtonElement>(null);
@@ -261,6 +265,7 @@ export const ControlBar: React.FC<ControlBarProps> = ({
   const imageTraceRef = useRef<HTMLDivElement>(null);
   const imageTracePortalRef = useRef<HTMLDivElement>(null);
   const snapPopoverRef = useRef<HTMLDivElement>(null);
+  const snapPortalRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     if (!openColorMenu && !snapPopoverOpen && !strokePanelOpen && !imageTraceMenuOpen) return;
@@ -286,7 +291,12 @@ export const ControlBar: React.FC<ControlBarProps> = ({
       ) {
         setImageTraceMenuOpen(false);
       }
-      if (snapPopoverOpen && snapPopoverRef.current && !snapPopoverRef.current.contains(target)) {
+      if (
+        snapPopoverOpen &&
+        snapPopoverRef.current &&
+        !snapPopoverRef.current.contains(target) &&
+        (!snapPortalRef.current || !snapPortalRef.current.contains(target))
+      ) {
         setSnapPopoverOpen(false);
       }
     };
@@ -1705,52 +1715,69 @@ export const ControlBar: React.FC<ControlBarProps> = ({
                 aria-label="Snapping Quick Access"
                 title="Snapping Quick Access (Smart Guides, Grid, Pixel, Point)"
                 aria-expanded={snapPopoverOpen}
-                onClick={() => setSnapPopoverOpen((v) => !v)}
+                onClick={(e) => {
+                  const r = e.currentTarget.getBoundingClientRect();
+                  const menuW = 208;
+                  const estimatedH = 220;
+                  setSnapPopoverPos({
+                    left: Math.max(8, Math.min(window.innerWidth - menuW - 8, Math.round(r.right - menuW))),
+                    top: Math.max(8, Math.min(window.innerHeight - estimatedH - 8, Math.round(r.bottom + 6))),
+                  });
+                  setStrokePanelOpen(false);
+                  setOpenColorMenu(null);
+                  setImageTraceMenuOpen(false);
+                  setSnapPopoverOpen((v) => !v);
+                }}
                 className="px-1 py-0.5 rounded-r border border-l-0 border-[#454545] bg-[#2B2B2B] hover:bg-[#3A3A3A] text-[#A0A0A0] hover:text-white flex items-center"
               >
                 <ChevronDown className="w-3 h-3" />
               </button>
             </div>
 
-            {snapPopoverOpen && (
-              <div
-                role="menu"
-                aria-label="Snapping Quick Access Options"
-                className="absolute right-0 top-full mt-1 w-52 bg-[#252525] border border-[#454545] rounded-lg shadow-2xl p-2 z-50 space-y-1 text-[11px] text-[#E5E7EB]"
-              >
-                <div className="px-1 pb-1 border-b border-[#383838] text-[10px] font-semibold uppercase tracking-wider text-[#A0A0A0]">
-                  Snapping Options
-                </div>
-                <label className="flex items-center justify-between px-1.5 py-1 rounded hover:bg-[#323232] cursor-pointer">
-                  <span>Smart Guides</span>
-                  <input type="checkbox" checked={smartGuides} onChange={onToggleSmartGuides} className="accent-[#FF9A00]" />
-                </label>
-                {onToggleSnapToPoint && (
+            {snapPopoverOpen &&
+              typeof document !== 'undefined' &&
+              createPortal(
+                <div
+                  ref={snapPortalRef}
+                  role="menu"
+                  aria-label="Snapping Quick Access Options"
+                  style={{ left: snapPopoverPos.left, top: snapPopoverPos.top }}
+                  className="fixed z-[9999] w-52 max-h-[calc(100vh-24px)] overflow-y-auto bg-[#252525] border border-[#454545] rounded-lg shadow-2xl p-2 space-y-1 text-[11px] text-[#E5E7EB]"
+                >
+                  <div className="px-1 pb-1 border-b border-[#383838] text-[10px] font-semibold uppercase tracking-wider text-[#A0A0A0]">
+                    Snapping Options
+                  </div>
                   <label className="flex items-center justify-between px-1.5 py-1 rounded hover:bg-[#323232] cursor-pointer">
-                    <span>Snap to Point</span>
-                    <input type="checkbox" checked={snapToPoint} onChange={onToggleSnapToPoint} className="accent-[#FF9A00]" />
+                    <span>Smart Guides</span>
+                    <input type="checkbox" checked={smartGuides} onChange={onToggleSmartGuides} className="accent-[#FF9A00]" />
                   </label>
-                )}
-                {onToggleSnapToGrid && (
-                  <label className="flex items-center justify-between px-1.5 py-1 rounded hover:bg-[#323232] cursor-pointer">
-                    <span>Snap to Grid</span>
-                    <input type="checkbox" checked={snapToGrid} onChange={onToggleSnapToGrid} className="accent-[#FF9A00]" />
-                  </label>
-                )}
-                {onToggleSnapToPixel && (
-                  <label className="flex items-center justify-between px-1.5 py-1 rounded hover:bg-[#323232] cursor-pointer">
-                    <span>Snap to Pixel</span>
-                    <input type="checkbox" checked={snapToPixel} onChange={onToggleSnapToPixel} className="accent-[#FF9A00]" />
-                  </label>
-                )}
-                {onToggleShowGrid && (
-                  <label className="flex items-center justify-between px-1.5 py-1 rounded hover:bg-[#323232] cursor-pointer border-t border-[#383838] pt-1.5">
-                    <span>Show Grid</span>
-                    <input type="checkbox" checked={showGrid} onChange={onToggleShowGrid} className="accent-[#2680EB]" />
-                  </label>
-                )}
-              </div>
-            )}
+                  {onToggleSnapToPoint && (
+                    <label className="flex items-center justify-between px-1.5 py-1 rounded hover:bg-[#323232] cursor-pointer">
+                      <span>Snap to Point</span>
+                      <input type="checkbox" checked={snapToPoint} onChange={onToggleSnapToPoint} className="accent-[#FF9A00]" />
+                    </label>
+                  )}
+                  {onToggleSnapToGrid && (
+                    <label className="flex items-center justify-between px-1.5 py-1 rounded hover:bg-[#323232] cursor-pointer">
+                      <span>Snap to Grid</span>
+                      <input type="checkbox" checked={snapToGrid} onChange={onToggleSnapToGrid} className="accent-[#FF9A00]" />
+                    </label>
+                  )}
+                  {onToggleSnapToPixel && (
+                    <label className="flex items-center justify-between px-1.5 py-1 rounded hover:bg-[#323232] cursor-pointer">
+                      <span>Snap to Pixel</span>
+                      <input type="checkbox" checked={snapToPixel} onChange={onToggleSnapToPixel} className="accent-[#FF9A00]" />
+                    </label>
+                  )}
+                  {onToggleShowGrid && (
+                    <label className="flex items-center justify-between px-1.5 py-1 rounded hover:bg-[#323232] cursor-pointer border-t border-[#383838] pt-1.5">
+                      <span>Show Grid</span>
+                      <input type="checkbox" checked={showGrid} onChange={onToggleShowGrid} className="accent-[#2680EB]" />
+                    </label>
+                  )}
+                </div>,
+                document.body
+              )}
 
             <button
               type="button"

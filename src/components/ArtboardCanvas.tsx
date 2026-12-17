@@ -1489,6 +1489,7 @@ export const ArtboardCanvas: React.FC<ArtboardCanvasProps> = ({
       e.clientY,
       activeTool !== 'select' && activeTool !== 'groupSelect' && activeTool !== 'zoom'
     );
+    onCursorMove(pt);
 
     if (activeTool === 'zoom') {
       setDrag({
@@ -2138,6 +2139,7 @@ export const ArtboardCanvas: React.FC<ArtboardCanvasProps> = ({
     }
 
     const pt = toArtboardCoords(e.clientX, e.clientY, false);
+    onCursorMove(pt);
 
     if (activeTool === 'lasso') {
       if (!e.shiftKey) {

@@ -378,6 +378,37 @@ function isNearWhite(r: number, g: number, b: number): boolean {
   return r >= 242 && g >= 242 && b >= 242;
 }
 
+function colorDistSqRgb(r1: number, g1: number, b1: number, r2: number, g2: number, b2: number): number {
+  const rMean = (r1 + r2) * 0.5;
+  const dr = r1 - r2;
+  const dg = g1 - g2;
+  const db = b1 - b2;
+  return (2 + rMean / 256) * dr * dr + 4 * dg * dg + (2 + (255 - rMean) / 256) * db * db;
+}
+
+function distSqToSegmentRgb(
+  r: number,
+  g: number,
+  b: number,
+  r1: number,
+  g1: number,
+  b1: number,
+  r2: number,
+  g2: number,
+  b2: number
+): number {
+  const vx = r2 - r1;
+  const vy = g2 - g1;
+  const vz = b2 - b1;
+  const lenSq = vx * vx + vy * vy + vz * vz;
+  if (lenSq < 1) return colorDistSqRgb(r, g, b, r1, g1, b1);
+  const t = clamp(((r - r1) * vx + (g - g1) * vy + (b - b1) * vz) / lenSq, 0, 1);
+  const pr = r1 + vx * t;
+  const pg = g1 + vy * t;
+  const pb = b1 + vz * t;
+  return colorDistSqRgb(r, g, b, pr, pg, pb);
+}
+
 function quantizeBuffer(
   buffer: RasterBuffer,
   options: ImageTraceOptions
@@ -468,38 +499,83 @@ function quantizeBuffer(
     return { labels, palette };
   }
 
-  // Perceptually weighted deterministic K-means color quantization
+  // Perceptually weighted deterministic K-means color quantization with flat-interior seeding
   const k = clamp(Math.round(options.maxColors), 2, 24);
   const opaqueIndices: number[] = [];
-  for (let i = 0; i < total; i++) {
-    const idx = i * 4;
-    if (data[idx + 3] < 96) continue;
-    if (options.ignoreWhite && isNearWhite(data[idx], data[idx + 1], data[idx + 2])) {
-      continue;
+  const flatIndices: number[] = [];
+
+  for (let y = 0; y < height; y++) {
+    for (let x = 0; x < width; x++) {
+      const i = y * width + x;
+      const idx = i * 4;
+      if (data[idx + 3] < 96) continue;
+      const r = data[idx];
+      const g = data[idx + 1];
+      const b = data[idx + 2];
+      if (options.ignoreWhite && isNearWhite(r, g, b)) {
+        continue;
+      }
+      opaqueIndices.push(i);
+
+      if (x > 0 && x + 1 < width && y > 0 && y + 1 < height) {
+        const lIdx = (i - 1) * 4;
+        const rIdx = (i + 1) * 4;
+        const uIdx = (i - width) * 4;
+        const dIdx = (i + width) * 4;
+        const maxDiff = Math.max(
+          Math.abs(r - data[lIdx]) + Math.abs(g - data[lIdx + 1]) + Math.abs(b - data[lIdx + 2]),
+          Math.abs(r - data[rIdx]) + Math.abs(g - data[rIdx + 1]) + Math.abs(b - data[rIdx + 2]),
+          Math.abs(r - data[uIdx]) + Math.abs(g - data[uIdx + 1]) + Math.abs(b - data[uIdx + 2]),
+          Math.abs(r - data[dIdx]) + Math.abs(g - data[dIdx + 1]) + Math.abs(b - data[dIdx + 2])
+        );
+        if (maxDiff <= 36) {
+          flatIndices.push(i);
+        }
+      }
     }
-    opaqueIndices.push(i);
   }
   if (opaqueIndices.length === 0) {
     return { labels, palette: [] };
   }
 
-  const colorDistSq = (r1: number, g1: number, b1: number, r2: number, g2: number, b2: number) => {
-    const rMean = (r1 + r2) * 0.5;
-    const dr = r1 - r2;
-    const dg = g1 - g2;
-    const db = b1 - b2;
-    return (2 + rMean / 256) * dr * dr + 4 * dg * dg + (2 + (255 - rMean) / 256) * db * db;
-  };
+  // Prefer flat interior pixels for seed selection so anti-aliased gray/pink fringe edges don't steal palette slots
+  const seedPool =
+    flatIndices.length >= Math.max(16, Math.floor(opaqueIndices.length * 0.18))
+      ? flatIndices
+      : opaqueIndices;
 
-  // Deterministic farthest-first seed selection across sampled pixels
+  // Pick most frequent quantized bucket in seedPool as initial dominant centroid
+  const histCounts = new Map<number, { count: number; px: number }>();
+  const histStep = Math.max(1, Math.floor(seedPool.length / 2400));
+  let dominantPx = seedPool[0];
+  let dominantCount = -1;
+  for (let s = 0; s < seedPool.length; s += histStep) {
+    const pIdx = seedPool[s];
+    const idx = pIdx * 4;
+    const key = ((data[idx] >> 4) << 8) | ((data[idx + 1] >> 4) << 4) | (data[idx + 2] >> 4);
+    const entry = histCounts.get(key);
+    if (entry) {
+      entry.count++;
+      if (entry.count > dominantCount) {
+        dominantCount = entry.count;
+        dominantPx = entry.px;
+      }
+    } else {
+      histCounts.set(key, { count: 1, px: pIdx });
+      if (dominantCount < 1) {
+        dominantCount = 1;
+        dominantPx = pIdx;
+      }
+    }
+  }
+
   const centroids: Array<[number, number, number]> = [];
-  const firstPx = opaqueIndices[0] * 4;
-  centroids.push([data[firstPx], data[firstPx + 1], data[firstPx + 2]]);
+  centroids.push([data[dominantPx * 4], data[dominantPx * 4 + 1], data[dominantPx * 4 + 2]]);
 
-  const step = Math.max(1, Math.floor(opaqueIndices.length / 900));
+  const step = Math.max(1, Math.floor(seedPool.length / 1200));
   const sampleIndices: number[] = [];
-  for (let s = 0; s < opaqueIndices.length; s += step) {
-    sampleIndices.push(opaqueIndices[s]);
+  for (let s = 0; s < seedPool.length; s += step) {
+    sampleIndices.push(seedPool[s]);
   }
 
   while (centroids.length < k) {
@@ -511,7 +587,7 @@ function quantizeBuffer(
       const b = data[pIdx * 4 + 2];
       let minDist = Infinity;
       for (const [cr, cg, cb] of centroids) {
-        const d = colorDistSq(r, g, b, cr, cg, cb);
+        const d = colorDistSqRgb(r, g, b, cr, cg, cb);
         if (d < minDist) minDist = d;
       }
       if (minDist > bestDist) {
@@ -519,7 +595,7 @@ function quantizeBuffer(
         bestPx = pIdx;
       }
     }
-    if (bestPx < 0 || bestDist < 85) break;
+    if (bestPx < 0 || bestDist < 120) break;
     centroids.push([data[bestPx * 4], data[bestPx * 4 + 1], data[bestPx * 4 + 2]]);
   }
 
@@ -529,7 +605,12 @@ function quantizeBuffer(
   const sumB = new Float64Array(actualK);
   const counts = new Int32Array(actualK);
 
-  for (let iter = 0; iter < 8; iter++) {
+  // Weight updates more strongly toward flat interior pixels when available
+  const flatMask = new Uint8Array(total);
+  for (const fp of flatIndices) flatMask[fp] = 1;
+  const hasFlat = flatIndices.length >= 16;
+
+  for (let iter = 0; iter < 9; iter++) {
     sumR.fill(0);
     sumG.fill(0);
     sumB.fill(0);
@@ -543,17 +624,18 @@ function quantizeBuffer(
       let bestD = Infinity;
       for (let c = 0; c < actualK; c++) {
         const [cr, cg, cb] = centroids[c];
-        const d = colorDistSq(r, g, b, cr, cg, cb);
+        const d = colorDistSqRgb(r, g, b, cr, cg, cb);
         if (d < bestD) {
           bestD = d;
           bestC = c;
         }
       }
       labels[pIdx] = bestC;
-      sumR[bestC] += r;
-      sumG[bestC] += g;
-      sumB[bestC] += b;
-      counts[bestC]++;
+      const w = !hasFlat || flatMask[pIdx] ? 3 : 1;
+      sumR[bestC] += r * w;
+      sumG[bestC] += g * w;
+      sumB[bestC] += b * w;
+      counts[bestC] += w;
     }
 
     for (let c = 0; c < actualK; c++) {
@@ -561,6 +643,79 @@ function quantizeBuffer(
         centroids[c] = [sumR[c] / counts[c], sumG[c] / counts[c], sumB[c] / counts[c]];
       }
     }
+  }
+
+  // Anti-alias edge de-fringing & single-pixel speckle cleanup for flat logo/illustration presets
+  const isGraphicPreset =
+    options.preset === 'logo' ||
+    options.preset === 'colors3' ||
+    options.preset === 'colors6' ||
+    options.preset === 'colors16' ||
+    options.preset === 'color';
+
+  if (isGraphicPreset && width >= 4 && height >= 4) {
+    // 1) Remove false edge transition labels where a pixel lies on the RGB blend segment of two neighbors
+    const nextLabels = new Int32Array(labels);
+    for (let y = 1; y < height - 1; y++) {
+      for (let x = 1; x < width - 1; x++) {
+        const i = y * width + x;
+        const curr = labels[i];
+        if (curr < 0) continue;
+        const n4 = [labels[i - 1], labels[i + 1], labels[i - width], labels[i + width]];
+        if (n4.includes(curr)) continue;
+
+        const r = data[i * 4];
+        const g = data[i * 4 + 1];
+        const b = data[i * 4 + 2];
+
+        const uniqueNbrs: number[] = [];
+        for (const nl of n4) {
+          if (nl >= 0 && !uniqueNbrs.includes(nl)) uniqueNbrs.push(nl);
+        }
+        if (uniqueNbrs.length === 0) continue;
+
+        // If pixel matches a linear blend between two adjacent neighbor colors (or background white)
+        let isFringe = false;
+        const [cr, cg, cb] = centroids[curr];
+        const distCurr = colorDistSqRgb(r, g, b, cr, cg, cb);
+
+        if (uniqueNbrs.length >= 2) {
+          for (let a = 0; a < uniqueNbrs.length && !isFringe; a++) {
+            const cA = centroids[uniqueNbrs[a]];
+            for (let bIdx = a + 1; bIdx < uniqueNbrs.length; bIdx++) {
+              const cB = centroids[uniqueNbrs[bIdx]];
+              const segDist = distSqToSegmentRgb(r, g, b, cA[0], cA[1], cA[2], cB[0], cB[1], cB[2]);
+              if (segDist <= Math.max(900, distCurr * 1.4)) {
+                isFringe = true;
+                break;
+              }
+            }
+          }
+        } else if (n4.includes(-1)) {
+          // Bordering transparent / ignored white: check blend with white (255,255,255)
+          const cA = centroids[uniqueNbrs[0]];
+          const segDist = distSqToSegmentRgb(r, g, b, cA[0], cA[1], cA[2], 255, 255, 255);
+          if (segDist <= Math.max(900, distCurr * 1.4)) {
+            isFringe = true;
+          }
+        }
+
+        if (isFringe || uniqueNbrs.length === 1) {
+          let bestNbr = uniqueNbrs[0];
+          let bestD = Infinity;
+          for (const nl of uniqueNbrs) {
+            const cN = centroids[nl];
+            const d = colorDistSqRgb(r, g, b, cN[0], cN[1], cN[2]);
+            if (d < bestD) {
+              bestD = d;
+              bestNbr = nl;
+            }
+          }
+          nextLabels[i] = bestNbr;
+        }
+      }
+    }
+    labels.set(nextLabels);
   }
 
   const palette = centroids.map(([r, g, b]) => rgb01ToHex(r / 255, g / 255, b / 255));
@@ -650,10 +805,10 @@ function rdpClosedPoints(pts: GridPoint[], eps: number): GridPoint[] {
 }
 
 /**
- * Corner-preserving sub-pixel contour relaxation:
+ * Corner-preserving sub-pixel contour relaxation (runs in normalized 1px grid coordinates):
  * Smooths single-pixel staircase diagonal edges while locking genuine geometric corners
- * (long edges meeting at sharp angles) so rounded shapes turn into silky cubic Bezier curves
- * without rounding rectangle/triangle corners.
+ * (including multi-scale corners on small typography) and bounding displacement <= 0.35px
+ * so thin stems, serifs, and tight letter counters never melt or pinch.
  */
 function smoothCornerPreservingPolygon(
   pts: GridPoint[],
@@ -662,47 +817,83 @@ function smoothCornerPreservingPolygon(
   passes = 2
 ): GridPoint[] {
   if (pts.length <= 4) return pts;
-  const cornerLockCos = Math.cos(((145 - cornersSetting * 0.55) * Math.PI) / 180);
-  const longEdgeCutoff = stepSizePx * 2.15;
+  const cornerLockCos = Math.cos(((148 - cornersSetting * 0.55) * Math.PI) / 180);
+  const maxShift = stepSizePx * 0.36;
+  const orig = pts;
   let curr = pts;
+
+  // Precompute multi-scale sharp corners from the clean grid boundary
+  const locked = new Uint8Array(pts.length);
+  if (cornersSetting >= 35) {
+    for (let i = 0; i < pts.length; i++) {
+      const pPrev1 = pts[(i - 1 + pts.length) % pts.length];
+      const pCurr = pts[i];
+      const pNext1 = pts[(i + 1) % pts.length];
+      const v1x = pCurr.x - pPrev1.x;
+      const v1y = pCurr.y - pPrev1.y;
+      const v2x = pNext1.x - pCurr.x;
+      const v2y = pNext1.y - pCurr.y;
+      const l1 = Math.hypot(v1x, v1y);
+      const l2 = Math.hypot(v2x, v2y);
+
+      // Lock sharp turns between two segments of >= 2px, or tight serif/vertex tips
+      if (l1 >= stepSizePx * 1.9 && l2 >= stepSizePx * 1.9) {
+        const cos1 = (v1x * v2x + v1y * v2y) / (l1 * l2);
+        if (cos1 < cornerLockCos) {
+          locked[i] = 1;
+          continue;
+        }
+      }
+
+      // Multi-scale check (±2 vertices) catches acute glyph corners with 1px beveled tip
+      if (pts.length >= 6) {
+        const pPrev2 = pts[(i - 2 + pts.length) % pts.length];
+        const pNext2 = pts[(i + 2) % pts.length];
+        const mv1x = pCurr.x - pPrev2.x;
+        const mv1y = pCurr.y - pPrev2.y;
+        const mv2x = pNext2.x - pCurr.x;
+        const mv2y = pNext2.y - pCurr.y;
+        const ml1 = Math.hypot(mv1x, mv1y);
+        const ml2 = Math.hypot(mv2x, mv2y);
+        if (ml1 >= stepSizePx * 2.2 && ml2 >= stepSizePx * 2.2) {
+          const mcos = (mv1x * mv2x + mv1y * mv2y) / (ml1 * ml2);
+          if (mcos < Math.cos(((128 - cornersSetting * 0.45) * Math.PI) / 180)) {
+            locked[i] = 1;
+          }
+        }
+      }
+    }
+  }
 
   for (let pass = 0; pass < passes; pass++) {
     const next: GridPoint[] = [];
     for (let i = 0; i < curr.length; i++) {
-      const prev = curr[(i - 1 + curr.length) % curr.length];
       const p = curr[i];
-      const nxt = curr[(i + 1) % curr.length];
-      const v1x = p.x - prev.x;
-      const v1y = p.y - prev.y;
-      const v2x = nxt.x - p.x;
-      const v2y = nxt.y - p.y;
-      const len1 = Math.hypot(v1x, v1y);
-      const len2 = Math.hypot(v2x, v2y);
-
-      const isGenuineSharpCorner =
-        cornersSetting >= 45 &&
-        len1 >= longEdgeCutoff &&
-        len2 >= longEdgeCutoff &&
-        len1 > 0 &&
-        len2 > 0 &&
-        (v1x * v2x + v1y * v2y) / (len1 * len2) < cornerLockCos;
-
-      if (isGenuineSharpCorner) {
+      if (locked[i]) {
         next.push(p);
-      } else {
-        // Weighted sub-pixel relaxation eliminates 1px staircase steps cleanly
-        next.push({
-          x: 0.25 * prev.x + 0.5 * p.x + 0.25 * nxt.x,
-          y: 0.25 * prev.y + 0.5 * p.y + 0.25 * nxt.y,
-        });
+        continue;
       }
+      const prev = curr[(i - 1 + curr.length) % curr.length];
+      const nxt = curr[(i + 1) % curr.length];
+      let nx = 0.25 * prev.x + 0.5 * p.x + 0.25 * nxt.x;
+      let ny = 0.25 * prev.y + 0.5 * p.y + 0.25 * nxt.y;
+      // Clamp shift relative to original pixel corner so small glyphs never shrink/melt
+      const ox = orig[i].x;
+      const oy = orig[i].y;
+      const d = Math.hypot(nx - ox, ny - oy);
+      if (d > maxShift && d > 1e-6) {
+        const s = maxShift / d;
+        nx = ox + (nx - ox) * s;
+        ny = oy + (ny - oy) * s;
+      }
+      next.push({ x: nx, y: ny });
     }
     curr = next;
   }
   return curr;
 }
 
-function flattenNearlyStraightCurves(anchors: AnchorPoint[], maxDeviatePx = 0.32): AnchorPoint[] {
+function flattenNearlyStraightCurves(anchors: AnchorPoint[], maxDeviatePx = 0.25): AnchorPoint[] {
   if (anchors.length < 3) return anchors;
   return anchors.map((pt, idx) => {
     const nextPt = anchors[(idx + 1) % anchors.length];
@@ -719,7 +910,8 @@ function flattenNearlyStraightCurves(anchors: AnchorPoint[], maxDeviatePx = 0.32
 function fitAnchorsWithCorners(
   pts: GridPoint[],
   cornersSetting: number,
-  snapCurvesToLines = true
+  snapCurvesToLines = true,
+  isSmallFeature = false
 ): AnchorPoint[] {
   if (pts.length < 3) return pts.map((p) => ({ x: round2(p.x), y: round2(p.y) }));
   const smoothRatio = clamp((100 - cornersSetting) / 100, 0, 1);
@@ -728,13 +920,33 @@ function fitAnchorsWithCorners(
   }
 
   const cornerAngleDeg = clamp(24 + cornersSetting * 0.52, 24, 78);
-  const errorTol = clamp(0.42 + smoothRatio * 1.65, 0.38, 2.15);
+  const baseTol = clamp(0.32 + smoothRatio * 1.15, 0.28, 1.55);
+  const errorTol = isSmallFeature ? Math.max(0.22, baseTol * 0.68) : baseTol;
   const fitted = fitPolygonToCubicAnchors(pts, true, {
     errorTolerance: errorTol,
     cornerAngleDeg,
-    maxCornerEdgePx: 180,
+    maxCornerEdgePx: isSmallFeature ? 80 : 180,
   });
-  return snapCurvesToLines ? flattenNearlyStraightCurves(fitted) : fitted;
+  return snapCurvesToLines ? flattenNearlyStraightCurves(fitted, isSmallFeature ? 0.18 : 0.28) : fitted;
+}
+
+function mapPixelAnchorsToTarget(
+  anchors: AnchorPoint[],
+  targetBounds: BoundingBox,
+  scaleX: number,
+  scaleY: number
+): AnchorPoint[] {
+  return anchors.map((pt) => ({
+    ...pt,
+    x: round2(targetBounds.x + pt.x * scaleX),
+    y: round2(targetBounds.y + pt.y * scaleY),
+    handleIn: pt.handleIn
+      ? { dx: round2(pt.handleIn.dx * scaleX), dy: round2(pt.handleIn.dy * scaleY) }
+      : undefined,
+    handleOut: pt.handleOut
+      ? { dx: round2(pt.handleOut.dx * scaleX), dy: round2(pt.handleOut.dy * scaleY) }
+      : undefined,
+  }));
 }
 
 function traceComponentLoops(
@@ -1031,7 +1243,7 @@ export function traceRasterBufferToPaths(
   options: ImageTraceOptions,
   layerId: string
 ): ImageTraceResult {
-  let work = downscaleBuffer(rawBuffer, 920);
+  let work = downscaleBuffer(rawBuffer, 1400);
   if (
     options.preset === 'photo' ||
     options.preset === 'highFidelityPhoto' ||
@@ -1044,8 +1256,8 @@ export function traceRasterBufferToPaths(
   ) {
     const sigma =
       options.preset === 'logo' || options.preset === 'colors3' || options.preset === 'colors6'
-        ? 18
-        : 26;
+        ? 14
+        : 24;
     work = bilateralSmoothBuffer(work, sigma);
   }
   if (options.preset === 'centerline') {
@@ -1062,9 +1274,8 @@ export function traceRasterBufferToPaths(
 
   const scaleX = targetBounds.width / Math.max(1, width);
   const scaleY = targetBounds.height / Math.max(1, height);
-  // Tightness 100 => 0.25px error; lower => up to 3.2px
-  const eps = clamp(3.4 - (options.pathTightness / 100) * 3.15, 0.25, 3.6);
-  const pixelStepPx = Math.max(scaleX, scaleY);
+  // Scale-invariant pixel-space RDP tolerance: Tightness 100 => 0.16px; lower => up to 2.2px
+  const baseEpsPx = clamp(2.1 - (options.pathTightness / 100) * 1.94, 0.16, 2.2);
 
   const paths: VectorPath[] = [];
   const usedPalette = new Set<string>();
@@ -1116,32 +1327,48 @@ export function traceRasterBufferToPaths(
 
     for (const rawLoop of rawLoops) {
       const collapsed = collapseCollinearGrid(rawLoop);
-      const scaled: GridPoint[] = collapsed.map((pt) => ({
-        x: targetBounds.x + pt.x * scaleX,
-        y: targetBounds.y + pt.y * scaleY,
-      }));
+      let minX = Infinity;
+      let maxX = -Infinity;
+      let minY = Infinity;
+      let maxY = -Infinity;
+      for (const pt of collapsed) {
+        if (pt.x < minX) minX = pt.x;
+        if (pt.x > maxX) maxX = pt.x;
+        if (pt.y < minY) minY = pt.y;
+        if (pt.y > maxY) maxY = pt.y;
+      }
+      const loopExtentPx = Math.max(maxX - minX, maxY - minY);
+      const isSmallFeature = loopExtentPx < 30;
       const relaxed =
         options.preset === 'technicalDrawing'
-          ? scaled
-          : smoothCornerPreservingPolygon(scaled, pixelStepPx, options.corners, 2);
-      const simplified = rdpClosedPoints(relaxed, eps);
+          ? collapsed
+          : smoothCornerPreservingPolygon(
+              collapsed,
+              1,
+              options.corners,
+              isSmallFeature ? 1 : 2
+            );
+      const loopEps = isSmallFeature ? Math.max(0.14, baseEpsPx * 0.65) : baseEpsPx;
+      const simplified = rdpClosedPoints(relaxed, loopEps);
       if (simplified.length < 3) continue;
       const area = signedAreaScreen(simplified);
-      const fitted = fitAnchorsWithCorners(
+      const fittedPx = fitAnchorsWithCorners(
         simplified,
         options.corners,
-        options.snapCurvesToLines ?? true
+        options.snapCurvesToLines ?? true,
+        isSmallFeature
       );
+      const fittedTarget = mapPixelAnchorsToTarget(fittedPx, targetBounds, scaleX, scaleY);
       if (area >= 0) {
-        outers.push({ ring: fitted, area: Math.abs(area) });
+        outers.push({ ring: fittedTarget, area: Math.abs(area) });
       } else {
-        holeRings.push(fitted);
+        holeRings.push(fittedTarget);
       }
     }
 
     if (outers.length === 0) continue;
 
-    // Sort outer loops largest first so holes attach to tightest enclosing outer
+    // Sort outer loops smallest first so holes attach to tightest enclosing outer
     outers.sort((a, b) => a.area - b.area);
     const attachedHoles: AnchorPoint[][][] = outers.map(() => []);
 
@@ -1201,7 +1428,7 @@ export function traceRasterBufferToPaths(
  */
 export function loadRasterBufferFromUrl(
   src: string,
-  maxDim = 800
+  maxDim = 1400
 ): Promise<{ buffer: RasterBuffer; naturalWidth: number; naturalHeight: number }> {
   return new Promise((resolve, reject) => {
     if (typeof Image === 'undefined' || typeof document === 'undefined') {

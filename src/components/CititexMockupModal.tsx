@@ -78,11 +78,15 @@ interface CititexMockupModalProps {
   doc: VectorDocument;
   activeArtboard: ArtboardItem;
   selectedIds: string[];
+  lastCanvasPointer?: { x: number; y: number } | null;
   onInsertProofToArtboard?: (dataUrl: string, width: number, height: number, name: string) => void;
   onSendEditableMockupToCanvas?: (payload: {
     slots: CititexOrderSlot[];
     templatesById: Record<string, MockupTemplateItem>;
     includeProofCards: boolean;
+    createArtboard?: boolean;
+    mockupOnly?: boolean;
+    placeAtPointer?: boolean;
   }) => void;
   onNotice?: (msg: string) => void;
 }
@@ -291,6 +295,7 @@ export const CititexMockupModal: React.FC<CititexMockupModalProps> = ({
   doc,
   activeArtboard,
   selectedIds,
+  lastCanvasPointer,
   onInsertProofToArtboard,
   onSendEditableMockupToCanvas,
   onNotice,
@@ -307,6 +312,11 @@ export const CititexMockupModal: React.FC<CititexMockupModalProps> = ({
   const [selectedWebProductId, setSelectedWebProductId] = useState<number>(99);
   const [selectedWebColor, setSelectedWebColor] = useState<string>('Black');
   const [selectedWebSide, setSelectedWebSide] = useState<CititexWebSideKey>('front');
+  const [multiColorMode, setMultiColorMode] = useState<boolean>(false);
+  const [selectedWebColorsMulti, setSelectedWebColorsMulti] = useState<string[]>([]);
+  const [selectedTemplateIds, setSelectedTemplateIds] = useState<string[]>([]);
+  const [withoutArtboard, setWithoutArtboard] = useState<boolean>(false);
+  const [mockupOnlyToCanvas, setMockupOnlyToCanvas] = useState<boolean>(false);
   const [probedSidesByKey, setProbedSidesByKey] = useState<Record<string, CititexWebSideKey[]>>({});
   const [isImportingWebMockup, setIsImportingWebMockup] = useState<boolean>(false);
   const [customWebImageUrl, setCustomWebImageUrl] = useState<string>('');
@@ -1043,6 +1053,41 @@ export const CititexMockupModal: React.FC<CititexMockupModalProps> = ({
     [activeSlot.spec.side, calibrations, localMockups, updateActiveSlot]
   );
 
+  const toggleTemplateSelection = useCallback((tplId: string) => {
+    setSelectedTemplateIds((prev) =>
+      prev.includes(tplId) ? prev.filter((id) => id !== tplId) : [...prev, tplId]
+    );
+  }, []);
+
+  const handleBatchImportWebColors = async () => {
+    if (!selectedWebProduct || selectedWebColorsMulti.length === 0) return;
+    setIsImportingWebMockup(true);
+    try {
+      const addedIds: string[] = [];
+      for (const clr of selectedWebColorsMulti) {
+        const tpl = await importWebMockupAsset({
+          product: selectedWebProduct,
+          color: clr,
+          sideKey: selectedWebSide,
+          applyImmediately: false,
+        });
+        if (tpl) addedIds.push(tpl.id);
+      }
+      if (addedIds.length > 0) {
+        setSelectedTemplateIds((prev) => Array.from(new Set([...prev, ...addedIds])));
+        setSelectedWebColorsMulti([]);
+        setStatusFeedback(
+          `${addedIds.length} mockup warna (${selectedWebProduct.shortCode}) diimpor & masuk ke Daftar Pilihan!`
+        );
+      }
+    } catch (err) {
+      const detail = err instanceof Error && err.message ? `: ${err.message}` : '';
+      setStatusFeedback(`Gagal mengimpor beberapa warna sekaligus${detail}.`, 'error');
+    } finally {
+      setIsImportingWebMockup(false);
+    }
+  };
+
   const handleImportSelectedWebMockup = async (
     sidesToImport: CititexWebSideKey[],
     autoSetupRow = false
@@ -1725,10 +1770,42 @@ export const CititexMockupModal: React.FC<CititexMockupModalProps> = ({
     for (const t of allTemplates) {
       templatesById[t.id] = t;
     }
+
+    let slotsToSend = slots;
+    if (selectedTemplateIds.length > 0) {
+      const validSelected = selectedTemplateIds
+        .map((id) => templatesById[id])
+        .filter((t): t is MockupTemplateItem => Boolean(t));
+      if (validSelected.length > 0) {
+        slotsToSend = validSelected.map((tpl) => {
+          const calibrated = calibrations[tpl.id];
+          const sidePreset = getPresetForMockupSide(tpl.side);
+          return {
+            id: `slot_${uid()}`,
+            templateId: tpl.id,
+            placement:
+              calibrated ??
+              getQuickPlacementPreset(sidePreset, tpl.defaultPlacement.blendMode),
+            spec: {
+              ...activeSlot.spec,
+              side: tpl.side,
+              productName: tpl.name,
+            },
+            sourceMode: activeSlot.sourceMode,
+            sourceObjectIds: [...activeSlot.sourceObjectIds],
+            sourceArtboardId: activeSlot.sourceArtboardId,
+          };
+        });
+      }
+    }
+
     onSendEditableMockupToCanvas({
-      slots,
+      slots: slotsToSend,
       templatesById,
-      includeProofCards: includeProofInRow,
+      includeProofCards: mockupOnlyToCanvas ? false : includeProofInRow,
+      createArtboard: !withoutArtboard,
+      mockupOnly: mockupOnlyToCanvas,
+      placeAtPointer: withoutArtboard,
     });
   };
 
@@ -2034,31 +2111,79 @@ export const CititexMockupModal: React.FC<CititexMockupModalProps> = ({
                       </div>
                     </div>
 
-                    {/* Color Swatch Selector */}
+                    {/* Color Swatch Selector (Single or Multi-Color Batch) */}
                     <div className="space-y-1">
-                      <span className="text-[10px] text-[#9CA3AF] uppercase tracking-wider">
-                        Pilih Warna ({selectedWebProduct.colors.length}):
-                      </span>
-                      <div className="flex flex-wrap gap-1 max-h-20 overflow-y-auto p-1 rounded bg-[#111216] border border-[#2A2D34]">
+                      <div className="flex items-center justify-between gap-1">
+                        <span className="text-[10px] text-[#9CA3AF] uppercase tracking-wider">
+                          Pilih Warna ({selectedWebProduct.colors.length}):
+                        </span>
+                        <label className="flex items-center gap-1 text-[10px] text-[#FFD080] cursor-pointer">
+                          <input
+                            type="checkbox"
+                            checked={multiColorMode}
+                            onChange={(e) => setMultiColorMode(e.target.checked)}
+                            className="accent-[#FF9A00]"
+                          />
+                          <span>Pilih Banyak Warna</span>
+                        </label>
+                      </div>
+                      <div className="flex flex-wrap gap-1 max-h-24 overflow-y-auto p-1 rounded bg-[#111216] border border-[#2A2D34]">
                         {selectedWebProduct.colors.map((clr) => {
                           const isColorActive = clr === selectedWebColor;
+                          const isMultiChecked = selectedWebColorsMulti.includes(clr);
                           return (
                             <button
                               key={clr}
                               type="button"
                               aria-label={`Warna ${clr}`}
-                              title={clr}
-                              onClick={() => setSelectedWebColor(clr)}
-                              className={`w-4 h-4 rounded-sm border transition-transform ${
-                                isColorActive
+                              title={multiColorMode ? `Centang/hapus warna ${clr}` : clr}
+                              onClick={(e) => {
+                                setSelectedWebColor(clr);
+                                if (multiColorMode || e.shiftKey || e.ctrlKey || e.metaKey) {
+                                  setSelectedWebColorsMulti((prev) =>
+                                    prev.includes(clr)
+                                      ? prev.filter((c) => c !== clr)
+                                      : [...prev, clr]
+                                  );
+                                }
+                              }}
+                              className={`relative w-4 h-4 rounded-sm border transition-transform ${
+                                isMultiChecked
+                                  ? 'border-[#10B981] scale-110 ring-1 ring-[#10B981]'
+                                  : isColorActive
                                   ? 'border-[#FF9A00] scale-110 ring-1 ring-[#FF9A00]'
                                   : 'border-[#3F4350] hover:scale-105'
                               }`}
                               style={{ backgroundColor: getCititexColorHex(clr) }}
-                            />
+                            >
+                              {isMultiChecked && (
+                                <span className="absolute -top-1 -right-1 w-2 h-2 rounded-full bg-[#10B981] border border-[#111216]" />
+                              )}
+                            </button>
                           );
                         })}
                       </div>
+                      {selectedWebColorsMulti.length > 0 && (
+                        <div className="flex items-center justify-between gap-1 pt-0.5">
+                          <button
+                            type="button"
+                            disabled={isImportingWebMockup}
+                            onClick={handleBatchImportWebColors}
+                            className="flex-1 px-2 py-1 rounded bg-[#10B981] hover:bg-[#059669] text-[10px] font-semibold text-[#06281E] disabled:opacity-60"
+                          >
+                            {isImportingWebMockup
+                              ? 'Mengunduh warna...'
+                              : `Impor & Pilih ×${selectedWebColorsMulti.length} Warna`}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setSelectedWebColorsMulti([])}
+                            className="px-1.5 py-1 rounded bg-[#25272C] hover:bg-[#32353D] text-[10px] text-[#9CA3AF]"
+                          >
+                            Reset
+                          </button>
+                        </div>
+                      )}
                     </div>
 
                     {/* Side View Selector */}
@@ -2110,6 +2235,33 @@ export const CititexMockupModal: React.FC<CititexMockupModalProps> = ({
                         <span>
                           {isImportingWebMockup ? 'Mengunduh...' : 'Ambil & Pakai Sisi Ini'}
                         </span>
+                      </button>
+
+                      <button
+                        type="button"
+                        disabled={isImportingWebMockup}
+                        onClick={async () => {
+                          setIsImportingWebMockup(true);
+                          try {
+                            const tpl = await importWebMockupAsset({
+                              product: selectedWebProduct,
+                              color: selectedWebColor,
+                              sideKey: selectedWebSide,
+                              applyImmediately: false,
+                            });
+                            if (tpl) {
+                              setSelectedTemplateIds((prev) =>
+                                prev.includes(tpl.id) ? prev : [...prev, tpl.id]
+                              );
+                              setStatusFeedback(`"${tpl.name}" ditambahkan ke pilihan banyak.`);
+                            }
+                          } finally {
+                            setIsImportingWebMockup(false);
+                          }
+                        }}
+                        className="w-full px-2 py-1 rounded bg-[#10B981]/15 hover:bg-[#10B981]/25 border border-[#10B981]/40 text-[11px] text-[#34D399] font-medium disabled:opacity-60"
+                      >
+                        + Tambah ke Daftar Pilihan ({selectedTemplateIds.length})
                       </button>
 
                       <button
@@ -2218,20 +2370,54 @@ export const CititexMockupModal: React.FC<CititexMockupModalProps> = ({
                 {/* Cached Web Mockups already saved in IndexedDB */}
                 {visibleTemplates.length > 0 && (
                   <div className="pt-1.5 border-t border-[#2A2D34] space-y-1">
-                    <div className="text-[10px] text-[#34D399] uppercase tracking-wider px-0.5">
-                      Mockup Web Tersimpan ({visibleTemplates.length})
+                    <div className="flex items-center justify-between px-0.5">
+                      <span className="text-[10px] text-[#34D399] uppercase tracking-wider">
+                        Mockup Web Tersimpan ({visibleTemplates.length})
+                      </span>
+                      <div className="flex items-center gap-1">
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setSelectedTemplateIds((prev) =>
+                              Array.from(new Set([...prev, ...visibleTemplates.map((t) => t.id)]))
+                            )
+                          }
+                          className="text-[10px] text-[#93C5FD] hover:underline"
+                        >
+                          Pilih Semua
+                        </button>
+                        {selectedTemplateIds.length > 0 && (
+                          <button
+                            type="button"
+                            onClick={() => setSelectedTemplateIds([])}
+                            className="text-[10px] text-[#FCA5A5] hover:underline"
+                          >
+                            Batal ({selectedTemplateIds.length})
+                          </button>
+                        )}
+                      </div>
                     </div>
                     {visibleTemplates.map((tpl) => {
                       const active = tpl.id === activeTemplate.id;
+                      const isBatchSelected = selectedTemplateIds.includes(tpl.id);
                       return (
                         <div
                           key={tpl.id}
                           className={`group flex items-center gap-2 p-1.5 rounded-lg border ${
-                            active
+                            isBatchSelected
+                              ? 'bg-[#10B981]/15 border-[#10B981]'
+                              : active
                               ? 'bg-[#2680EB]/15 border-[#2680EB]'
                               : 'bg-[#1D1F25] border-[#2A2D34] hover:border-[#414552]'
                           }`}
                         >
+                          <input
+                            type="checkbox"
+                            aria-label={`Pilih batch ${tpl.name}`}
+                            checked={isBatchSelected}
+                            onChange={() => toggleTemplateSelection(tpl.id)}
+                            className="accent-[#10B981] shrink-0 cursor-pointer"
+                          />
                           <button
                             type="button"
                             onClick={() => handleSelectTemplate(tpl)}
@@ -2263,6 +2449,35 @@ export const CititexMockupModal: React.FC<CititexMockupModalProps> = ({
               </div>
             ) : (
               <div className="flex-1 overflow-y-auto p-2.5 space-y-1.5">
+                {visibleTemplates.length > 0 && (
+                  <div className="flex items-center justify-between px-1 pb-1 border-b border-[#25272E] text-[10px]">
+                    <span className="text-[#9CA3AF]">
+                      Pilih Banyak ({selectedTemplateIds.length} dipilih)
+                    </span>
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setSelectedTemplateIds((prev) =>
+                            Array.from(new Set([...prev, ...visibleTemplates.map((t) => t.id)]))
+                          )
+                        }
+                        className="text-[#93C5FD] hover:underline"
+                      >
+                        Pilih Semua
+                      </button>
+                      {selectedTemplateIds.length > 0 && (
+                        <button
+                          type="button"
+                          onClick={() => setSelectedTemplateIds([])}
+                          className="text-[#FCA5A5] hover:underline"
+                        >
+                          Bersihkan
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                )}
                 {visibleTemplates.length === 0 ? (
                   <div className="py-8 px-3 text-center space-y-2">
                     <p className="text-xs text-[#9CA3AF]">Belum ada file mockup lokal tersimpan.</p>
@@ -2273,16 +2488,26 @@ export const CititexMockupModal: React.FC<CititexMockupModalProps> = ({
                 ) : (
                   visibleTemplates.map((tpl) => {
                     const active = tpl.id === activeTemplate.id;
+                    const isBatchSelected = selectedTemplateIds.includes(tpl.id);
                     const hasSavedCal = Boolean(calibrations[tpl.id]);
                     return (
                       <div
                         key={tpl.id}
-                        className={`group flex items-center gap-2.5 p-2 rounded-lg border transition-colors ${
-                          active
+                        className={`group flex items-center gap-2 p-2 rounded-lg border transition-colors ${
+                          isBatchSelected
+                            ? 'bg-[#10B981]/15 border-[#10B981]'
+                            : active
                             ? 'bg-[#2680EB]/15 border-[#2680EB]'
                             : 'bg-[#1D1F25] border-[#2A2D34] hover:border-[#414552]'
                         }`}
                       >
+                        <input
+                          type="checkbox"
+                          aria-label={`Pilih batch ${tpl.name}`}
+                          checked={isBatchSelected}
+                          onChange={() => toggleTemplateSelection(tpl.id)}
+                          className="accent-[#10B981] shrink-0 cursor-pointer"
+                        />
                         <button
                           type="button"
                           onClick={() => handleSelectTemplate(tpl)}
@@ -2347,7 +2572,12 @@ export const CititexMockupModal: React.FC<CititexMockupModalProps> = ({
                   <button
                     key={m.id}
                     type="button"
-                    onClick={() => setExportMode(m.id)}
+                    onClick={() => {
+                      setExportMode(m.id);
+                      if (m.id === 'mockup_only') {
+                        setMockupOnlyToCanvas(true);
+                      }
+                    }}
                     className={`px-2 py-1 rounded text-[11px] border transition-colors ${
                       exportMode === m.id
                         ? 'bg-[#2680EB] border-[#2680EB] text-white font-medium'
@@ -2841,16 +3071,60 @@ export const CititexMockupModal: React.FC<CititexMockupModalProps> = ({
 
           <div className="flex flex-wrap items-center gap-2">
             {onSendEditableMockupToCanvas && (
-              <button
-                type="button"
-                disabled={isExporting}
-                onClick={handleSendToEditableCanvas}
-                title="Kirim semua mockup & artwork ke artboard baru di kanvas utama agar bisa digeser, diskala, & diedit bebas"
-                className="px-3 py-1.5 rounded-md bg-[#10B981] hover:bg-[#059669] text-xs font-semibold text-[#06281E] flex items-center gap-1.5 disabled:opacity-50"
-              >
-                <Send className="w-3.5 h-3.5" />
-                <span>Kirim Jejer ke Kanvas (Editable)</span>
-              </button>
+              <div className="flex flex-wrap items-center gap-2 bg-[#17181C] border border-[#2E3139] rounded-md px-2 py-1">
+                <label
+                  className="flex items-center gap-1 text-[11px] text-[#D1D5DB] cursor-pointer"
+                  title={
+                    lastCanvasPointer
+                      ? `Tempel langsung tanpa artboard baru di titik pointer terakhir (${Math.round(lastCanvasPointer.x)}, ${Math.round(lastCanvasPointer.y)})`
+                      : 'Tempel langsung di kanvas tanpa membuat artboard baru (di titik pointer terakhir)'
+                  }
+                >
+                  <input
+                    type="checkbox"
+                    checked={withoutArtboard}
+                    onChange={(e) => setWithoutArtboard(e.target.checked)}
+                    className="accent-[#10B981]"
+                  />
+                  <span>Tanpa Artboard (Titik Pointer)</span>
+                </label>
+
+                <label
+                  className="flex items-center gap-1 text-[11px] text-[#FFD080] cursor-pointer"
+                  title="Kirim gambar mockup kaos saja tanpa proof card maupun artwork sablon"
+                >
+                  <input
+                    type="checkbox"
+                    checked={mockupOnlyToCanvas}
+                    onChange={(e) => setMockupOnlyToCanvas(e.target.checked)}
+                    className="accent-[#FF9A00]"
+                  />
+                  <span>Mockup Saja</span>
+                </label>
+
+                <button
+                  type="button"
+                  disabled={isExporting}
+                  onClick={handleSendToEditableCanvas}
+                  title={
+                    withoutArtboard
+                      ? 'Kirim langsung ke titik terakhir pointer tanpa membuat artboard baru'
+                      : 'Kirim semua mockup & artwork ke artboard baru di kanvas utama agar bisa digeser, diskala, & diedit bebas'
+                  }
+                  className="px-3 py-1 rounded bg-[#10B981] hover:bg-[#059669] text-xs font-semibold text-[#06281E] flex items-center gap-1.5 disabled:opacity-50"
+                >
+                  <Send className="w-3.5 h-3.5" />
+                  <span>
+                    {selectedTemplateIds.length > 0
+                      ? `Kirim ${selectedTemplateIds.length} Mockup${mockupOnlyToCanvas ? ' Saja' : ''} ${
+                          withoutArtboard ? 'ke Pointer' : 'ke Kanvas'
+                        }`
+                      : `Kirim ${slots.length > 1 ? `${slots.length} ` : ''}${
+                          mockupOnlyToCanvas ? 'Mockup Saja' : 'Jejer'
+                        } ${withoutArtboard ? 'ke Pointer' : 'ke Kanvas'}`}
+                  </span>
+                </button>
+              </div>
             )}
 
             {onInsertProofToArtboard && (

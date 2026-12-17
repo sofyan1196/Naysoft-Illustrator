@@ -136,7 +136,7 @@ async function startServer(): Promise<void> {
     } catch {
       // fallback
     }
-    return '1.4.0';
+    return '1.5.0';
   };
 
   app.get('/api/health', (_req, res) => {
@@ -144,7 +144,7 @@ async function startServer(): Promise<void> {
       ok: true,
       service: 'NAYSOFT VECTA Collaboration Server',
       version: readAppVersion(),
-      build: '1400',
+      build: '1500',
       aiConfigured: Boolean((process.env.GEMINI_API_KEY || '').trim()),
       activeRooms: rooms.size,
       timestamp: Date.now(),
@@ -160,7 +160,7 @@ async function startServer(): Promise<void> {
       brand: 'NAYSOFT',
       developer: 'Sofyan Hadi',
       version,
-      build: '1400',
+      build: '1500',
       releaseTag: `v${version}`,
       timestamp: Date.now(),
     });

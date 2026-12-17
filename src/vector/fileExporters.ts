@@ -1195,6 +1195,117 @@ function selectPdfFontKey(fontFamily?: string, fontWeight?: string, fontStyle?: 
   return '/F1';
 }
 
+function isWhiteOrTransparentBg(bg?: string): boolean {
+  if (!bg) return true;
+  const norm = bg.trim().toLowerCase();
+  return norm === 'transparent' || norm === '#fff' || norm === '#ffffff' || norm === 'white';
+}
+
+function getExportObjectBounds(obj: VectorObject): { x: number; y: number; width: number; height: number } {
+  const b = getObjectBounds(obj);
+  if (!obj.rotation) return b;
+  const cx = b.x + b.width / 2;
+  const cy = b.y + b.height / 2;
+  const rad = (obj.rotation * Math.PI) / 180;
+  const cos = Math.cos(rad);
+  const sin = Math.sin(rad);
+  const corners = [
+    { x: b.x, y: b.y },
+    { x: b.x + b.width, y: b.y },
+    { x: b.x + b.width, y: b.y + b.height },
+    { x: b.x, y: b.y + b.height },
+  ];
+  let minX = Infinity;
+  let minY = Infinity;
+  let maxX = -Infinity;
+  let maxY = -Infinity;
+  for (const c of corners) {
+    const dx = c.x - cx;
+    const dy = c.y - cy;
+    const rx = cx + dx * cos - dy * sin;
+    const ry = cy + dx * sin + dy * cos;
+    if (rx < minX) minX = rx;
+    if (ry < minY) minY = ry;
+    if (rx > maxX) maxX = rx;
+    if (ry > maxY) maxY = ry;
+  }
+  return { x: minX, y: minY, width: maxX - minX, height: maxY - minY };
+}
+
+function objectIntersectsPageBounds(
+  objBounds: { x: number; y: number; width: number; height: number },
+  px: number,
+  py: number,
+  pw: number,
+  ph: number
+): boolean {
+  return (
+    objBounds.x + objBounds.width >= px &&
+    objBounds.x <= px + pw &&
+    objBounds.y + objBounds.height >= py &&
+    objBounds.y <= py + ph
+  );
+}
+
+function rotateAnchorPoints(
+  pts: Array<{ x: number; y: number; handleIn?: { dx: number; dy: number }; handleOut?: { dx: number; dy: number } }>,
+  cx: number,
+  cy: number,
+  angleDeg: number
+) {
+  if (!angleDeg) return pts;
+  const rad = (angleDeg * Math.PI) / 180;
+  const cos = Math.cos(rad);
+  const sin = Math.sin(rad);
+  const rotPt = (x: number, y: number) => {
+    const dx = x - cx;
+    const dy = y - cy;
+    return { x: cx + dx * cos - dy * sin, y: cy + dx * sin + dy * cos };
+  };
+  const rotVec = (v?: { dx: number; dy: number }) =>
+    v ? { dx: v.dx * cos - v.dy * sin, dy: v.dx * sin + v.dy * cos } : undefined;
+  return pts.map((p) => {
+    const np = rotPt(p.x, p.y);
+    return {
+      x: np.x,
+      y: np.y,
+      handleIn: rotVec(p.handleIn),
+      handleOut: rotVec(p.handleOut),
+    };
+  });
+}
+
+function escapePdfLiteralString(str: string): string {
+  const mapped = str
+    .replace(/[\u2018\u2019]/g, "'")
+    .replace(/[\u201C\u201D]/g, '"')
+    .replace(/\u2014/g, '--')
+    .replace(/\u2013/g, '-')
+    .replace(/\u2026/g, '...')
+    .replace(/\u2022/g, '\x95')
+    .replace(/\u2122/g, '\x99');
+  let out = '';
+  for (let i = 0; i < mapped.length; i++) {
+    const ch = mapped[i];
+    const code = mapped.charCodeAt(i);
+    if (ch === '\\') out += '\\\\';
+    else if (ch === '(') out += '\\(';
+    else if (ch === ')') out += '\\)';
+    else if (code >= 0x20 && code <= 0x7e) out += ch;
+    else if (code >= 0x80 && code <= 0xff) out += `\\${code.toString(8).padStart(3, '0')}`;
+    else if (ch === '\n' || ch === '\r' || ch === '\t') out += ' ';
+    else out += '?';
+  }
+  return out;
+}
+
+interface PdfPageStreamContext {
+  includeAiProject: boolean;
+  sourceArtboards: ArtboardItem[];
+  filterToPageBounds: boolean;
+  layerOcgMap: Map<string, { resName: string; objNum: number }>;
+}
+
 function buildPageStream(
   doc: VectorDocument,
   ab: ArtboardItem,
@@ -1202,7 +1313,8 @@ function buildPageStream(
   bleedPx: number,
   includeMarks: boolean,
   collector: PdfResourceCollector,
-  options?: PrintExportOptions
+  options?: PrintExportOptions,
+  context?: PdfPageStreamContext
 ): string {
   const { width, height, background, x: abX, y: abY } = ab;
   const pageW = width + markPad * 2;
@@ -1212,7 +1324,20 @@ function buildPageStream(
   const toPdfX = (x: number) => round2(x - abX + markPad);
   const toPdfY = (y: number) => round2(pageH - (y - abY + markPad));
 
-  if (!options?.transparentBg && background !== 'transparent') {
+  if (context?.includeAiProject) {
+    // In .ai files, default #FFFFFF artboard backgrounds should NOT emit solid white blocker rects
+    if (!options?.transparentBg) {
+      for (const srcAb of context.sourceArtboards) {
+        if (!isWhiteOrTransparentBg(srcAb.background)) {
+          const [bgr, bgg, bgb] = hexToRgb01(srcAb.background);
+          streamLines.push(`${round2(bgr)} ${round2(bgg)} ${round2(bgb)} rg`);
+          streamLines.push(
+            `${toPdfX(srcAb.x - bleedPx)} ${toPdfY(srcAb.y + srcAb.height + bleedPx)} ${round2(srcAb.width + bleedPx * 2)} ${round2(srcAb.height + bleedPx * 2)} re f`
+          );
+        }
+      }
+    }
+  } else if (!options?.transparentBg && background !== 'transparent') {
     const [bgr, bgg, bgb] = hexToRgb01(background || '#FFFFFF');
     streamLines.push(`${round2(bgr)} ${round2(bgg)} ${round2(bgb)} rg`);
     streamLines.push(
@@ -1316,6 +1441,9 @@ function buildPageStream(
       const [r, g, b] = hexToRgb01(effectiveStroke);
       streamLines.push(`${round2(r)} ${round2(g)} ${round2(b)} RG`);
       streamLines.push(`${round2(Math.max(0.25, obj.strokeWidth))} w`);
+      const cap = obj.strokeCap === 'round' ? 1 : obj.strokeCap === 'square' ? 2 : 0;
+      const join = obj.strokeJoin === 'round' ? 1 : obj.strokeJoin === 'bevel' ? 2 : 0;
+      streamLines.push(`${cap} J ${join} j`);
       if (obj.strokeDash === 'dashed') {
         streamLines.push(
           `[${round2(Math.max(4, obj.strokeWidth * 3))} ${round2(Math.max(3, obj.strokeWidth * 2))}] 0 d`
@@ -1410,8 +1538,7 @@ function buildPageStream(
       }
 
       const fontKey = selectPdfFontKey(obj.fontFamily, obj.fontWeight, obj.fontStyle);
-      const escPdf = (s: string) =>
-        s.replace(/\\/g, '\\\\').replace(/\(/g, '\\(').replace(/\)/g, '\\)');
+      const escPdf = escapePdfLiteralString;
       if (obj.typeMode === 'onPath' && obj.pathPoints && obj.pathPoints.length >= 2) {
         const { glyphs } = computePathTextGlyphPlacements(obj);
         for (const gp of glyphs) {
@@ -1669,16 +1796,61 @@ function buildPageStream(
     }
   };
 
+  const clipMaskMap = new Map<string, VectorObject>();
+  for (const o of doc.objects) {
+    if (o.visible && o.isClipMask && o.clipGroupId) {
+      clipMaskMap.set(o.clipGroupId, o);
+    }
+  }
+
   for (const layer of doc.layers) {
     if (!isLayerEffectivelyVisible(doc.layers, layer.id)) continue;
-    const layerObjs = doc.objects.filter((o) => o.layerId === layer.id);
+    const layerObjs = doc.objects.filter((o) => {
+      if (o.layerId !== layer.id || !o.visible || (o.isClipMask && !o.preserveMaskAppearance)) {
+        return false;
+      }
+      if (context?.filterToPageBounds) {
+        return objectIntersectsPageBounds(
+          getExportObjectBounds(o),
+          abX - bleedPx - 2,
+          abY - bleedPx - 2,
+          width + bleedPx * 2 + 4,
+          height + bleedPx * 2 + 4
+        );
+      }
+      return true;
+    });
     if (layerObjs.length === 0) continue;
 
     streamLines.push(`%Layer: ${layer.name.replace(/[\r\n]/g, ' ')}`);
+    const ocgEntry = context?.layerOcgMap.get(layer.id);
+    if (ocgEntry) {
+      streamLines.push(`/OC /${ocgEntry.resName} BDC`);
+    }
 
     for (const obj of layerObjs) {
-      if (!obj.visible || (obj.isClipMask && !obj.preserveMaskAppearance)) continue;
       streamLines.push('q');
+      if (obj.clipGroupId && !obj.isClipMask) {
+        const mask = clipMaskMap.get(obj.clipGroupId);
+        if (mask) {
+          const maskPath = convertObjectToPath(mask);
+          if (maskPath.points.length >= 2) {
+            const mb = getObjectBounds(mask);
+            const mcx = mb.x + mb.width / 2;
+            const mcy = mb.y + mb.height / 2;
+            const rotPts = rotateAnchorPoints(maskPath.points, mcx, mcy, mask.rotation || 0);
+            drawSubpath(rotPts, maskPath.closed);
+            if (maskPath.holes) {
+              for (const hole of maskPath.holes) {
+                drawSubpath(rotateAnchorPoints(hole, mcx, mcy, mask.rotation || 0), true);
+              }
+            }
+            const maskEvenOdd =
+              maskPath.fillRule === 'evenodd' || Boolean(maskPath.holes && maskPath.holes.length > 0);
+            streamLines.push(maskEvenOdd ? 'W* n' : 'W n');
+          }
+        }
+      }
       if (obj.overprintFill || obj.overprintStroke) {
         streamLines.push('/GSop gs');
       }
@@ -1701,6 +1873,10 @@ function buildPageStream(
 
       emitPdfShape(obj);
       streamLines.push('Q');
+    }
+
+    if (ocgEntry) {
+      streamLines.push('EMC');
     }
   }
 
@@ -1742,10 +1918,48 @@ function buildPdfDocument(
   includeAiProject: boolean,
   options?: PrintExportOptions
 ): Uint8Array {
-  const pages: ArtboardItem[] =
+  const sourcePages: ArtboardItem[] =
     doc.artboards && doc.artboards.length > 0
       ? doc.artboards
       : [{ id: 'ab_1', x: 0, y: 0, ...doc.artboard }];
+
+  const visibleObjects = doc.objects.filter(
+    (o) =>
+      o.visible &&
+      isLayerEffectivelyVisible(doc.layers, o.layerId) &&
+      !(o.isClipMask && !o.preserveMaskAppearance)
+  );
+
+  // For .ai exports, build ONE unified canvas page enclosing all artboards AND all visible objects
+  // so Adobe Illustrator opens everything directly without a multi-page "PDF Import Options (1 of N)" cutoff.
+  let pages: ArtboardItem[] = sourcePages;
+  if (includeAiProject) {
+    let minX = Math.min(...sourcePages.map((p) => p.x));
+    let minY = Math.min(...sourcePages.map((p) => p.y));
+    let maxX = Math.max(...sourcePages.map((p) => p.x + p.width));
+    let maxY = Math.max(...sourcePages.map((p) => p.y + p.height));
+
+    const pad = 16;
+    for (const obj of visibleObjects) {
+      const ob = getExportObjectBounds(obj);
+      if (ob.x < minX) minX = ob.x - pad;
+      if (ob.y < minY) minY = ob.y - pad;
+      if (ob.x + ob.width > maxX) maxX = ob.x + ob.width + pad;
+      if (ob.y + ob.height > maxY) maxY = ob.y + ob.height + pad;
+    }
+
+    pages = [
+      {
+        id: 'ab_unified',
+        name: doc.title || 'Canvas',
+        x: round2(minX),
+        y: round2(minY),
+        width: Math.max(10, round2(maxX - minX)),
+        height: Math.max(10, round2(maxY - minY)),
+        background: sourcePages.length === 1 ? sourcePages[0].background : 'transparent',
+      },
+    ];
+  }
 
   const ps = getPrintSettings(doc);
   const includeMarks = Boolean(options?.includePrintMarks);
@@ -1757,13 +1971,34 @@ function buildPdfDocument(
   const collector = new PdfResourceCollector();
   const encoder = new TextEncoder();
 
+  // Allocate Optional Content Groups (/OCG) for layers so Adobe Illustrator shows separate layers
+  const layerOcgMap = new Map<string, { resName: string; objNum: number }>();
+  const layerOcgEntries: Array<{ resName: string; objNum: number }> = [];
+  for (const layer of doc.layers) {
+    if (!isLayerEffectivelyVisible(doc.layers, layer.id)) continue;
+    const hasObjs = visibleObjects.some((o) => o.layerId === layer.id);
+    if (!hasObjs) continue;
+    const resName = `OC${layerOcgEntries.length + 1}`;
+    const objNum = collector.allocAscii(`<< /Type /OCG /Name (${escapePdfLiteralString(layer.name)}) >>`);
+    const entry = { resName, objNum };
+    layerOcgMap.set(layer.id, entry);
+    layerOcgEntries.push(entry);
+  }
+
+  const streamContext: PdfPageStreamContext = {
+    includeAiProject,
+    sourceArtboards: sourcePages,
+    filterToPageBounds: !includeAiProject && pages.length > 1,
+    layerOcgMap,
+  };
+
   // Fixed numbers 1..9:
   // 1: Catalog, 2: Pages, 3: /F1 Helvetica, 4: /F2 Helvetica-Bold,
   // 5: /F3 Helvetica-Oblique, 6: /F4 Helvetica-BoldOblique,
   // 7: /F5 Times-Roman, 8: /F6 Courier, 9: /GSop Overprint ExtGState
   const rawPageStreams = pages.map((ab) => ({
     ab,
-    stream: buildPageStream(doc, ab, markPad, bleedPx, includeMarks, collector, options),
+    stream: buildPageStream(doc, ab, markPad, bleedPx, includeMarks, collector, options, streamContext),
   }));
 
   const extGsDictEntries = [
@@ -1777,6 +2012,10 @@ function buildPdfDocument(
   const xObjectDictClause =
     collector.images.size > 0
       ? ` /XObject << ${[...collector.images.values()].map((im) => `/${im.name} ${im.objNum} 0 R`).join(' ')} >>`
+      : '';
+  const propertiesDictClause =
+    layerOcgEntries.length > 0
+      ? ` /Properties << ${layerOcgEntries.map((l) => `/${l.resName} ${l.objNum} 0 R`).join(' ')} >>`
       : '';
 
   const fontDict = `/Font << /F1 3 0 R /F2 4 0 R /F3 5 0 R /F4 6 0 R /F5 7 0 R /F6 8 0 R >>`;
@@ -1795,32 +2034,39 @@ function buildPdfDocument(
     const bleedBox = `[${round2(markPad - bleedPx)} ${round2(markPad - bleedPx)} ${round2(markPad + ab.width + bleedPx)} ${round2(markPad + ab.height + bleedPx)}]`;
     pageEntries.push({
       num: pageNum,
-      head: `${pageNum} 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 ${mediaW} ${mediaH}] /TrimBox ${trimBox} /BleedBox ${bleedBox} /ArtBox ${trimBox} /Resources << ${fontDict} /ExtGState << ${extGsDictEntries} >>${shadingDictClause}${xObjectDictClause} >> /Contents ${contentNum} 0 R >>\nendobj\n`,
+      head: `${pageNum} 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 ${mediaW} ${mediaH}] /TrimBox ${trimBox} /BleedBox ${bleedBox} /ArtBox ${trimBox} /Resources << ${fontDict} /ExtGState << ${extGsDictEntries} >>${shadingDictClause}${xObjectDictClause}${propertiesDictClause} >> /Contents ${contentNum} 0 R >>\nendobj\n`,
     });
   }
 
-  let infoObjNum: number | null = null;
-  let outputIntentClause = '';
-  if (pdfxStandard) {
-    const escStr = (s: string) => s.replace(/\\/g, '\\\\').replace(/\(/g, '\\(').replace(/\)/g, '\\)');
-    infoObjNum = collector.allocAscii(
-      `<< /Title (${escStr(doc.title)}) /Creator (NAYSOFT VECTA) /Producer (NAYSOFT VECTA PDF/X Engine) /GTS_PDFXVersion (${pdfxStandard}) /Trapped /False >>`
-    );
-    outputIntentClause = ` /OutputIntents [<< /Type /OutputIntent /S /GTS_PDFX /OutputConditionIdentifier (${escStr(icc.name)}) /Info (${escStr(icc.name)} - ${icc.colorSpace}) /RegistryName (http://www.color.org) >>]`;
-  }
+  const escInfoStr = escapePdfLiteralString;
+  const infoObjNum = collector.allocAscii(
+    pdfxStandard
+      ? `<< /Title (${escInfoStr(doc.title)}) /Creator (NAYSOFT VECTA) /Producer (NAYSOFT VECTA PDF/X Engine) /GTS_PDFXVersion (${pdfxStandard}) /Trapped /False >>`
+      : `<< /Title (${escInfoStr(doc.title)}) /Creator (NAYSOFT VECTA) /Producer (NAYSOFT VECTA Vector Engine) >>`
+  );
+  const outputIntentClause = pdfxStandard
+    ? ` /OutputIntents [<< /Type /OutputIntent /S /GTS_PDFX /OutputConditionIdentifier (${escInfoStr(icc.name)}) /Info (${escInfoStr(icc.name)} - ${icc.colorSpace}) /RegistryName (http://www.color.org) >>]`
+    : '';
+  const ocPropertiesClause =
+    layerOcgEntries.length > 0
+      ? ` /OCProperties << /OCGs [${layerOcgEntries.map((l) => `${l.objNum} 0 R`).join(' ')}] /D << /Order [${layerOcgEntries.map((l) => `${l.objNum} 0 R`).join(' ')}] /ON [${layerOcgEntries.map((l) => `${l.objNum} 0 R`).join(' ')}] >> >>`
+      : '';
 
   const fixedObjs: PdfExtraObj[] = [
-    { num: 1, head: `1 0 obj\n<< /Type /Catalog /Pages 2 0 R${outputIntentClause} >>\nendobj\n` },
+    {
+      num: 1,
+      head: `1 0 obj\n<< /Type /Catalog /Pages 2 0 R${outputIntentClause}${ocPropertiesClause} >>\nendobj\n`,
+    },
     {
       num: 2,
       head: `2 0 obj\n<< /Type /Pages /Kids [${pageObjNums.map((n) => `${n} 0 R`).join(' ')}] /Count ${pages.length} >>\nendobj\n`,
     },
-    { num: 3, head: `3 0 obj\n<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>\nendobj\n` },
-    { num: 4, head: `4 0 obj\n<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold >>\nendobj\n` },
-    { num: 5, head: `5 0 obj\n<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Oblique >>\nendobj\n` },
-    { num: 6, head: `6 0 obj\n<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-BoldOblique >>\nendobj\n` },
-    { num: 7, head: `7 0 obj\n<< /Type /Font /Subtype /Type1 /BaseFont /Times-Roman >>\nendobj\n` },
-    { num: 8, head: `8 0 obj\n<< /Type /Font /Subtype /Type1 /BaseFont /Courier >>\nendobj\n` },
+    { num: 3, head: `3 0 obj\n<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>\nendobj\n` },
+    { num: 4, head: `4 0 obj\n<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold /Encoding /WinAnsiEncoding >>\nendobj\n` },
+    { num: 5, head: `5 0 obj\n<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Oblique /Encoding /WinAnsiEncoding >>\nendobj\n` },
+    { num: 6, head: `6 0 obj\n<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-BoldOblique /Encoding /WinAnsiEncoding >>\nendobj\n` },
+    { num: 7, head: `7 0 obj\n<< /Type /Font /Subtype /Type1 /BaseFont /Times-Roman /Encoding /WinAnsiEncoding >>\nendobj\n` },
+    { num: 8, head: `8 0 obj\n<< /Type /Font /Subtype /Type1 /BaseFont /Courier /Encoding /WinAnsiEncoding >>\nendobj\n` },
     { num: 9, head: `9 0 obj\n<< /Type /ExtGState /OP true /op true /OPM 1 >>\nendobj\n` },
   ];
 
@@ -1850,6 +2096,12 @@ function buildPdfDocument(
     if (obj.tail) pushText(obj.tail);
   }
 
+  // Emit lossless project comment BEFORE xref so startxref + %%EOF remain at the very end of file
+  if (includeAiProject) {
+    const encodedProject = encodeURIComponent(JSON.stringify(doc));
+    pushText(`%VEKTORAI_JSON:${encodedProject}\n`);
+  }
+
   const maxObjNum = allObjs.length > 0 ? allObjs[allObjs.length - 1].num : 0;
   const xrefOffset = byteOffset;
   let xrefStr = `xref\n0 ${maxObjNum + 1}\n0000000000 65535 f \n`;
@@ -1859,10 +2111,6 @@ function buildPdfDocument(
   }
   const infoTrailer = infoObjNum ? ` /Info ${infoObjNum} 0 R` : '';
   xrefStr += `trailer\n<< /Size ${maxObjNum + 1} /Root 1 0 R${infoTrailer} >>\nstartxref\n${xrefOffset}\n%%EOF\n`;
-  if (includeAiProject) {
-    const encodedProject = encodeURIComponent(JSON.stringify(doc));
-    xrefStr += `%VEKTORAI_JSON:${encodedProject}\n`;
-  }
   pushText(xrefStr);
 
   const out = new Uint8Array(byteOffset);

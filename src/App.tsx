@@ -779,6 +779,7 @@ export default function App() {
   const selectedIdsRef = useRef(selectedIds);
   selectedIdsRef.current = selectedIds;
   const lastCollabCursorRef = useRef<{ x: number | null; y: number | null }>({ x: null, y: null });
+  const lastCanvasPointerRef = useRef<{ x: number; y: number } | null>(null);
   const penHistoryRef = useRef<{
     undo: () => boolean;
     redo: () => boolean;
@@ -3263,35 +3264,53 @@ export default function App() {
       slots: CititexOrderSlot[];
       templatesById: Record<string, MockupTemplateItem>;
       includeProofCards: boolean;
+      createArtboard?: boolean;
+      mockupOnly?: boolean;
+      placeAtPointer?: boolean;
     }) => {
-      const { slots: orderSlots, templatesById, includeProofCards } = payload;
+      const {
+        slots: orderSlots,
+        templatesById,
+        includeProofCards,
+        createArtboard = true,
+        mockupOnly = false,
+        placeAtPointer = !createArtboard,
+      } = payload;
       if (orderSlots.length === 0) return;
 
       const sourceObjectsBySlotId: Record<string, VectorObject[]> = {};
-      for (const slot of orderSlots) {
-        const targetAb =
-          docArtboards.find((a) => a.id === slot.sourceArtboardId) ?? activeArtboardItem;
-        const useSelection = slot.sourceMode === 'selection' && slot.sourceObjectIds.length > 0;
-        const selectedSet = new Set(slot.sourceObjectIds);
-        const candidates = doc.objects.filter((o) => {
-          if (!o.visible || o.isClipMask) return false;
-          if (useSelection) return selectedSet.has(o.id);
-          const b = getObjectBounds(o);
-          return (
-            b.x + b.width >= targetAb.x - 1 &&
-            b.x <= targetAb.x + targetAb.width + 1 &&
-            b.y + b.height >= targetAb.y - 1 &&
-            b.y <= targetAb.y + targetAb.height + 1
-          );
-        });
-        sourceObjectsBySlotId[slot.id] =
-          candidates.length > 0
-            ? candidates
-            : doc.objects.filter((o) => o.visible && !o.isClipMask);
+      if (!mockupOnly) {
+        for (const slot of orderSlots) {
+          const targetAb =
+            docArtboards.find((a) => a.id === slot.sourceArtboardId) ?? activeArtboardItem;
+          const useSelection = slot.sourceMode === 'selection' && slot.sourceObjectIds.length > 0;
+          const selectedSet = new Set(slot.sourceObjectIds);
+          const candidates = doc.objects.filter((o) => {
+            if (!o.visible || o.isClipMask) return false;
+            if (useSelection) return selectedSet.has(o.id);
+            const b = getObjectBounds(o);
+            return (
+              b.x + b.width >= targetAb.x - 1 &&
+              b.x <= targetAb.x + targetAb.width + 1 &&
+              b.y + b.height >= targetAb.y - 1 &&
+              b.y <= targetAb.y + targetAb.height + 1
+            );
+          });
+          sourceObjectsBySlotId[slot.id] =
+            candidates.length > 0
+              ? candidates
+              : doc.objects.filter((o) => o.visible && !o.isClipMask);
+        }
       }
 
+      const pointerOrigin = lastCanvasPointerRef.current ?? {
+        x: Math.round(activeArtboardItem.x + activeArtboardItem.width / 2 - 170),
+        y: Math.round(activeArtboardItem.y + activeArtboardItem.height / 2 - 190),
+      };
       const rightMost = docArtboards.reduce((acc, ab) => Math.max(acc, ab.x + ab.width), 0);
-      const origin = { x: rightMost + 80, y: activeArtboardItem.y };
+      const origin = placeAtPointer
+        ? { x: Math.round(pointerOrigin.x), y: Math.round(pointerOrigin.y) }
+        : { x: rightMost + 80, y: activeArtboardItem.y };
 
       const built = buildEditableCanvasMockupObjects({
         slots: orderSlots,
@@ -3299,8 +3318,31 @@ export default function App() {
         sourceObjectsBySlotId,
         origin,
         layerId: activeLayerId,
-        includeProofCards,
+        includeProofCards: mockupOnly ? false : includeProofCards,
+        mockupOnly,
+        includeTitleLabels: !mockupOnly && createArtboard,
+        columnsPerRow: orderSlots.length > 5 ? 5 : undefined,
+        padding: createArtboard ? 36 : 0,
       });
+
+      if (!createArtboard) {
+        commitDocumentSnapshot(
+          {
+            objects: [...doc.objects, ...built.objects],
+            groups: [...(doc.groups ?? []), ...built.groups],
+          },
+          `Kirim ${orderSlots.length} Mockup${mockupOnly ? ' Saja' : ''} ke Titik Pointer`
+        );
+        if (built.insertedIds.length > 0) {
+          setSelectedIds(built.insertedIds);
+        }
+        setIsolatedGroupId(null);
+        setCititexMockupOpen(false);
+        setNoticeBanner(
+          `${orderSlots.length} mockup ${mockupOnly ? '(mockup saja) ' : ''}ditempatkan tanpa artboard di titik pointer (${origin.x}, ${origin.y}).`
+        );
+        return;
+      }
 
       const newAb: ArtboardItem = {
         id: uid('ab'),
@@ -3334,8 +3376,8 @@ export default function App() {
         : [];
       if (firstGroupIds.length > 0) {
         setSelectedIds(firstGroupIds);
-      } else if (built.insertedIds[0]) {
-        setSelectedIds([built.insertedIds[0]]);
+      } else if (built.insertedIds.length > 0) {
+        setSelectedIds(built.insertedIds);
       }
       setIsolatedGroupId(null);
       fitArtboard(newAb);
@@ -4517,7 +4559,7 @@ export default function App() {
       }
       try {
         setNoticeBanner(`Menjalankan Image Trace (${IMAGE_TRACE_PRESETS[preset].label})...`);
-        const { buffer } = await loadRasterBufferFromUrl(targetImage.href, 800);
+        const { buffer } = await loadRasterBufferFromUrl(targetImage.href, 1400);
         const options = {
           preset,
           ...IMAGE_TRACE_PRESETS[preset].defaults,
@@ -4803,6 +4845,75 @@ export default function App() {
 
       if (format === 'ai' || format === 'eps' || format === 'pdf' || format === 'pdfx' || format === 'dxf' || format === 'plt' || format === 'svg' || format === 'json') {
         void (async () => {
+          const needsPdfImageNorm = format === 'ai' || format === 'pdf' || format === 'pdfx';
+          let exportDoc = doc;
+          if (needsPdfImageNorm && doc.objects.some((o) => o.type === 'image' && o.visible && o.href)) {
+            const isBaselinePngOrJpeg = (href: string): boolean => {
+              if (/^data:image\/jpe?g;base64,/i.test(href)) return true;
+              const pngMatch = href.match(/^data:image\/png;base64,(.{0,64})/i);
+              if (!pngMatch) return false;
+              try {
+                const rawHead = atob(pngMatch[1].replace(/\s+/g, '').slice(0, 44));
+                if (rawHead.length < 29) return false;
+                const bitDepth = rawHead.charCodeAt(24);
+                const interlace = rawHead.charCodeAt(28);
+                return bitDepth === 8 && interlace === 0;
+              } catch {
+                return false;
+              }
+            };
+            const toPngDataUrl = (href: string, targetW: number, targetH: number) =>
+              new Promise<string>((resolve) => {
+                const img = new Image();
+                if (!href.startsWith('data:') && !href.startsWith('blob:')) {
+                  img.crossOrigin = 'anonymous';
+                }
+                img.onload = () => {
+                  try {
+                    const w = Math.max(1, img.naturalWidth || Math.round(targetW) || 512);
+                    const h = Math.max(1, img.naturalHeight || Math.round(targetH) || 512);
+                    const cv = document.createElement('canvas');
+                    cv.width = w;
+                    cv.height = h;
+                    const ctx = cv.getContext('2d');
+                    if (!ctx) {
+                      resolve(href);
+                      return;
+                    }
+                    ctx.drawImage(img, 0, 0, w, h);
+                    resolve(cv.toDataURL('image/png'));
+                  } catch {
+                    resolve(href);
+                  }
+                };
+                img.onerror = () => resolve(href);
+                img.src = href;
+              });
+
+            const cache = new Map<string, string>();
+            let changed = false;
+            const nextObjects = await Promise.all(
+              doc.objects.map(async (obj) => {
+                if (obj.type !== 'image' || !obj.visible || !obj.href || isBaselinePngOrJpeg(obj.href)) {
+                  return obj;
+                }
+                let converted = cache.get(obj.href);
+                if (!converted) {
+                  converted = await toPngDataUrl(obj.href, obj.naturalWidth || obj.width, obj.naturalHeight || obj.height);
+                  cache.set(obj.href, converted);
+                }
+                if (converted !== obj.href) {
+                  changed = true;
+                  return { ...obj, href: converted };
+                }
+                return obj;
+              })
+            );
+            if (changed) {
+              exportDoc = { ...doc, objects: nextObjects };
+            }
+          }
+
           try {
             const { payload } = await runWorkerTask<{
               type: 'export';
@@ -4811,7 +4922,7 @@ export default function App() {
             }>({
               type: 'export',
               format,
-              doc,
+              doc: exportDoc,
               activeArtboard: activeArtboardItem,
               printOpts,
             });
@@ -4845,18 +4956,18 @@ export default function App() {
           } catch {
             // Fallback synchronous export if worker fails unexpectedly
             if (format === 'ai') {
-              const bytes = exportToAi(doc, printOpts);
+              const bytes = exportToAi(exportDoc, printOpts);
               triggerDownload(new Blob([bytes.buffer as ArrayBuffer], { type: 'application/postscript' }), `${safeName}.ai`);
             } else if (format === 'eps') {
-              const epsText = exportToEps(doc, printOpts);
+              const epsText = exportToEps(exportDoc, printOpts);
               triggerDownload(new Blob([epsText], { type: 'application/postscript' }), `${safeName}.eps`);
               setNoticeBanner(`File PostScript EPS "${safeName}.eps" berhasil diekspor.`);
             } else if (format === 'pdf') {
-              const bytes = exportToPdf(doc, printOpts);
+              const bytes = exportToPdf(exportDoc, printOpts);
               triggerDownload(new Blob([bytes.buffer as ArrayBuffer], { type: 'application/pdf' }), `${safeName}.pdf`);
             } else if (format === 'pdfx') {
               const std = printOpts?.pdfxStandard ?? 'PDF/X-1a:2001';
-              const bytes = exportToPdfX(doc, std, printOpts);
+              const bytes = exportToPdfX(exportDoc, std, printOpts);
               triggerDownload(new Blob([bytes.buffer as ArrayBuffer], { type: 'application/pdf' }), `${safeName}.pdfx.pdf`);
             } else if (format === 'dxf') {
               triggerDownload(new Blob([exportToDxf(doc)], { type: 'application/dxf' }), `${safeName}.dxf`);
@@ -7318,6 +7429,7 @@ export default function App() {
             }}
             onCursorMove={(pos) => {
               setCursorPos(pos);
+              lastCanvasPointerRef.current = { x: pos.x, y: pos.y };
               lastCollabCursorRef.current = { x: pos.x, y: pos.y };
               collabClientRef.current?.sendCursor(
                 pos.x,
@@ -8308,6 +8420,7 @@ export default function App() {
         doc={doc}
         activeArtboard={activeArtboardItem}
         selectedIds={selectedIds}
+        lastCanvasPointer={lastCanvasPointerRef.current}
         onInsertProofToArtboard={(dataUrl, _w, _h, name) => {
           placeImageFromUrl(dataUrl, `${name}.png`, 'embedded');
         }}

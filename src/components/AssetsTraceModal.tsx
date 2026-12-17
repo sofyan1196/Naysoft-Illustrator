@@ -65,7 +65,7 @@ export const ImageTraceModal: React.FC<ImageTraceModalProps> = ({
     setLoadError(null);
     setSourceUrl(url);
     setSourceName(name);
-    loadRasterBufferFromUrl(url, 800)
+    loadRasterBufferFromUrl(url, 1400)
       .then(({ buffer, naturalWidth, naturalHeight }) => {
         setRasterBuffer(buffer);
         setNaturalSize({ w: naturalWidth, h: naturalHeight });

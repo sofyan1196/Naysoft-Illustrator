@@ -3787,10 +3787,10 @@ test('NAYSOFT VECTA brand identity, SVG variants, and Windows .ICO builder produ
   assert.equal(BRAND_INFO.brandName, 'NAYSOFT');
   assert.equal(BRAND_INFO.productName, 'NAYSOFT VECTA');
   assert.equal(BRAND_INFO.developer, 'Sofyan Hadi');
-  assert.equal(BRAND_INFO.version, '1.4.0');
-  assert.equal(BRAND_INFO.build, '1400');
-  assert.equal(APP_VERSION, '1.4.0');
-  assert.equal(APP_BUILD, '1400');
+  assert.equal(BRAND_INFO.version, '1.5.0');
+  assert.equal(BRAND_INFO.build, '1500');
+  assert.equal(APP_VERSION, '1.5.0');
+  assert.equal(APP_BUILD, '1500');
 
   const iconDark = buildBrandLogoSvg('icon-dark');
   const iconLight = buildBrandLogoSvg('icon-light');
@@ -6465,7 +6465,235 @@ test('Precision Image Trace: Illustrator presets and smooth contour relaxation p
   );
 });
 
+test('Image Trace logo preset resists anti-aliased fringe colors and preserves small features on downscaled targetBounds', () => {
+  const size = 240;
+  const data = new Uint8ClampedArray(size * size * 4);
+  for (let y = 0; y < size; y++) {
+    for (let x = 0; x < size; x++) {
+      const idx = (y * size + x) * 4;
+      // Red outer disc (r<=96), black outline ring (86..96), white crisp bar across center, with 1px anti-aliased border
+      const dist = Math.hypot(x - 120, y - 120);
+      const inBar = x >= 60 && x <= 180 && y >= 106 && y <= 134;
+      const onBarEdge =
+        (x === 59 || x === 181) && y >= 106 && y <= 134 ||
+        (y === 105 || y === 135) && x >= 60 && x <= 180;
+      if (inBar) {
+        data[idx] = 255;
+        data[idx + 1] = 255;
+        data[idx + 2] = 255;
+        data[idx + 3] = 255;
+      } else if (onBarEdge) {
+        // Gray/pink anti-aliased transition pixel
+        data[idx] = 175;
+        data[idx + 1] = 140;
+        data[idx + 2] = 140;
+        data[idx + 3] = 255;
+      } else if (dist <= 96 && dist >= 84) {
+        data[idx] = 15;
+        data[idx + 1] = 15;
+        data[idx + 2] = 15;
+        data[idx + 3] = 255;
+      } else if (dist < 84) {
+        data[idx] = 230;
+        data[idx + 1] = 35;
+        data[idx + 2] = 25;
+        data[idx + 3] = 255;
+      } else {
+        data[idx] = 255;
+        data[idx + 1] = 255;
+        data[idx + 2] = 255;
+        data[idx + 3] = 255;
+      }
+    }
+  }
 
+  // Trace onto small targetBounds (width = 60, scaleX = 0.25) so pixel-space invariance is exercised
+  const res = traceRasterBufferToPaths(
+    { width: size, height: size, data },
+    { x: 10, y: 20, width: 60, height: 60 },
+    {
+      preset: 'logo',
+      ...IMAGE_TRACE_PRESETS.logo.defaults,
+    },
+    'l1'
+  );
 
+  assert.ok(res.paths.length >= 2, 'Logo trace should preserve distinct red disc and black border paths');
+  assert.ok(
+    res.colorCount <= 3,
+    `Anti-aliased fringe pixels should not pollute palette (colorCount=${res.colorCount})`
+  );
+  for (const p of res.paths) {
+    assert.ok(
+      p.points.every((pt) => pt.x >= 9 && pt.x <= 71 && pt.y >= 19 && pt.y <= 81),
+      'All traced anchor coordinates must map cleanly inside targetBounds'
+    );
+  }
+});
 
+test('Cititex buildEditableCanvasMockupObjects supports mockupOnly grid placement at exact pointer origin without proof cards', () => {
+  const templatesById: Record<string, (typeof BUILTIN_MOCKUP_TEMPLATES)[number]> = {};
+  for (const tpl of BUILTIN_MOCKUP_TEMPLATES) {
+    templatesById[tpl.id] = tpl;
+  }
+  const tplList = BUILTIN_MOCKUP_TEMPLATES;
+  const slots = Array.from({ length: 7 }, (_, idx) => {
+    const tpl = tplList[idx % tplList.length];
+    return {
+      id: `slot_multi_${idx}`,
+      templateId: tpl.id,
+      placement: tpl.defaultPlacement,
+      spec: {
+        side: tpl.side,
+        type: 'DTF A3' as const,
+        lebarCm: 29,
+        panjangCm: 30,
+        note: 'MOCKUP ONLY',
+        productName: tpl.name,
+        includeSpecStrip: false,
+        proofBgHex: '#5E5E5E',
+      },
+      sourceMode: 'artboard' as const,
+      sourceObjectIds: [],
+      sourceArtboardId: 'ab1',
+    };
+  });
+
+  const built = buildEditableCanvasMockupObjects({
+    slots,
+    templatesById,
+    sourceObjectsBySlotId: {},
+    origin: { x: 420, y: 185 },
+    layerId: 'l1',
+    includeProofCards: false,
+    mockupOnly: true,
+    columnsPerRow: 5,
+    padding: 0,
+    columnWidth: 300,
+  });
+
+  assert.equal(built.objects.length, 7, 'mockupOnly should insert only the 7 garment images');
+  assert.ok(built.objects.every((o) => o.type === 'image'));
+  assert.equal(built.groups.length, 0, 'mockupOnly should not create sablon/proof groups');
+
+  const firstImg = built.objects[0];
+  assert.equal(firstImg.type, 'image');
+  assert.ok(firstImg.x >= 420 && firstImg.y >= 185, 'First mockup starts at pointer origin');
+
+  // Verify row wrapping at column 5 (index 5 wraps to row 2 below index 0)
+  const sixthImg = built.objects[5];
+  assert.equal(sixthImg.type, 'image');
+  assert.ok(
+    Math.abs(sixthImg.x - firstImg.x) < 2 && sixthImg.y > firstImg.y + firstImg.height,
+    '6th mockup must wrap cleanly to second row below 1st mockup'
+  );
+});
+
+test('exportToAi emits unified single canvas enclosing multi-artboard/off-artboard artwork, OCG layers, clip masks, no white blockers, and ends with %%EOF', () => {
+  const doc = createStarterDocument();
+  doc.artboards = [
+    { id: 'ab_1', name: 'Utama', x: 0, y: 0, width: 900, height: 640, background: '#FFFFFF' },
+    { id: 'ab_2', name: 'Mockup Jejer', x: 980, y: 0, width: 1200, height: 800, background: '#FFFFFF' },
+  ];
+  // Add an off-artboard / negative-coord object + a clipping mask pair
+  doc.objects.push(
+    {
+      id: 'off_mask',
+      type: 'rect',
+      name: 'MaskBox',
+      x: -220,
+      y: 120,
+      width: 140,
+      height: 140,
+      rx: 0,
+      fill: '#000000',
+      stroke: null,
+      strokeWidth: 0,
+      opacity: 1,
+      rotation: 0,
+      visible: true,
+      locked: false,
+      layerId: doc.layers[1].id,
+      clipGroupId: 'cg_ai_test',
+      isClipMask: true,
+    },
+    {
+      id: 'off_child',
+      type: 'rect',
+      name: 'ClippedChild',
+      x: -240,
+      y: 100,
+      width: 180,
+      height: 180,
+      rx: 0,
+      fill: '#EF4444',
+      stroke: null,
+      strokeWidth: 0,
+      opacity: 1,
+      rotation: 0,
+      visible: true,
+      locked: false,
+      layerId: doc.layers[1].id,
+      clipGroupId: 'cg_ai_test',
+      isClipMask: false,
+    },
+    {
+      id: 'ab2_item',
+      type: 'rect',
+      name: 'RightBoardRect',
+      x: 1100,
+      y: 150,
+      width: 300,
+      height: 220,
+      rx: 0,
+      fill: '#10B981',
+      stroke: null,
+      strokeWidth: 0,
+      opacity: 1,
+      rotation: 0,
+      visible: true,
+      locked: false,
+      layerId: doc.layers[2].id,
+    }
+  );
+
+  const aiBytes = exportToAi(doc);
+  const aiText = new TextDecoder().decode(aiBytes);
+
+  // 1. Unified single PDF page (/Count 1) so Illustrator never shows multi-page PDF Import Options (Range 1-1)
+  assert.ok(aiText.includes('/Count 1'), 'exportToAi must output single unified /Count 1 page');
+  assert.ok(!aiText.includes('/Count 2'), 'exportToAi must not split into multi-page PDF');
+
+  // 2. Strictly ends with %%EOF\n (within last 32 bytes) and %VEKTORAI_JSON is before xref
+  assert.ok(aiText.endsWith('%%EOF\n'), 'File must strictly end with %%EOF\\n');
+  const jsonIdx = aiText.indexOf('%VEKTORAI_JSON:');
+  const xrefIdx = aiText.indexOf('\nxref\n');
+  assert.ok(jsonIdx > 0 && xrefIdx > jsonIdx, '%VEKTORAI_JSON must appear before xref');
+
+  // 3. PDF OCG layers + clip mask W n + Encoding /WinAnsiEncoding
+  assert.ok(aiText.includes('/OCProperties'), 'Should include PDF /OCProperties for Illustrator layers');
+  assert.ok(aiText.includes('/Type /OCG'), 'Should include /Type /OCG layer objects');
+  assert.ok(aiText.includes('/WinAnsiEncoding'), 'Fonts should declare /WinAnsiEncoding');
+  assert.ok(aiText.includes('W n'), 'Clipped object should emit W n clipping path');
+
+  // 4. Parse raw PDF stream (ignoring embedded JSON) to ensure NO white #FFFFFF blocker box and ALL objects fit inside MediaBox
+  const rawParsed = parseVectorFile(aiBytes, 'UnifiedTest.ai', { ignoreEmbeddedProject: true });
+  assert.ok(rawParsed.artboard.width >= 2400, `Unified canvas width should cover [-256..2180], got ${rawParsed.artboard.width}`);
+  assert.ok(rawParsed.objects.length >= doc.objects.length - 1);
+  // None of the raw objects should be a 900x640 or 1200x800 pure #FFFFFF artboard blocker rectangle
+  const hasWhiteArtboardBlocker = rawParsed.objects.some((o) => {
+    if (o.type !== 'path' || o.fill?.toLowerCase() !== '#ffffff') return false;
+    const xs = o.points.map((p) => p.x);
+    const ys = o.points.map((p) => p.y);
+    const w = Math.max(...xs) - Math.min(...xs);
+    const h = Math.max(...ys) - Math.min(...ys);
+    return (Math.abs(w - 900) < 2 && Math.abs(h - 640) < 2) || (Math.abs(w - 1200) < 2 && Math.abs(h - 800) < 2);
+  });
+  assert.ok(!hasWhiteArtboardBlocker, 'exportToAi must not emit solid #FFFFFF artboard background blocker rectangles');
+
+  // 5. Multi-page exportToPdf still keeps 2 pages and filters objects per artboard
+  const pdfBytes = exportToPdf(doc);
+  const pdfText = new TextDecoder().decode(pdfBytes);
+  assert.ok(pdfText.includes('/Count 2'), 'exportToPdf must keep /Count 2 for multi-artboard PDF');
+});
 

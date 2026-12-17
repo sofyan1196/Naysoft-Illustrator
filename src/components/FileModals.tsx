@@ -360,7 +360,7 @@ export const ExportModal: React.FC<ExportModalProps> = ({
               <div>
                 <div className="text-sm font-medium text-white">Adobe Illustrator (.ai)</div>
                 <div className="text-xs text-[#9CA3AF]">
-                  Format PDF-kompatibel dengan layer, TrimBox, BleedBox, &amp; Overprint
+                  Kanvas tunggal utuh + Layer OCG, tanpa terpotong halaman (TrimBox &amp; Overprint)
                 </div>
               </div>
             </div>

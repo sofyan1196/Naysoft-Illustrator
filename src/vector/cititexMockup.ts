@@ -1065,6 +1065,10 @@ export function buildEditableCanvasMockupObjects(params: {
   layerId: string;
   includeProofCards?: boolean;
   columnWidth?: number;
+  mockupOnly?: boolean;
+  includeTitleLabels?: boolean;
+  columnsPerRow?: number;
+  padding?: number;
 }): EditableCanvasMockupResult {
   const {
     slots,
@@ -1074,21 +1078,30 @@ export function buildEditableCanvasMockupObjects(params: {
     layerId,
     includeProofCards = true,
     columnWidth = 340,
+    mockupOnly = false,
+    includeTitleLabels = !mockupOnly,
+    columnsPerRow,
+    padding,
   } = params;
 
+  const effectiveProofCards = mockupOnly ? false : includeProofCards;
   const colW = Math.max(220, Math.round(columnWidth));
-  const pad = 36;
+  const pad = padding ?? (mockupOnly ? 0 : 36);
   const colGap = 28;
-  const titleH = 38;
+  const rowGap = 32;
+  const titleH = includeTitleLabels ? 38 : 0;
   const mockupCardH = Math.round(colW * 1.15);
-  const proofGap = includeProofCards ? 20 : 0;
-  const proofCardH = includeProofCards ? Math.round(colW * 0.68) : 0;
-  const captionBottomH = 34;
+  const proofGap = effectiveProofCards ? 20 : 0;
+  const proofCardH = effectiveProofCards ? Math.round(colW * 0.68) : 0;
+  const captionBottomH = effectiveProofCards ? 34 : 0;
+  const cellHeight = titleH + mockupCardH + proofGap + proofCardH + captionBottomH;
 
   const count = Math.max(1, slots.length);
-  const artboardWidth = pad * 2 + count * colW + Math.max(0, count - 1) * colGap;
-  const artboardHeight =
-    pad * 2 + titleH + mockupCardH + proofGap + proofCardH + captionBottomH;
+  const cols =
+    columnsPerRow && columnsPerRow > 0 ? Math.min(count, Math.max(1, Math.round(columnsPerRow))) : count;
+  const rows = Math.max(1, Math.ceil(count / cols));
+  const artboardWidth = pad * 2 + cols * colW + Math.max(0, cols - 1) * colGap;
+  const artboardHeight = pad * 2 + rows * cellHeight + Math.max(0, rows - 1) * rowGap;
 
   const objects: VectorObject[] = [];
   const groups: VectorGroup[] = [];
@@ -1099,33 +1112,37 @@ export function buildEditableCanvasMockupObjects(params: {
     const slot = slots[i];
     const tpl =
       templatesById[slot.templateId] ?? Object.values(templatesById)[0] ?? BUILTIN_MOCKUP_TEMPLATES[0];
-    const colX = origin.x + pad + i * (colW + colGap);
-    const colY = origin.y + pad;
+    const colIdx = i % cols;
+    const rowIdx = Math.floor(i / cols);
+    const colX = origin.x + pad + colIdx * (colW + colGap);
+    const colY = origin.y + pad + rowIdx * (cellHeight + rowGap);
 
-    // 1. Header label for this column (e.g. "#1 Depan · 29×30 cm")
-    const titleLabel: VectorText = {
-      id: uid('txt'),
-      type: 'text',
-      typeMode: 'point',
-      name: `Label Sisi #${i + 1} ${slot.spec.side}`,
-      x: round2(colX + 4),
-      y: round2(colY + 24),
-      text: `#${i + 1} ${slot.spec.side} (${slot.spec.lebarCm}×${slot.spec.panjangCm} cm)`,
-      fontSize: 15,
-      fontFamily: 'Plus Jakarta Sans',
-      fontWeight: '700',
-      textAlign: 'left',
-      fill: '#111827',
-      stroke: null,
-      strokeWidth: 0,
-      opacity: 1,
-      rotation: 0,
-      visible: true,
-      locked: false,
-      layerId,
-    };
-    objects.push(titleLabel);
-    insertedIds.push(titleLabel.id);
+    // 1. Header label for this column (optional)
+    if (includeTitleLabels) {
+      const titleLabel: VectorText = {
+        id: uid('txt'),
+        type: 'text',
+        typeMode: 'point',
+        name: `Label Sisi #${i + 1} ${slot.spec.side}`,
+        x: round2(colX + 4),
+        y: round2(colY + 24),
+        text: `#${i + 1} ${slot.spec.side} (${slot.spec.lebarCm}×${slot.spec.panjangCm} cm)`,
+        fontSize: 15,
+        fontFamily: 'Plus Jakarta Sans',
+        fontWeight: '700',
+        textAlign: 'left',
+        fill: '#111827',
+        stroke: null,
+        strokeWidth: 0,
+        opacity: 1,
+        rotation: 0,
+        visible: true,
+        locked: false,
+        layerId,
+      };
+      objects.push(titleLabel);
+      insertedIds.push(titleLabel.id);
+    }
 
     // 2. Garment mockup card backdrop + photo (unlocked so user can freely edit/reposition!)
     const mockZoneRect: RectBox = {
@@ -1154,8 +1171,8 @@ export function buildEditableCanvasMockupObjects(params: {
         linkStatus: 'ok',
         sourceFilename: `${tpl.name}.png`,
         fill: null,
-        stroke: '#D1D5DB',
-        strokeWidth: 1,
+        stroke: mockupOnly ? null : '#D1D5DB',
+        strokeWidth: mockupOnly ? 0 : 1,
         opacity: 1,
         rotation: 0,
         visible: true,
@@ -1164,6 +1181,10 @@ export function buildEditableCanvasMockupObjects(params: {
       };
       objects.push(mockImage);
       insertedIds.push(mockImage.id);
+    }
+
+    if (mockupOnly) {
+      continue;
     }
 
     // 3. Editable cloned artwork placed directly over the garment print zone
@@ -1215,7 +1236,7 @@ export function buildEditableCanvasMockupObjects(params: {
     }
 
     // 4. Optional Editable Artwork Proof card right below each garment in the row
-    if (includeProofCards) {
+    if (effectiveProofCards) {
       const proofCardRect: RectBox = {
         x: round2(colX),
         y: round2(mockZoneRect.y + mockZoneRect.height + proofGap),
