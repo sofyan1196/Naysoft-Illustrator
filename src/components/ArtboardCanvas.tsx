@@ -7856,7 +7856,7 @@ export const ArtboardCanvas: React.FC<ArtboardCanvasProps> = ({
                 })
               )}
 
-          {/* Interactive Gradient Annotator Bar (Gradient Tool U) */}
+          {/* Interactive Gradient Annotator Bar (Gradient Tool G) */}
           {activeTool === 'gradient' && singleSelected && (() => {
             const b = getObjectBounds(singleSelected);
             const cx = b.x + b.width / 2;
@@ -8173,7 +8173,7 @@ export const ArtboardCanvas: React.FC<ArtboardCanvasProps> = ({
             );
           })()}
 
-          {/* Live Paint Tool (Shift+L) Face & Candidate Region Highlights */}
+          {/* Live Paint Bucket (K) Face & Candidate Region Highlights */}
           {activeTool === 'livePaint' && (
             <g className="pointer-events-none">
               {visibleObjects
@@ -8383,7 +8383,7 @@ export const ArtboardCanvas: React.FC<ArtboardCanvasProps> = ({
             );
           })()}
 
-          {/* Gradient Mesh Interactive Wireframe & Color Nodes (Shift+U) */}
+          {/* Gradient Mesh Interactive Wireframe & Color Nodes (Mesh Tool U) */}
           {singleSelected?.gradientMesh && (activeTool === 'gradientMesh' || activeTool === 'select') && (() => {
             const gm = singleSelected.gradientMesh;
             const b = getObjectBounds(singleSelected);
@@ -8759,6 +8759,11 @@ export const ArtboardCanvas: React.FC<ArtboardCanvasProps> = ({
         selectionBox &&
         drag.type === 'none' &&
         !editingTextId &&
+        penPoints.length === 0 &&
+        activeTool !== 'hand' &&
+        activeTool !== 'zoom' &&
+        activeTool !== 'rotateView' &&
+        activeTool !== 'eyedropper' &&
         Math.abs(viewRotationDeg % 360) < 0.1 &&
         (() => {
           const boxLeft = pan.x + selectionBox.x * zoom;
@@ -9573,10 +9578,10 @@ export const ArtboardCanvas: React.FC<ArtboardCanvasProps> = ({
       )}
 
       {(activeTool === 'pen' || activeTool === 'curvature') && penPoints.length > 0 && (
-        <div className="absolute bottom-4 left-1/2 -translate-x-1/2 z-30 bg-[#1C1D21]/95 border border-[#32353D] rounded-lg px-3 py-1.5 text-xs text-[#E5E7EB] shadow-lg pointer-events-none whitespace-nowrap">
+        <div className="absolute bottom-4 left-1/2 -translate-x-1/2 z-30 max-w-[calc(100%-24px)] truncate bg-[#1C1D21]/95 border border-[#32353D] rounded-lg px-3 py-1.5 text-[11px] text-[#E5E7EB] shadow-lg pointer-events-none whitespace-nowrap">
           {activeTool === 'curvature'
-            ? 'Klik titik awal oranye untuk menutup kurva · Ctrl+Z/Backspace = undo titik · Enter = selesai · Esc = batal'
-            : 'Klik = sudut · Seret = kurva · Alt+Seret = pecah handle · Klik titik terakhir = hapus handle · Ctrl+Z = undo titik · Enter = selesai'}
+            ? 'Klik titik awal oranye untuk menutup kurva · Ctrl+Z/Backspace = undo · Enter = selesai · Esc = batal'
+            : 'Klik = sudut · Seret = kurva · Alt+Seret = pecah handle · Klik titik akhir = hapus handle · Ctrl+Z = undo · Enter = selesai'}
         </div>
       )}
 

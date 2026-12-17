@@ -39,6 +39,7 @@ import {
   Waves,
 } from 'lucide-react';
 import { ToolId } from '../vector/types';
+import type { ShortcutActionId } from '../vector/shortcuts';
 
 // Custom Adobe Illustrator-style toolbar icons for core vector tools
 const AiSelectIcon = () => (
@@ -210,6 +211,7 @@ interface ToolRailProps {
   onApplySolidColor?: () => void;
   onApplyGradientColor?: () => void;
   onOpenToolbarSettings?: () => void;
+  shortcuts?: Partial<Record<ShortcutActionId, string>>;
 }
 
 interface ToolDef {
@@ -376,17 +378,15 @@ const TOOL_DEFS: Record<ToolId, ToolDef> = {
   },
   polygon: {
     id: 'polygon',
-    label: 'Polygon Tool (G)',
+    label: 'Polygon Tool',
     shortName: 'Polygon Tool',
-    shortcut: 'G',
     hint: 'Buat segi banyak; tekan Panah Atas/Bawah untuk jumlah sisi.',
     icon: <Hexagon className="w-4 h-4" />,
   },
   star: {
     id: 'star',
-    label: 'Star Tool (S)',
+    label: 'Star Tool',
     shortName: 'Star Tool',
-    shortcut: 'S',
     hint: 'Buat bentuk bintang; tekan Panah Atas/Bawah untuk titik.',
     icon: <Star className="w-4 h-4" />,
   },
@@ -424,9 +424,8 @@ const TOOL_DEFS: Record<ToolId, ToolDef> = {
   },
   knife: {
     id: 'knife',
-    label: 'Knife Tool Potong Bebas (K)',
+    label: 'Knife Tool Potong Bebas',
     shortName: 'Knife Tool',
-    shortcut: 'K',
     hint: 'Iris bentuk vektor secara bebas menjadi beberapa bagian.',
     icon: <Slice className="w-4 h-4" />,
   },
@@ -448,9 +447,9 @@ const TOOL_DEFS: Record<ToolId, ToolDef> = {
   },
   livePaint: {
     id: 'livePaint',
-    label: 'Live Paint Tool (Shift+L)',
+    label: 'Live Paint Bucket (K)',
     shortName: 'Live Paint Bucket',
-    shortcut: 'Shift+L',
+    shortcut: 'K',
     hint: 'Warnai tiap ruang tertutup antar path secara interaktif.',
     icon: <PaintBucket className="w-4 h-4" />,
   },
@@ -488,9 +487,9 @@ const TOOL_DEFS: Record<ToolId, ToolDef> = {
   },
   scaleTool: {
     id: 'scaleTool',
-    label: 'Scale Tool — Skala dari Pivot (Shift+K)',
+    label: 'Scale Tool — Skala dari Pivot (S)',
     shortName: 'Scale Tool',
-    shortcut: 'Shift+K',
+    shortcut: 'S',
     hint: 'Klik untuk atur pivot, seret untuk ubah skala objek (Shift proporsional, Alt salin).',
     icon: <AiScaleIcon />,
   },
@@ -559,17 +558,17 @@ const TOOL_DEFS: Record<ToolId, ToolDef> = {
   },
   gradient: {
     id: 'gradient',
-    label: 'Gradient Tool (U)',
+    label: 'Gradient Tool (G)',
     shortName: 'Gradient Tool',
-    shortcut: 'U',
+    shortcut: 'G',
     hint: 'Tarik garis di atas objek untuk mengatur arah & sudut gradasi.',
     icon: <Blend className="w-4 h-4" />,
   },
   gradientMesh: {
     id: 'gradientMesh',
-    label: 'Gradient Mesh Tool (Shift+U)',
-    shortName: 'Gradient Mesh Tool',
-    shortcut: 'Shift+U',
+    label: 'Mesh Tool / Gradient Mesh (U)',
+    shortName: 'Mesh Tool',
+    shortcut: 'U',
     hint: 'Tambahkan grid warna multi-titik untuk shading realistis.',
     icon: <Grid3X3 className="w-4 h-4" />,
   },
@@ -715,7 +714,25 @@ export const ToolRail: React.FC<ToolRailProps> = ({
   onApplySolidColor,
   onApplyGradientColor,
   onOpenToolbarSettings,
+  shortcuts,
 }) => {
+  const getToolDef = (id: ToolId): ToolDef => {
+    const base = TOOL_DEFS[id];
+    const override = shortcuts ? shortcuts[`tool_${id}` as ShortcutActionId] : undefined;
+    if (override === undefined) return base;
+    const sc = override.trim();
+    return {
+      ...base,
+      shortcut: sc || undefined,
+      label: sc ? `${base.shortName} (${sc})` : base.shortName,
+    };
+  };
+
+  const getShortcutLabel = (actionId: ShortcutActionId, fallback: string) => {
+    const val = shortcuts?.[actionId];
+    return val !== undefined ? val.trim() || fallback : fallback;
+  };
+
   const hiddenSet = useMemo(() => new Set(hiddenTools), [hiddenTools]);
   const [layoutMode, setLayoutMode] = useState<'grouped' | 'all'>(() => {
     try {
@@ -919,7 +936,7 @@ export const ToolRail: React.FC<ToolRailProps> = ({
               <div key={`sec-${sIdx}`} className={sIdx > 0 ? 'pt-1.5 border-t border-[#323232]' : ''}>
                 <div className={`grid gap-0.5 ${cols === 1 ? 'grid-cols-1' : 'grid-cols-1 sm:grid-cols-2'}`}>
                   {section.map((slot) => {
-                    const tool = TOOL_DEFS[slot.primary];
+                    const tool = getToolDef(slot.primary);
                     const isActive = slot.tools.includes(activeTool);
                     const hasFlyout = slot.tools.length > 1;
                     return (
@@ -1001,7 +1018,7 @@ export const ToolRail: React.FC<ToolRailProps> = ({
           : EXPANDED_GROUPS.map((grp, gIdx) => {
               const visibleItems = grp.tools
                 .filter((id) => !hiddenSet.has(id) || id === activeTool)
-                .map((id) => TOOL_DEFS[id]);
+                .map((id) => getToolDef(id));
               if (visibleItems.length === 0) return null;
               return (
                 <div key={grp.title} className={gIdx > 0 ? 'pt-1.5 border-t border-[#323232]' : ''}>
@@ -1096,9 +1113,9 @@ export const ToolRail: React.FC<ToolRailProps> = ({
             title="Warna Stroke (X) — Klik ganda untuk Color Picker"
             onClick={() => onSetColorTarget('stroke')}
             onDoubleClick={() => onOpenColorPicker?.('stroke')}
-            className={`absolute bottom-0.5 right-0.5 w-[19px] h-[19px] rounded-[2px] flex items-center justify-center overflow-hidden transition-transform ${
+            className={`absolute bottom-0.5 right-0.5 w-[19px] h-[19px] rounded-[2px] flex items-center justify-center overflow-hidden transition-colors ${
               activeColorTarget === 'stroke'
-                ? 'ring-2 ring-[#2680EB] z-10 scale-105'
+                ? 'z-10 ring-1 ring-[#F2F2F2] shadow-[0_0_0_1px_rgba(0,0,0,0.85)]'
                 : 'ring-1 ring-[#707070] z-0 hover:ring-[#A0A0A0]'
             }`}
             style={{
@@ -1120,9 +1137,9 @@ export const ToolRail: React.FC<ToolRailProps> = ({
             title="Warna Fill (X) — Klik ganda untuk Color Picker"
             onClick={() => onSetColorTarget('fill')}
             onDoubleClick={() => onOpenColorPicker?.('fill')}
-            className={`absolute top-0.5 left-0.5 w-[19px] h-[19px] rounded-[2px] overflow-hidden transition-transform ${
+            className={`absolute top-0.5 left-0.5 w-[19px] h-[19px] rounded-[2px] overflow-hidden transition-colors ${
               activeColorTarget === 'fill'
-                ? 'ring-2 ring-[#2680EB] z-10 scale-105'
+                ? 'z-10 ring-1 ring-[#F2F2F2] shadow-[0_0_0_1px_rgba(0,0,0,0.85)]'
                 : 'ring-1 ring-[#A0A0A0] z-0 hover:ring-[#F2F2F2]'
             }`}
             style={{
@@ -1226,7 +1243,7 @@ export const ToolRail: React.FC<ToolRailProps> = ({
           <button
             type="button"
             aria-label="Ubah Mode Layar (Screen Mode)"
-            title="Change Screen Mode — Normal / Full Screen (F)"
+            title={`Change Screen Mode — Normal / Full Screen (${getShortcutLabel('tool_screenMode', 'F')})`}
             onClick={() => onToggleScreenMode?.()}
             className="w-6 h-5 rounded-[3px] flex items-center justify-center text-[#A0A0A0] hover:text-[#F2F2F2] hover:bg-[#323232] transition-colors"
           >
@@ -1247,7 +1264,7 @@ export const ToolRail: React.FC<ToolRailProps> = ({
             className="nv-tool-portal-flyout fixed z-[9999] min-w-[215px] bg-[#2B2B2B] border border-[#454545] rounded-md shadow-2xl p-1 space-y-0.5 select-none"
           >
             {flyout.tools.map((tid) => {
-              const def = TOOL_DEFS[tid];
+              const def = getToolDef(tid);
               const selected = activeTool === tid;
               return (
                 <button

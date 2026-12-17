@@ -65,12 +65,12 @@ import {
   ToolbarSettingsModal,
   WORKSPACE_PRESETS,
   WorkspacePresetId,
-  formatEventCombo,
   loadCustomShortcuts,
   loadHiddenTools,
   saveCustomShortcuts,
   saveHiddenTools,
 } from './components/WorkspaceModals';
+import { matchEventToShortcutAction, ShortcutMap } from './vector/shortcuts';
 import {
   RecoveryModalTab,
   RecoveryPerformanceModal,
@@ -81,6 +81,7 @@ import {
   PrintSignTab,
 } from './components/PrintSignPluginModals';
 import { UpdateModal } from './components/UpdateModal';
+import { CititexMockupModal } from './components/CititexMockupModal';
 import { ShowcaseGalleryModal } from './components/ShowcaseGalleryModal';
 import { TutorialTour, hasCompletedTour, markTourCompleted } from './components/TutorialTour';
 import { AboutModal } from './components/AboutModal';
@@ -357,26 +358,26 @@ const TOOL_LABELS: Record<ToolId, string> = {
   brush: 'Paintbrush (B) — Draw Calligraphic, Art, Pattern, or Scatter brush strokes',
   blobBrush: 'Blob Brush (Shift+B) — Paint merged filled shapes matching active fill color',
   scissors: 'Scissors (C) — Click path segments to split paths at points',
-  knife: 'Knife (K) — Drag freehand cut lines across closed shapes',
+  knife: 'Knife — Drag freehand cut lines across closed shapes',
   eraser: 'Eraser (Shift+E) — Drag brush across objects to erase vector geometry',
   shapeBuilder: 'Shape Builder (Shift+M) — Drag across regions to merge, Alt+Drag to subtract',
-  livePaint: 'Live Paint Bucket (Shift+L) — Click enclosed faces to fill regions independently',
+  livePaint: 'Live Paint Bucket (K) — Click enclosed faces to fill regions independently',
   width: 'Width (Shift+W) — Drag path edges to vary stroke width (Alt+Drag asymmetric)',
   blend: 'Blend (W) — Click two objects to build an editable Live Blend',
   rotate: 'Rotate (R) — Click to set pivot, drag to rotate (Shift 45°, Alt+Drag copy, 2×Click dialog)',
   reflect: 'Reflect (O) — Click to set pivot, drag axis to mirror objects (Alt+Drag copy)',
-  scaleTool: 'Scale (Shift+K) — Click to set pivot, drag to resize (Shift proportional, Alt copy)',
+  scaleTool: 'Scale (S) — Click to set pivot, drag to resize (Shift proportional, Alt copy)',
   shear: 'Shear (Shift+Q) — Click to set pivot, drag to skew objects (Alt copy)',
   freeTransform: 'Free Transform (E) — Drag corners/edges to Transform, Perspective Distort, or Shear',
   liquify: 'Warp / Liquify (Shift+R) — Brush Warp, Twirl, Pucker, Bloat, Scallop, Crystallize, or Wrinkle',
-  gradientMesh: 'Gradient Mesh (Shift+U) — Click object or drag mesh points for 2D color shading',
+  gradientMesh: 'Mesh / Gradient Mesh (U) — Click object or drag mesh points for 2D color shading',
   line: 'Line Segment (\\) — Drag to draw straight vector lines',
   arc: 'Arc (Shift+J) — Drag to draw arc curves (hold Alt to flip curve)',
   rect: 'Rectangle (M) — Drag to draw rectangles or squares (Hold Shift)',
   roundedRect: 'Rounded Rectangle (Shift+N) — Drag to draw rounded-corner rectangles',
   ellipse: 'Ellipse (L) — Drag to draw ellipses or circles (Hold Shift)',
-  polygon: 'Polygon (G) — Drag to draw multi-sided polygons',
-  star: 'Star (S) — Drag to draw multi-point stars',
+  polygon: 'Polygon — Drag to draw multi-sided polygons',
+  star: 'Star — Drag to draw multi-point stars',
   spiral: 'Spiral (Shift+P) — Drag outward from center to draw spiral paths',
   rectGrid: 'Rectangular Grid (Shift+G) — Drag to create row/column grids',
   polarGrid: 'Polar Grid (Shift+Y) — Drag to draw concentric circles and radial dividers',
@@ -386,7 +387,7 @@ const TOOL_LABELS: Record<ToolId, string> = {
   areaType: 'Area Type — Drag text frame to create auto-wrapping paragraph text',
   typeOnPath: 'Type on a Path (Shift+T) — Click a vector shape or path to attach text along curve',
   verticalType: 'Vertical Type (Shift+I) — Click on canvas to create vertical column text',
-  gradient: 'Gradient (U) — Drag across object or adjust gradient stops directly',
+  gradient: 'Gradient (G) — Drag across object or adjust gradient stops directly',
   eyedropper: 'Eyedropper (I) — Click object to sample fill, stroke, and type attributes',
   artboard: 'Artboard (Shift+O) — Drag to move/resize artboards or draw new artboards',
   hand: 'Hand (H) — Drag to pan canvas workspace',
@@ -707,7 +708,7 @@ export default function App() {
   const [floatingPanelsState, setFloatingPanelsState] = useState(createInitialFloatingPanelsState);
   const floatingPanels = floatingPanelsState.open;
   const floatingPanelOrder = floatingPanelsState.order;
-  const [customShortcuts, setCustomShortcuts] = useState<Record<ShortcutActionId, string>>(loadCustomShortcuts);
+  const [customShortcuts, setCustomShortcuts] = useState<ShortcutMap>(loadCustomShortcuts);
   const [hiddenTools, setHiddenTools] = useState<ToolId[]>(loadHiddenTools);
   const [toolbarModalOpen, setToolbarModalOpen] = useState(false);
   const [commandSearchOpen, setCommandSearchOpen] = useState(false);
@@ -743,6 +744,7 @@ export default function App() {
   const [printSignOpen, setPrintSignOpen] = useState(false);
   const [printSignTab, setPrintSignTab] = useState<PrintSignTab>('cutContour');
   const [pluginModalOpen, setPluginModalOpen] = useState(false);
+  const [cititexMockupOpen, setCititexMockupOpen] = useState(false);
   const [customPlugins, setCustomPlugins] = useState<VektorPluginManifest[]>(loadCustomPlugins);
   const [cloudUser, setCloudUser] = useState<User | null>(null);
   const [authReady, setAuthReady] = useState(false);
@@ -1989,20 +1991,32 @@ export default function App() {
         outlineStyle: payload.outlineStyle,
         outlineColor: payload.outlineColor,
         outlineStrokeWidth: payload.outlineStrokeWidth,
-        groupResult: payload.groupResult,
+        groupResult: false,
       });
       if (res.newIds.length > 0) {
-        const nextSelection =
-          payload.uniteSilhouette && payload.groupResult && res.groupId
-            ? [...curSelected, ...res.newIds]
-            : res.newIds;
-        commitObjects(
-          res.objects,
-          nextSelection,
-          payload.uniteSilhouette
-            ? `Outer Outline (${payload.outlineColor ?? '#000000'})`
-            : `Offset Path (${payload.offsetPx >= 0 ? '+' : ''}${payload.offsetPx}px)`
-        );
+        if (payload.uniteSilhouette && payload.groupResult) {
+          const allGroupMembers = [...curSelected, ...res.newIds];
+          const grouped = createNestedGroup(
+            res.objects,
+            docRef.current.groups ?? [],
+            allGroupMembers,
+            activeLayerId,
+            isolatedGroupId
+          );
+          commitDocumentSnapshot(
+            { objects: grouped.objects, groups: grouped.groups },
+            `Outer Outline (${payload.outlineColor ?? '#000000'})`,
+            allGroupMembers
+          );
+        } else {
+          commitObjects(
+            res.objects,
+            res.newIds,
+            payload.uniteSilhouette
+              ? `Outer Outline (${payload.outlineColor ?? '#000000'})`
+              : `Offset Path (${payload.offsetPx >= 0 ? '+' : ''}${payload.offsetPx}px)`
+          );
+        }
         setNoticeBanner(
           payload.uniteSilhouette
             ? `Outer Outline 1 siluet (${payload.outlineColor ?? '#000000'}) dibuat di belakang ${curSelected.length} objek${payload.groupResult ? ' & digrup jadi 1' : ''}.`
@@ -2013,7 +2027,7 @@ export default function App() {
         setNoticeBanner('Offset negatif terlalu besar sehingga path menyusut habis.');
       }
     },
-    [commitObjects, previewObjects]
+    [activeLayerId, isolatedGroupId, commitDocumentSnapshot, commitObjects, previewObjects]
   );
 
   const countPathAnchors = (objs: VectorObject[], ids: string[]) =>
@@ -2987,7 +3001,6 @@ export default function App() {
         o.id === objectId ? updateMeshNode(o, nodeId, patch) : o
       );
       commitObjects(next);
-      setLastEffectSpec({ kind: 'warp', label: `Warp (${preset})`, preset });
     },
     [doc.objects, commitObjects]
   );
@@ -5149,10 +5162,11 @@ export default function App() {
     { id: 'cmd_export_dxf', label: 'Ekspor Cepat ke AutoCAD (.dxf)', category: 'Ekspor', action: () => handleExport('dxf') },
     { id: 'cmd_export_plt', label: 'Ekspor Cepat ke Plotter HPGL (.plt)', category: 'Ekspor', action: () => handleExport('plt') },
     { id: 'cmd_export_pdfx', label: 'Ekspor Cepat ke PDF/X-1a:2001', category: 'Ekspor', action: () => handleExport('pdfx', 2, { pdfxStandard: 'PDF/X-1a:2001', includeBleed: true }) },
-    { id: 'cmd_pixel_preview', label: 'Tampilan: Pixel Preview (Piksel Tajam)', category: 'Tampilan', shortcut: 'Ctrl+Alt+P', action: () => setPixelPreview((v) => !v) },
-    { id: 'cmd_presentation', label: 'Tampilan: Mode Presentasi Layar Penuh', category: 'Tampilan', shortcut: 'Shift+F', action: () => setPresentationMode((v) => !v) },
-    { id: 'cmd_undo', label: 'Undo', category: 'Edit', shortcut: 'Ctrl+Z', disabled: activeHist.idx <= 0, action: handleUndo },
-    { id: 'cmd_redo', label: 'Redo', category: 'Edit', shortcut: 'Ctrl+Y', disabled: activeHist.idx >= activeHist.stack.length - 1, action: handleRedo },
+    { id: 'cmd_pixel_preview', label: 'Tampilan: Pixel Preview (Piksel Tajam)', category: 'Tampilan', shortcut: customShortcuts.cmd_view_pixelPreview || 'Alt+Ctrl+Y', action: () => setPixelPreview((v) => !v) },
+    { id: 'cmd_outline_view', label: 'Tampilan: Outline / Preview', category: 'Tampilan', shortcut: customShortcuts.cmd_view_outline || 'Ctrl+Y', action: () => setOutlineMode((v) => !v) },
+    { id: 'cmd_presentation', label: 'Tampilan: Mode Presentasi Layar Penuh', category: 'Tampilan', shortcut: customShortcuts.cmd_view_presentation || 'Shift+F', action: () => setPresentationMode((v) => !v) },
+    { id: 'cmd_undo', label: 'Undo', category: 'Edit', shortcut: customShortcuts.cmd_edit_undo || 'Ctrl+Z', disabled: activeHist.idx <= 0, action: handleUndo },
+    { id: 'cmd_redo', label: 'Redo', category: 'Edit', shortcut: customShortcuts.cmd_edit_redo || 'Shift+Ctrl+Z', disabled: activeHist.idx >= activeHist.stack.length - 1, action: handleRedo },
     { id: 'cmd_sel_same_fill', label: 'Seleksi: Fill Warna Sama', category: 'Seleksi', disabled: selectedIds.length === 0, action: handleSelectSameFill },
     { id: 'cmd_sel_same_stroke', label: 'Seleksi: Stroke Warna Sama', category: 'Seleksi', disabled: selectedIds.length === 0, action: handleSelectSameStroke },
     { id: 'cmd_sel_invert', label: 'Seleksi: Balikkan Seleksi', category: 'Seleksi', action: handleInvertSelection },
@@ -5182,7 +5196,7 @@ export default function App() {
                 : 'illustrator'
         ),
     },
-    { id: 'cmd_shortcuts', label: 'Kustomisasi Shortcut Keyboard', category: 'Jendela', action: () => setShortcutModalOpen(true) },
+    { id: 'cmd_shortcuts', label: 'Kustomisasi Shortcut Keyboard', category: 'Jendela', shortcut: customShortcuts.cmd_edit_keyboardShortcuts || 'Alt+Shift+Ctrl+K', action: () => setShortcutModalOpen(true) },
     { id: 'cmd_toolbar', label: 'Kustomisasi Toolbar Kiri', category: 'Jendela', action: () => setToolbarModalOpen(true) },
     { id: 'cmd_recovery', label: 'Riwayat Simpan IndexedDB & Pemulihan', category: 'File', action: () => { setRecoveryModalTab('recovery'); setRecoveryModalOpen(true); } },
     { id: 'cmd_history_depth', label: 'Atur Kedalaman History Undo/Redo', category: 'Edit', action: () => { setRecoveryModalTab('history'); setRecoveryModalOpen(true); } },
@@ -5204,12 +5218,13 @@ export default function App() {
     { id: 'cmd_nesting', label: 'Step-and-Repeat & Auto-Nesting Artboard', category: 'Produksi', action: () => { setPrintSignTab('nesting'); setPrintSignOpen(true); } },
     { id: 'cmd_dieline', label: 'Buat Template Die-Line Kemasan (Box/Hangtag)', category: 'Produksi', action: () => { setPrintSignTab('dieline'); setPrintSignOpen(true); } },
     { id: 'cmd_barcode', label: 'Buat Barcode (Code128/EAN-13) & QR Code Vektor', category: 'Produksi', action: () => { setPrintSignTab('barcode'); setPrintSignOpen(true); } },
+    { id: 'cmd_cititex_mockup', label: 'Mockup Kaos Lokal & Kartu Proof Cititex...', category: 'Produksi', action: () => setCititexMockupOpen(true) },
     { id: 'cmd_plugins', label: 'Manajer Plugin & Otomasi Studio', category: 'Jendela', action: () => setPluginModalOpen(true) },
     { id: 'cmd_cloud_sync', label: 'Sinkron Cloud & Riwayat Backup Versi', category: 'Cloud', action: () => { setCloudModalTab('cloudSync'); setCloudModalOpen(true); } },
     { id: 'cmd_cloud_assets', label: 'Pustaka Aset Cloud Bersama (Simbol/Palet)', category: 'Cloud', action: () => { setCloudModalTab('sharedAssets'); setCloudModalOpen(true); } },
     { id: 'cmd_cloud_collab', label: 'Kolaborasi Live Multi-Pengguna (WebSocket)', category: 'Cloud', action: () => { setCloudModalTab('collab'); setCloudModalOpen(true); } },
-    { id: 'cmd_transform_each', label: 'Transform Each (Skala/Rotasi Tiap Objek)', category: 'Objek', shortcut: 'Ctrl+Alt+Shift+D', disabled: selectedIds.length === 0, action: () => setTransformEachOpen(true) },
-    { id: 'cmd_move_dialog', label: 'Move (Geser Presisi)...', category: 'Objek', shortcut: 'Ctrl+Shift+M', disabled: selectedIds.length === 0, action: () => handleOpenTransformDialog('move') },
+    { id: 'cmd_transform_each', label: 'Transform Each (Skala/Rotasi Tiap Objek)', category: 'Objek', shortcut: customShortcuts.cmd_object_transformEach || 'Alt+Shift+Ctrl+D', disabled: selectedIds.length === 0, action: () => setTransformEachOpen(true) },
+    { id: 'cmd_move_dialog', label: 'Move (Geser Presisi)...', category: 'Objek', shortcut: customShortcuts.cmd_object_move || 'Shift+Ctrl+M', disabled: selectedIds.length === 0, action: () => handleOpenTransformDialog('move') },
     { id: 'cmd_scale_dialog', label: 'Scale (Skala Presisi)...', category: 'Objek', disabled: selectedIds.length === 0, action: () => handleOpenTransformDialog('scale') },
     { id: 'cmd_reflect_dialog', label: 'Reflect (Cerminkan Objek)...', category: 'Objek', disabled: selectedIds.length === 0, action: () => handleOpenTransformDialog('reflect') },
     { id: 'cmd_shear_dialog', label: 'Shear (Miringkan / Skew)...', category: 'Objek', disabled: selectedIds.length === 0, action: () => handleOpenTransformDialog('shear') },
@@ -5218,19 +5233,20 @@ export default function App() {
     { id: 'cmd_dist_h', label: 'Distribusi Jarak Horizontal Sama Rata', category: 'Objek', disabled: selectedIds.length < 2, action: () => handleDistribute('space-h', false) },
     { id: 'cmd_dist_v', label: 'Distribusi Jarak Vertikal Sama Rata', category: 'Objek', disabled: selectedIds.length < 2, action: () => handleDistribute('space-v', false) },
     { id: 'cmd_contour', label: 'Buat Kontur Konsentris (3 Lapis Luar)', category: 'Objek', disabled: selectedIds.length === 0, action: () => handleGenerateContour('outward', 3, 8, '#F59E0B') },
-    { id: 'cmd_pathfinder_panel', label: 'Buka/Tutup Panel Pathfinder (Shape Modes & Pathfinders)', category: 'Jendela', shortcut: 'Shift+Ctrl+F9', action: () => handleToggleFloatingPanel('pathfinder') },
-    { id: 'cmd_align_panel', label: 'Buka/Tutup Panel Align', category: 'Jendela', shortcut: 'Shift+F7', action: () => handleToggleFloatingPanel('align') },
-    { id: 'cmd_color_panel', label: 'Buka/Tutup Panel Color', category: 'Jendela', shortcut: 'F6', action: () => handleToggleFloatingPanel('color') },
-    { id: 'cmd_color_guide_panel', label: 'Buka/Tutup Panel Color Guide', category: 'Jendela', shortcut: 'Shift+F3', action: () => handleToggleFloatingPanel('colorGuide') },
-    { id: 'cmd_gradient_panel', label: 'Buka/Tutup Panel Gradient', category: 'Jendela', shortcut: 'Ctrl+F9', action: () => handleToggleFloatingPanel('gradient') },
-    { id: 'cmd_graphic_styles_panel', label: 'Buka/Tutup Panel Graphic Styles', category: 'Jendela', shortcut: 'Shift+F5', action: () => handleToggleFloatingPanel('graphicStyles') },
-    { id: 'cmd_stroke_panel', label: 'Buka/Tutup Panel Stroke', category: 'Jendela', shortcut: 'Ctrl+F10', action: () => handleToggleFloatingPanel('stroke') },
-    { id: 'cmd_transform_panel', label: 'Buka/Tutup Panel Transform', category: 'Jendela', shortcut: 'Shift+F8', action: () => handleToggleFloatingPanel('transform') },
-    { id: 'cmd_brushes_panel', label: 'Buka/Tutup Panel Brushes', category: 'Jendela', shortcut: 'F5', action: () => handleToggleFloatingPanel('brushes') },
+    { id: 'cmd_pathfinder_panel', label: 'Buka/Tutup Panel Pathfinder (Shape Modes & Pathfinders)', category: 'Jendela', shortcut: customShortcuts.cmd_window_pathfinder || 'Shift+Ctrl+F9', action: () => handleToggleFloatingPanel('pathfinder') },
+    { id: 'cmd_align_panel', label: 'Buka/Tutup Panel Align', category: 'Jendela', shortcut: customShortcuts.cmd_window_align || 'Shift+F7', action: () => handleToggleFloatingPanel('align') },
+    { id: 'cmd_color_panel', label: 'Buka/Tutup Panel Color', category: 'Jendela', shortcut: customShortcuts.cmd_window_color || 'F6', action: () => handleToggleFloatingPanel('color') },
+    { id: 'cmd_color_guide_panel', label: 'Buka/Tutup Panel Color Guide', category: 'Jendela', shortcut: customShortcuts.cmd_window_colorGuide || 'Shift+F3', action: () => handleToggleFloatingPanel('colorGuide') },
+    { id: 'cmd_gradient_panel', label: 'Buka/Tutup Panel Gradient', category: 'Jendela', shortcut: customShortcuts.cmd_window_gradient || 'Ctrl+F9', action: () => handleToggleFloatingPanel('gradient') },
+    { id: 'cmd_graphic_styles_panel', label: 'Buka/Tutup Panel Graphic Styles', category: 'Jendela', shortcut: customShortcuts.cmd_window_graphicStyles || 'Shift+F5', action: () => handleToggleFloatingPanel('graphicStyles') },
+    { id: 'cmd_stroke_panel', label: 'Buka/Tutup Panel Stroke', category: 'Jendela', shortcut: customShortcuts.cmd_window_stroke || 'Ctrl+F10', action: () => handleToggleFloatingPanel('stroke') },
+    { id: 'cmd_transform_panel', label: 'Buka/Tutup Panel Transform', category: 'Jendela', shortcut: customShortcuts.cmd_window_transform || 'Shift+F8', action: () => handleToggleFloatingPanel('transform') },
+    { id: 'cmd_brushes_panel', label: 'Buka/Tutup Panel Brushes', category: 'Jendela', shortcut: customShortcuts.cmd_window_brushes || 'F5', action: () => handleToggleFloatingPanel('brushes') },
     ...(Object.keys(TOOL_LABELS) as ToolId[]).map((tid) => ({
       id: `cmd_tool_${tid}`,
       label: `Alat: ${TOOL_LABELS[tid].split('—')[0].trim()}`,
       category: 'Alat',
+      shortcut: customShortcuts[`tool_${tid}` as ShortcutActionId] || undefined,
       action: () => setActiveTool(tid),
     })),
   ], [
@@ -5254,10 +5270,48 @@ export default function App() {
     handleOpenTransformDialog,
     activeColorTarget,
     themeMode,
+    customShortcuts,
   ]);
 
-  // Global Keyboard Shortcuts
+  // Global Keyboard Shortcuts (Adobe Illustrator CC Parity + Customizable)
   useEffect(() => {
+    const deleteSelectionOrAnchors = () => {
+      if (activeTool === 'direct' && (selectedAnchors.length > 0 || selectedAnchor)) {
+        const targets =
+          selectedAnchors.length > 0
+            ? selectedAnchors
+            : selectedAnchor
+            ? [selectedAnchor]
+            : [];
+        if (targets.length === 1) {
+          handleDeleteAnchor(targets[0].objectId, targets[0].pointIdx);
+        } else if (targets.length > 1) {
+          const byObj = new Map<string, number[]>();
+          for (const a of targets) {
+            const arr = byObj.get(a.objectId) ?? [];
+            if (!arr.includes(a.pointIdx)) arr.push(a.pointIdx);
+            byObj.set(a.objectId, arr);
+          }
+          const next = doc.objects.map((o) => {
+            const idxs = byObj.get(o.id);
+            if (!idxs || o.type !== 'path') return o;
+            let curr = o;
+            for (const idx of [...idxs].sort((a, b) => b - a)) {
+              curr = deleteAnchorPoint(curr, idx);
+            }
+            return curr;
+          });
+          commitObjects(next, undefined, 'Hapus Titik Anchor');
+          setSelectedAnchor(null);
+          setSelectedAnchors([]);
+        }
+        return;
+      }
+      if (selectedIds.length > 0) {
+        handleDeleteSelected();
+      }
+    };
+
     const onKeyDown = (e: KeyboardEvent) => {
       const target = e.target as HTMLElement | null;
       const isInput =
@@ -5266,6 +5320,22 @@ export default function App() {
         target instanceof HTMLSelectElement ||
         Boolean(target?.isContentEditable);
       if (isInput) return;
+
+      if (shortcutModalOpen) {
+        if (e.key === 'Escape') {
+          e.preventDefault();
+          setShortcutModalOpen(false);
+        }
+        return;
+      }
+
+      if (cititexMockupOpen) {
+        if (e.key === 'Escape') {
+          e.preventDefault();
+          setCititexMockupOpen(false);
+        }
+        return;
+      }
 
       const meta = e.metaKey || e.ctrlKey;
 
@@ -5289,250 +5359,7 @@ export default function App() {
           return;
         }
       }
-      if (meta && e.shiftKey && e.key === 'F9') {
-        e.preventDefault();
-        handleToggleFloatingPanel('pathfinder');
-        return;
-      }
-      if (meta && !e.shiftKey && e.key === 'F9') {
-        e.preventDefault();
-        handleToggleFloatingPanel('gradient');
-        return;
-      }
-      if (meta && !e.shiftKey && e.key === 'F10') {
-        e.preventDefault();
-        handleToggleFloatingPanel('stroke');
-        return;
-      }
-      if (!meta && e.shiftKey && e.key === 'F7') {
-        e.preventDefault();
-        handleToggleFloatingPanel('align');
-        return;
-      }
-      if (!meta && !e.shiftKey && e.key === 'F7') {
-        e.preventDefault();
-        setInspectorCollapsed(false);
-        setInspectorTab('layers');
-        return;
-      }
-      if (!meta && !e.shiftKey && e.key === 'F6') {
-        e.preventDefault();
-        handleToggleFloatingPanel('color');
-        return;
-      }
-      if (!meta && e.shiftKey && e.key === 'F6') {
-        e.preventDefault();
-        handleToggleFloatingPanel('appearance');
-        return;
-      }
-      if (!meta && e.shiftKey && e.key === 'F3') {
-        e.preventDefault();
-        handleToggleFloatingPanel('colorGuide');
-        return;
-      }
-      if (!meta && e.shiftKey && e.key === 'F5') {
-        e.preventDefault();
-        handleToggleFloatingPanel('graphicStyles');
-        return;
-      }
-      if (!meta && !e.shiftKey && e.key === 'F5') {
-        e.preventDefault();
-        handleToggleFloatingPanel('brushes');
-        return;
-      }
-      if (!meta && e.shiftKey && e.key === 'F8') {
-        e.preventDefault();
-        handleToggleFloatingPanel('transform');
-        return;
-      }
-      if (meta && e.shiftKey && e.key.toLowerCase() === 'm') {
-        e.preventDefault();
-        handleOpenTransformDialog('move');
-        return;
-      }
-      if (!meta && e.shiftKey && e.key.toLowerCase() === 'f') {
-        e.preventDefault();
-        setPresentationMode((v) => !v);
-        return;
-      }
-      if (meta && e.altKey && e.key.toLowerCase() === 'p') {
-        e.preventDefault();
-        setPixelPreview((v) => !v);
-        return;
-      }
-      if (meta && e.key.toLowerCase() === 'z' && !e.shiftKey) {
-        e.preventDefault();
-        handleUndo();
-        return;
-      }
-      if (meta && e.altKey && e.key.toLowerCase() === 'y') {
-        e.preventDefault();
-        handleUpdatePrintSettings({
-          ...docPrintSettings,
-          softProofing: !docPrintSettings.softProofing,
-        });
-        return;
-      }
-      if (meta && e.key.toLowerCase() === 'y' && !e.shiftKey) {
-        e.preventDefault();
-        setOutlineMode((v) => !v);
-        return;
-      }
-      if (meta && e.shiftKey && e.key.toLowerCase() === 'z') {
-        e.preventDefault();
-        handleRedo();
-        return;
-      }
-      if (meta && e.shiftKey && e.key.toLowerCase() === 'e') {
-        e.preventDefault();
-        handleApplyLastEffect();
-        return;
-      }
-      if (meta && e.key.toLowerCase() === 'c') {
-        e.preventDefault();
-        handleCopySelected();
-        return;
-      }
-      if (meta && e.key.toLowerCase() === 'x') {
-        e.preventDefault();
-        handleCutSelected();
-        return;
-      }
-      if (meta && e.key.toLowerCase() === 'v') {
-        e.preventDefault();
-        handlePaste(e.shiftKey ? 'place' : 'normal');
-        return;
-      }
-      if (meta && !e.shiftKey && e.key.toLowerCase() === 'f') {
-        e.preventDefault();
-        handlePaste('front');
-        return;
-      }
-      if (meta && !e.altKey && !e.shiftKey && e.key.toLowerCase() === 'b') {
-        e.preventDefault();
-        handlePaste('back');
-        return;
-      }
-      if (meta && e.key.toLowerCase() === 'a') {
-        e.preventDefault();
-        if (e.shiftKey) {
-          setSelectedIds([]);
-          setSelectedAnchor(null);
-        } else {
-          handleSelectAll();
-        }
-        return;
-      }
-      if (meta && e.key === '2') {
-        e.preventDefault();
-        if (e.altKey) handleUnlockAll();
-        else handleLockSelected();
-        return;
-      }
-      if (meta && e.key === '3') {
-        e.preventDefault();
-        if (e.altKey) handleShowAllHidden();
-        else handleHideSelected();
-        return;
-      }
-      if (meta && e.key === '0') {
-        e.preventDefault();
-        fitArtboard(doc.artboard);
-        return;
-      }
-      if (meta && e.key.toLowerCase() === 'd') {
-        e.preventDefault();
-        if (e.altKey && e.shiftKey) {
-          if (selectedIds.length > 0) setTransformEachOpen(true);
-        } else {
-          handleDuplicateSelected();
-        }
-        return;
-      }
-      if (meta && e.key === '7') {
-        e.preventDefault();
-        if (e.altKey) handleReleaseClippingMask();
-        else handleMakeClippingMask();
-        return;
-      }
-      if (meta && e.key === '8') {
-        e.preventDefault();
-        if (e.altKey) handleReleaseCompoundPath();
-        else handleMakeCompoundPath();
-        return;
-      }
-      if (meta && e.key.toLowerCase() === 'j') {
-        e.preventDefault();
-        if (e.altKey) handleOpenPathDialog('average');
-        else handleJoinPaths();
-        return;
-      }
-      if (meta && e.altKey && e.key.toLowerCase() === 'b') {
-        e.preventDefault();
-        handleCreateBlend();
-        return;
-      }
-      if (meta && e.key === ';') {
-        e.preventDefault();
-        updateActiveDoc((d) => ({ ...d, showGuides: !(d.showGuides ?? true) }));
-        return;
-      }
-      if (meta && (e.key === ']' || e.key === '}')) {
-        e.preventDefault();
-        handleArrange(e.shiftKey ? 'front' : 'forward');
-        return;
-      }
-      if (meta && (e.key === '[' || e.key === '{')) {
-        e.preventDefault();
-        handleArrange(e.shiftKey ? 'back' : 'backward');
-        return;
-      }
-      if (meta && e.key.toLowerCase() === 'g' && !e.shiftKey) {
-        e.preventDefault();
-        handleGroupSelected();
-        return;
-      }
-      if (meta && e.key.toLowerCase() === 'g' && e.shiftKey) {
-        e.preventDefault();
-        handleUngroupSelected();
-        return;
-      }
-      if (meta && e.shiftKey && e.key.toLowerCase() === 'o') {
-        e.preventDefault();
-        handleConvertTextToOutlines();
-        return;
-      }
-      if (meta && e.key.toLowerCase() === 'o') {
-        e.preventDefault();
-        setOpenError(null);
-        setOpenFileModal(true);
-        return;
-      }
-      if (meta && e.shiftKey && e.key.toLowerCase() === 'f') {
-        e.preventDefault();
-        setFindReplaceModalOpen(true);
-        return;
-      }
-      if (meta && e.key.toLowerCase() === 'k') {
-        e.preventDefault();
-        setCommandSearchOpen((v) => !v);
-        return;
-      }
-      if (meta && e.key.toLowerCase() === 's') {
-        e.preventDefault();
-        handleExport('json');
-        return;
-      }
-      if (meta && e.key.toLowerCase() === 'e') {
-        e.preventDefault();
-        setExportModal(true);
-        return;
-      }
-      if (meta && e.key.toLowerCase() === 'n') {
-        e.preventDefault();
-        setNewDocModal(true);
-        return;
-      }
+
       if (e.key === 'Enter' && !meta && selectedIds.length > 0 && !rotateModalOpen && !transformDialogKind) {
         if (activeTool === 'rotate') {
           e.preventDefault();
@@ -5560,47 +5387,14 @@ export default function App() {
           return;
         }
       }
-      if (e.key === 'Delete' || e.key === 'Backspace') {
-        if (activeTool === 'direct' && (selectedAnchors.length > 0 || selectedAnchor)) {
-          e.preventDefault();
-          const targets =
-            selectedAnchors.length > 0
-              ? selectedAnchors
-              : selectedAnchor
-              ? [selectedAnchor]
-              : [];
-          if (targets.length === 1) {
-            handleDeleteAnchor(targets[0].objectId, targets[0].pointIdx);
-          } else if (targets.length > 1) {
-            const byObj = new Map<string, number[]>();
-            for (const a of targets) {
-              const arr = byObj.get(a.objectId) ?? [];
-              if (!arr.includes(a.pointIdx)) arr.push(a.pointIdx);
-              byObj.set(a.objectId, arr);
-            }
-            const next = doc.objects.map((o) => {
-              const idxs = byObj.get(o.id);
-              if (!idxs || o.type !== 'path') return o;
-              let curr = o;
-              for (const idx of [...idxs].sort((a, b) => b - a)) {
-                curr = deleteAnchorPoint(curr, idx);
-              }
-              return curr;
-            });
-            commitObjects(next, undefined, 'Hapus Titik Anchor');
-            setSelectedAnchor(null);
-            setSelectedAnchors([]);
-          }
-          return;
-        }
-        if (selectedIds.length > 0) {
-          e.preventDefault();
-          handleDeleteSelected();
-        }
+
+      if (e.key === 'Backspace' && !meta && !e.altKey) {
+        e.preventDefault();
+        deleteSelectionOrAnchors();
         return;
       }
 
-      if (['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight'].includes(e.key)) {
+      if (['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight'].includes(e.key) && !meta && !e.altKey) {
         const step = e.shiftKey ? 10 : 1;
         const dx = e.key === 'ArrowLeft' ? -step : e.key === 'ArrowRight' ? step : 0;
         const dy = e.key === 'ArrowUp' ? -step : e.key === 'ArrowDown' ? step : 0;
@@ -5639,40 +5433,396 @@ export default function App() {
         }
       }
 
-      const k = e.key.toLowerCase();
-      if (k === 'd' && !meta && !e.altKey && e.shiftKey) {
-        handleToggleDrawMode();
-        return;
-      }
-
-      const pressedCombo = formatEventCombo(e);
-      if (pressedCombo) {
-        const matchedAction = (Object.entries(customShortcuts) as Array<[ShortcutActionId, string]>).find(
-          ([, combo]) => combo.trim() !== '' && combo.toLowerCase() === pressedCombo.toLowerCase()
-        )?.[0];
-        if (matchedAction && matchedAction.startsWith('tool_')) {
-          setActiveTool(matchedAction.slice(5) as ToolId);
-          return;
+      const matchedAction = matchEventToShortcutAction(e, customShortcuts);
+      if (matchedAction) {
+        // Handle special tool-rail color & mode actions first
+        switch (matchedAction) {
+          case 'tool_toggleFillStroke':
+            setActiveColorTarget((t) => (t === 'fill' ? 'stroke' : 'fill'));
+            return;
+          case 'tool_swapFillStroke':
+            handleSwapFillStroke();
+            return;
+          case 'tool_defaultColors':
+            handleResetColors();
+            return;
+          case 'tool_applySolid':
+            handleApplySolidColor();
+            return;
+          case 'tool_applyGradient':
+            handleApplyGradientColor();
+            return;
+          case 'tool_clearColor':
+            handleClearActiveColor();
+            return;
+          case 'tool_drawMode':
+            handleToggleDrawMode();
+            return;
+          case 'tool_screenMode':
+            setPresentationMode((v) => !v);
+            return;
+          // File Commands
+          case 'cmd_file_new':
+            e.preventDefault();
+            setNewDocModal(true);
+            return;
+          case 'cmd_file_newTemplate':
+            e.preventDefault();
+            setShowcaseGalleryOpen(true);
+            return;
+          case 'cmd_file_open':
+            e.preventDefault();
+            setOpenError(null);
+            setOpenFileModal(true);
+            return;
+          case 'cmd_file_close':
+            e.preventDefault();
+            if (documents.length <= 1) {
+              handleResetWorkspace();
+            } else {
+              const remaining = documents.filter((d) => d.id !== doc.id);
+              setDocuments(remaining);
+              const nextDoc = remaining[remaining.length - 1];
+              setActiveDocId(nextDoc.id);
+              setSelectedIds([]);
+              setActiveLayerId(nextDoc.layers[0]?.id ?? 'layer_1');
+              fitArtboard(nextDoc.artboard);
+            }
+            return;
+          case 'cmd_file_save':
+            e.preventDefault();
+            handleExport('json');
+            return;
+          case 'cmd_file_saveAs':
+          case 'cmd_file_saveCopy':
+          case 'cmd_file_export':
+          case 'cmd_file_exportScreens':
+          case 'cmd_file_package':
+            e.preventDefault();
+            setExportModal(true);
+            return;
+          case 'cmd_file_revert':
+            e.preventDefault();
+            handleResetWorkspace();
+            return;
+          case 'cmd_file_place':
+            e.preventDefault();
+            handlePlaceSampleImage();
+            return;
+          case 'cmd_file_docSetup':
+          case 'cmd_file_print':
+            e.preventDefault();
+            setPrintModalTab('setup');
+            setPrintModalOpen(true);
+            return;
+          case 'cmd_file_fileInfo':
+            e.preventDefault();
+            setPrintModalTab('preflight');
+            setPrintModalOpen(true);
+            return;
+          // Edit Commands
+          case 'cmd_edit_undo':
+            e.preventDefault();
+            handleUndo();
+            return;
+          case 'cmd_edit_redo':
+            e.preventDefault();
+            handleRedo();
+            return;
+          case 'cmd_edit_cut':
+            e.preventDefault();
+            handleCutSelected();
+            return;
+          case 'cmd_edit_copy':
+            e.preventDefault();
+            handleCopySelected();
+            return;
+          case 'cmd_edit_paste':
+            e.preventDefault();
+            handlePaste('normal');
+            return;
+          case 'cmd_edit_pasteFront':
+            e.preventDefault();
+            handlePaste('front');
+            return;
+          case 'cmd_edit_pasteBack':
+            e.preventDefault();
+            handlePaste('back');
+            return;
+          case 'cmd_edit_pastePlace':
+            e.preventDefault();
+            handlePaste('place');
+            return;
+          case 'cmd_edit_duplicate':
+            e.preventDefault();
+            handleDuplicateSelected();
+            return;
+          case 'cmd_edit_clear':
+            e.preventDefault();
+            deleteSelectionOrAnchors();
+            return;
+          case 'cmd_edit_findReplace':
+            e.preventDefault();
+            setFindReplaceModalOpen(true);
+            return;
+          case 'cmd_edit_colorSettings':
+            e.preventDefault();
+            setPrintModalTab('color');
+            setPrintModalOpen(true);
+            return;
+          case 'cmd_edit_keyboardShortcuts':
+            e.preventDefault();
+            setShortcutModalOpen(true);
+            return;
+          case 'cmd_edit_preferences':
+            e.preventDefault();
+            setRecoveryModalTab('history');
+            setRecoveryModalOpen(true);
+            return;
+          // Object Commands
+          case 'cmd_object_move':
+            e.preventDefault();
+            handleOpenTransformDialog('move');
+            return;
+          case 'cmd_object_transformEach':
+            e.preventDefault();
+            if (selectedIds.length > 0) setTransformEachOpen(true);
+            return;
+          case 'cmd_object_bringFront':
+            e.preventDefault();
+            handleArrange('front');
+            return;
+          case 'cmd_object_bringForward':
+            e.preventDefault();
+            handleArrange('forward');
+            return;
+          case 'cmd_object_sendBackward':
+            e.preventDefault();
+            handleArrange('backward');
+            return;
+          case 'cmd_object_sendBack':
+            e.preventDefault();
+            handleArrange('back');
+            return;
+          case 'cmd_object_group':
+            e.preventDefault();
+            handleGroupSelected();
+            return;
+          case 'cmd_object_ungroup':
+            e.preventDefault();
+            handleUngroupSelected();
+            return;
+          case 'cmd_object_lock':
+            e.preventDefault();
+            handleLockSelected();
+            return;
+          case 'cmd_object_unlockAll':
+            e.preventDefault();
+            handleUnlockAll();
+            return;
+          case 'cmd_object_hide':
+            e.preventDefault();
+            handleHideSelected();
+            return;
+          case 'cmd_object_showAll':
+            e.preventDefault();
+            handleShowAllHidden();
+            return;
+          case 'cmd_object_join':
+            e.preventDefault();
+            handleJoinPaths();
+            return;
+          case 'cmd_object_average':
+            e.preventDefault();
+            handleOpenPathDialog('average');
+            return;
+          case 'cmd_object_blendMake':
+            e.preventDefault();
+            handleCreateBlend();
+            return;
+          case 'cmd_object_clipMask':
+            e.preventDefault();
+            handleMakeClippingMask();
+            return;
+          case 'cmd_object_releaseClipMask':
+            e.preventDefault();
+            handleReleaseClippingMask();
+            return;
+          case 'cmd_object_compoundMake':
+            e.preventDefault();
+            handleMakeCompoundPath();
+            return;
+          case 'cmd_object_compoundRelease':
+            e.preventDefault();
+            handleReleaseCompoundPath();
+            return;
+          // Type Commands
+          case 'cmd_type_createOutlines':
+            e.preventDefault();
+            handleConvertTextToOutlines();
+            return;
+          case 'cmd_type_character':
+            e.preventDefault();
+            setFontManagerModalOpen((v) => !v);
+            return;
+          case 'cmd_type_glyphs':
+            e.preventDefault();
+            setGlyphsModalOpen((v) => !v);
+            return;
+          // Select Commands
+          case 'cmd_select_all':
+            e.preventDefault();
+            handleSelectAll();
+            return;
+          case 'cmd_select_deselect':
+            e.preventDefault();
+            setSelectedIds([]);
+            setSelectedAnchor(null);
+            return;
+          case 'cmd_select_inverse':
+            e.preventDefault();
+            handleInvertSelection();
+            return;
+          case 'cmd_select_allText':
+            e.preventDefault();
+            handleSelectAllText();
+            return;
+          // Effect Commands
+          case 'cmd_effect_applyLast':
+            e.preventDefault();
+            handleApplyLastEffect();
+            return;
+          case 'cmd_effect_lastDialog':
+            e.preventDefault();
+            handleQuickDropShadow();
+            return;
+          // View Commands
+          case 'cmd_view_outline':
+            e.preventDefault();
+            setOutlineMode((v) => !v);
+            return;
+          case 'cmd_view_overprint':
+            e.preventDefault();
+            handleUpdatePrintSettings({
+              ...docPrintSettings,
+              overprintPreview: !docPrintSettings.overprintPreview,
+            });
+            return;
+          case 'cmd_view_pixelPreview':
+            e.preventDefault();
+            setPixelPreview((v) => !v);
+            return;
+          case 'cmd_view_presentation':
+            e.preventDefault();
+            setPresentationMode((v) => !v);
+            return;
+          case 'cmd_view_zoomIn':
+            e.preventDefault();
+            setZoom((z) => Math.min(8, Number((z * 1.25).toFixed(3))));
+            return;
+          case 'cmd_view_zoomOut':
+            e.preventDefault();
+            setZoom((z) => Math.max(0.1, Number((z * 0.8).toFixed(3))));
+            return;
+          case 'cmd_view_fitArtboard':
+            e.preventDefault();
+            fitArtboard(doc.artboard);
+            return;
+          case 'cmd_view_actualSize':
+            e.preventDefault();
+            setZoom(1);
+            return;
+          case 'cmd_view_smartGuides':
+            e.preventDefault();
+            setSmartGuides((v) => !v);
+            return;
+          case 'cmd_view_rulers':
+            e.preventDefault();
+            setShowRulers((v) => !v);
+            return;
+          case 'cmd_view_guides':
+            e.preventDefault();
+            updateActiveDoc((d) => ({ ...d, showGuides: !(d.showGuides ?? true) }));
+            return;
+          case 'cmd_view_lockGuides':
+            e.preventDefault();
+            updateActiveDoc((d) => ({ ...d, guidesLocked: !(d.guidesLocked ?? false) }));
+            return;
+          case 'cmd_view_grid':
+            e.preventDefault();
+            setShowGrid((v) => !v);
+            return;
+          case 'cmd_view_snapGrid':
+            e.preventDefault();
+            setSnapToGrid((v) => !v);
+            return;
+          case 'cmd_view_snapPoint':
+            e.preventDefault();
+            setSnapToPoint((v) => !v);
+            return;
+          // Window & Help Commands
+          case 'cmd_window_brushes':
+            e.preventDefault();
+            handleToggleFloatingPanel('brushes');
+            return;
+          case 'cmd_window_graphicStyles':
+            e.preventDefault();
+            handleToggleFloatingPanel('graphicStyles');
+            return;
+          case 'cmd_window_color':
+            e.preventDefault();
+            handleToggleFloatingPanel('color');
+            return;
+          case 'cmd_window_appearance':
+            e.preventDefault();
+            handleToggleFloatingPanel('appearance');
+            return;
+          case 'cmd_window_colorGuide':
+            e.preventDefault();
+            handleToggleFloatingPanel('colorGuide');
+            return;
+          case 'cmd_window_layers':
+            e.preventDefault();
+            setInspectorCollapsed(false);
+            setInspectorTab('layers');
+            return;
+          case 'cmd_window_align':
+            e.preventDefault();
+            handleToggleFloatingPanel('align');
+            return;
+          case 'cmd_window_info':
+          case 'cmd_window_transform':
+            e.preventDefault();
+            handleToggleFloatingPanel('transform');
+            return;
+          case 'cmd_window_gradient':
+            e.preventDefault();
+            handleToggleFloatingPanel('gradient');
+            return;
+          case 'cmd_window_pathfinder':
+            e.preventDefault();
+            handleToggleFloatingPanel('pathfinder');
+            return;
+          case 'cmd_window_stroke':
+            e.preventDefault();
+            handleToggleFloatingPanel('stroke');
+            return;
+          case 'cmd_window_symbols':
+            e.preventDefault();
+            setInspectorCollapsed(false);
+            setInspectorTab('assets');
+            return;
+          case 'cmd_help_search':
+            e.preventDefault();
+            setCommandSearchOpen((v) => !v);
+            return;
+          default:
+            if (matchedAction.startsWith('tool_')) {
+              setActiveTool(matchedAction.slice(5) as ToolId);
+              return;
+            }
+            break;
         }
-      }
-
-      if (k === 'x') {
-        if (e.shiftKey) handleSwapFillStroke();
-        else setActiveColorTarget((t) => (t === 'fill' ? 'stroke' : 'fill'));
-      } else if (e.key === '+' && !meta) {
-        setActiveTool('addAnchor');
-      } else if ((e.key === '~' || e.key === '`') && e.shiftKey) {
-        setActiveTool('curvature');
-      } else if (k === 'd' && !meta) {
-        handleResetColors();
-      } else if (k === 'f' && !meta && !e.shiftKey) {
-        setPresentationMode((v) => !v);
-      } else if (e.key === ',' && !meta) {
-        handleApplySolidColor();
-      } else if (e.key === '.' && !meta) {
-        handleApplyGradientColor();
-      } else if (k === '/') {
-        handleClearActiveColor();
       }
     };
 
@@ -5685,6 +5835,8 @@ export default function App() {
     handleCutSelected,
     handlePaste,
     handleSelectAll,
+    handleInvertSelection,
+    handleSelectAllText,
     handleLockSelected,
     handleUnlockAll,
     handleMakeClippingMask,
@@ -5699,6 +5851,10 @@ export default function App() {
     handleDeleteAnchor,
     fitArtboard,
     doc.artboard,
+    doc.id,
+    doc.groups,
+    doc.objects,
+    documents,
     docPrintSettings,
     handleUpdatePrintSettings,
     activeTool,
@@ -5706,7 +5862,6 @@ export default function App() {
     selectedAnchors,
     isolatedGroupId,
     drawMode,
-    doc.groups,
     handleDuplicateSelected,
     handleGroupSelected,
     handleUngroupSelected,
@@ -5718,20 +5873,24 @@ export default function App() {
     handleToggleDrawMode,
     handleClearActiveColor,
     selectedIds,
-    doc.objects,
     commitObjects,
     handleExport,
     customShortcuts,
     presentationMode,
+    shortcutModalOpen,
+    cititexMockupOpen,
     rotateModalOpen,
     transformDialogKind,
     handleOpenRotateModal,
     handleOpenTransformDialog,
     handleToggleFloatingPanel,
     handleApplyLastEffect,
+    handleQuickDropShadow,
     handleHideSelected,
     handleShowAllHidden,
     handleOpenPathDialog,
+    handleResetWorkspace,
+    handlePlaceSampleImage,
   ]);
 
   useEffect(() => {
@@ -6031,6 +6190,7 @@ export default function App() {
           setTutorialTourOpen(true);
         }}
         onOpenAboutModal={() => setAboutModalOpen(true)}
+        onOpenCititexMockup={() => setCititexMockupOpen(true)}
         onSaveDocument={() => handleExport('ai')}
         onQuickExportPng={() => handleExport('png', 2)}
         onCloseActiveDoc={() => {
@@ -6062,6 +6222,7 @@ export default function App() {
         lastEffectLabel={lastEffectSpec?.label ?? null}
         onConvertToTargetShape={handleConvertShapeTarget}
         onHideSelected={handleHideSelected}
+        shortcuts={customShortcuts}
         onShowAll={handleShowAllHidden}
         onGroupSelected={handleGroupSelected}
         onUngroupSelected={handleUngroupSelected}
@@ -6344,6 +6505,7 @@ export default function App() {
           onApplySolidColor={handleApplySolidColor}
           onApplyGradientColor={handleApplyGradientColor}
           onOpenToolbarSettings={() => setToolbarModalOpen(true)}
+          shortcuts={customShortcuts}
         />
         )}
 
@@ -6360,7 +6522,7 @@ export default function App() {
           {noticeBanner && (
             <div
               role="status"
-              className="absolute bottom-3 right-3 z-30 bg-[#1C1D21]/95 border border-[#32353D] rounded-lg px-3.5 py-2 text-xs text-[#F3F4F6] shadow-xl flex items-center gap-3 max-w-md"
+              className="absolute top-8 right-3 z-40 bg-[#1C1D21]/95 border border-[#32353D] rounded-lg px-3.5 py-2 text-xs text-[#F3F4F6] shadow-xl flex items-center gap-3 max-w-md"
             >
               <span>{noticeBanner}</span>
               <button
@@ -7139,6 +7301,7 @@ export default function App() {
               onReleaseClippingMask={handleReleaseClippingMask}
               onOffsetPath={handleOffsetPath}
               onOpenOffsetPath={() => handleOpenOffsetPathModal('path')}
+              onOpenOuterOutline={() => handleOpenOffsetPathModal('path', 'silhouette')}
               onMakeCompoundPath={handleMakeCompoundPath}
               onReleaseCompoundPath={handleReleaseCompoundPath}
               onOutlineStroke={handleOutlineStroke}
@@ -7322,6 +7485,7 @@ export default function App() {
               onReleaseClippingMask={handleReleaseClippingMask}
               onOffsetPath={handleOffsetPath}
               onOpenOffsetPath={() => handleOpenOffsetPathModal('path')}
+              onOpenOuterOutline={() => handleOpenOffsetPathModal('path', 'silhouette')}
               onMakeCompoundPath={handleMakeCompoundPath}
               onReleaseCompoundPath={handleReleaseCompoundPath}
               onOutlineStroke={handleOutlineStroke}
@@ -7786,6 +7950,18 @@ export default function App() {
         onSaveCustomPlugin={handleSaveCustomPlugin}
         onDeleteCustomPlugin={handleDeleteCustomPlugin}
         onRunPlugin={handleRunPlugin}
+      />
+
+      <CititexMockupModal
+        isOpen={cititexMockupOpen}
+        onClose={() => setCititexMockupOpen(false)}
+        doc={doc}
+        activeArtboard={activeArtboardItem}
+        selectedIds={selectedIds}
+        onInsertProofToArtboard={(dataUrl, _w, _h, name) => {
+          placeImageFromUrl(dataUrl, `${name}.png`, 'embedded');
+        }}
+        onNotice={(msg) => setNoticeBanner(msg)}
       />
 
       <CloudCollabModal

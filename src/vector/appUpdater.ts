@@ -56,6 +56,11 @@ export interface DesktopBridge {
   openExternal: (url: string) => Promise<{ ok: boolean }>;
   listSystemFonts?: () => Promise<DesktopSystemFontItem[]>;
   readSystemFont?: (family: string) => Promise<{ family: string; base64: string } | null>;
+  pickMockupFolder?: () => Promise<{
+    canceled: boolean;
+    folderPath?: string;
+    files: Array<{ name: string; dataUrl: string; filePath?: string }>;
+  }>;
   onUpdaterStatus: (callback: (state: UpdaterState) => void) => () => void;
 }
 

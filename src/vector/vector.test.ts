@@ -182,7 +182,7 @@ import {
   snapAngle45,
   undoPenDraft,
 } from './penTool';
-import { CURRENT_DOCUMENT_SCHEMA_VERSION, VectorObject, VectorPath, VectorText } from './types';
+import { CURRENT_DOCUMENT_SCHEMA_VERSION, ToolId, VectorObject, VectorPath, VectorText } from './types';
 import {
   applyTintToHex,
   buildSyntheticIccProfileBytes,
@@ -308,6 +308,34 @@ import {
   serializeMacrosJson,
 } from './graphAndMacro';
 import { TOOL_CURSORS, resolveCanvasToolCursor } from '../components/toolCursors';
+import {
+  DEFAULT_SHORTCUTS,
+  SHORTCUT_CATEGORIES,
+  buildShortcutPresetMap,
+  detectActivePreset,
+  findShortcutConflicts,
+  formatEventCombo,
+  formatShortcutCheatSheetText,
+  matchEventToShortcutAction,
+  normalizeShortcutCombo,
+} from './shortcuts';
+import {
+  BUILTIN_MOCKUP_TEMPLATES,
+  CititexOrderSlot,
+  MOCKUP_SIDE_GROUPS,
+  buildCititexExportFilename,
+  computeArtworkPlacementRect,
+  computeArtworkPrintCm,
+  computeCititexProofLayout,
+  computeMultiSideSheetLayout,
+  findRecommendedTemplateForSide,
+  formatCititexProformaSummary,
+  formatMultiSideCititexSummary,
+  getDefaultSideMeta,
+  getPresetForMockupSide,
+  getQuickPlacementPreset,
+  inferMockupMetaFromFilename,
+} from './cititexMockup';
 import {
   applyDefaultColorsToObjects,
   clampShapeSides,
@@ -5008,6 +5036,33 @@ test('createUnifiedSilhouetteOutline merges multi-color objects into 1 single-co
   assert.equal(stickerPath.fill, '#FFFFFF');
   assert.equal(stickerPath.stroke, null);
   assert.equal(stickerRes.groupId, null);
+
+  // 3. Open stroked line/pen path combined with closed shape expands stroke width cleanly
+  const openStroke: VectorPath = {
+    id: 'open_line',
+    type: 'path',
+    name: 'Open Line',
+    points: [
+      { x: 40, y: 120 },
+      { x: 140, y: 120 },
+    ],
+    closed: false,
+    fill: null,
+    stroke: '#10B981',
+    strokeWidth: 16,
+    opacity: 1,
+    rotation: 0,
+    visible: true,
+    locked: false,
+    layerId: 'l1',
+  };
+  const openUnion = createUnifiedSilhouetteOutline([redPart, openStroke], ['mc_red', 'open_line'], 0, {
+    joins: 'round',
+    outlineStyle: 'stroke',
+    outlineColor: '#000000',
+    outlineStrokeWidth: 4,
+  });
+  assert.equal(openUnion.newIds.length, 1, 'Open stroked path merges cleanly with closed shape into 1 silhouette');
 });
 
 
@@ -5192,4 +5247,317 @@ test('Adobe Illustrator Parity: Paste in Front/Back/Place, Simplify, Split Into 
   assert.equal(convRound.objects[0].type, 'rect');
   assert.equal((convRound.objects[0] as any).rx, 14);
 });
+
+test('Adobe Illustrator CC Keyboard Shortcuts: complete tool & menu coverage, zero preset conflicts, normalization, and event matching', () => {
+  // 1. Every single one of the 50 ToolIds must have a corresponding tool_<id> entry
+  const allToolIds: ToolId[] = [
+    'select', 'direct', 'groupSelect', 'lasso', 'magicWand',
+    'pen', 'addAnchor', 'deleteAnchor', 'anchorPoint', 'curvature',
+    'pencil', 'smooth', 'blobBrush', 'scissors', 'knife',
+    'eraser', 'shapeBuilder', 'blend', 'line', 'arc',
+    'rect', 'roundedRect', 'ellipse', 'polygon', 'star',
+    'spiral', 'rectGrid', 'polarGrid', 'text', 'areaType',
+    'typeOnPath', 'verticalType', 'gradient', 'eyedropper', 'artboard',
+    'width', 'brush', 'livePaint', 'freeTransform', 'rotate',
+    'reflect', 'scaleTool', 'shear', 'liquify', 'gradientMesh',
+    'symbolSprayer', 'measure', 'hand', 'rotateView', 'zoom',
+  ];
+  const entryIds = new Set(DEFAULT_SHORTCUTS.map((s) => s.id));
+  for (const toolId of allToolIds) {
+    assert.ok(entryIds.has(`tool_${toolId}` as any), `Missing shortcut registry entry for tool_${toolId}`);
+  }
+  for (const cat of SHORTCUT_CATEGORIES) {
+    assert.ok(
+      DEFAULT_SHORTCUTS.some((s) => s.category === cat),
+      `Missing shortcut entries in category ${cat}`
+    );
+  }
+
+  // 2. Both presets have zero duplicate combo collisions
+  const aiMap = buildShortcutPresetMap('illustrator_cc');
+  assert.deepEqual(findShortcutConflicts(aiMap), {}, 'Adobe Illustrator CC preset must have zero conflicts');
+
+  const classicMap = buildShortcutPresetMap('vecta_classic');
+  assert.deepEqual(findShortcutConflicts(classicMap), {}, 'NAYSOFT VECTA Classic preset must have zero conflicts');
+
+  assert.equal(detectActivePreset(aiMap), 'illustrator_cc');
+  assert.equal(detectActivePreset(classicMap), 'vecta_classic');
+
+  // 3. Exact Adobe Illustrator CC defaults
+  assert.equal(aiMap.tool_scaleTool, 'S');
+  assert.equal(aiMap.tool_gradient, 'G');
+  assert.equal(aiMap.tool_gradientMesh, 'U');
+  assert.equal(aiMap.tool_livePaint, 'K');
+  assert.equal(aiMap.tool_rotateView, 'Shift+H');
+  assert.equal(aiMap.tool_drawMode, 'Shift+D');
+  assert.equal(aiMap.cmd_edit_keyboardShortcuts, 'Alt+Shift+Ctrl+K');
+  assert.equal(aiMap.cmd_view_actualSize, 'Ctrl+1');
+  assert.equal(aiMap.cmd_view_zoomIn, 'Ctrl+=');
+  assert.equal(aiMap.cmd_view_zoomOut, 'Ctrl+-');
+  assert.equal(aiMap.cmd_view_pixelPreview, 'Alt+Ctrl+Y');
+  assert.equal(aiMap.cmd_view_overprint, 'Alt+Shift+Ctrl+Y');
+  assert.equal(aiMap.cmd_view_rulers, 'Ctrl+R');
+  assert.equal(aiMap.cmd_view_grid, "Ctrl+'");
+  assert.equal(aiMap.cmd_view_snapGrid, "Shift+Ctrl+'");
+  assert.equal(aiMap.cmd_view_snapPoint, "Alt+Ctrl+'");
+  assert.equal(aiMap.cmd_file_docSetup, 'Alt+Ctrl+P');
+  assert.equal(aiMap.cmd_object_compoundMake, 'Ctrl+8');
+  assert.equal(aiMap.cmd_type_character, 'Ctrl+T');
+  assert.equal(aiMap.cmd_type_glyphs, 'Alt+Shift+F11');
+
+  // 4. Combo normalization & event formatting
+  assert.equal(normalizeShortcutCombo('ctrl+shift+z'), 'Shift+Ctrl+Z');
+  assert.equal(normalizeShortcutCombo('Ctrl+Alt+Shift+k'), 'Alt+Shift+Ctrl+K');
+  assert.equal(normalizeShortcutCombo('Shift+Ctrl+"'), "Shift+Ctrl+'");
+  assert.equal(normalizeShortcutCombo('ctrl+{'), 'Shift+Ctrl+[');
+  assert.equal(normalizeShortcutCombo('delete'), 'Del');
+
+  assert.equal(
+    formatEventCombo({ key: '"', code: 'Quote', ctrlKey: true, metaKey: false, altKey: false, shiftKey: true }),
+    "Shift+Ctrl+'"
+  );
+  assert.equal(
+    formatEventCombo({ key: '+', code: 'Equal', ctrlKey: false, metaKey: false, altKey: false, shiftKey: true }),
+    '='
+  );
+
+  // 5. Event matching (tools, menu commands, zoom/add-anchor aliases, custom overrides)
+  assert.equal(
+    matchEventToShortcutAction(
+      { key: 's', code: 'KeyS', ctrlKey: false, metaKey: false, altKey: false, shiftKey: false },
+      aiMap
+    ),
+    'tool_scaleTool'
+  );
+  assert.equal(
+    matchEventToShortcutAction(
+      { key: 'g', code: 'KeyG', ctrlKey: false, metaKey: false, altKey: false, shiftKey: false },
+      aiMap
+    ),
+    'tool_gradient'
+  );
+  assert.equal(
+    matchEventToShortcutAction(
+      { key: 'u', code: 'KeyU', ctrlKey: false, metaKey: false, altKey: false, shiftKey: false },
+      aiMap
+    ),
+    'tool_gradientMesh'
+  );
+  assert.equal(
+    matchEventToShortcutAction(
+      { key: 'k', code: 'KeyK', ctrlKey: false, metaKey: false, altKey: false, shiftKey: false },
+      aiMap
+    ),
+    'tool_livePaint'
+  );
+  assert.equal(
+    matchEventToShortcutAction(
+      { key: 'K', code: 'KeyK', ctrlKey: true, metaKey: false, altKey: true, shiftKey: true },
+      aiMap
+    ),
+    'cmd_edit_keyboardShortcuts'
+  );
+  assert.equal(
+    matchEventToShortcutAction(
+      { key: '+', code: 'Equal', ctrlKey: true, metaKey: false, altKey: false, shiftKey: true },
+      aiMap
+    ),
+    'cmd_view_zoomIn'
+  );
+  assert.equal(
+    matchEventToShortcutAction(
+      { key: '+', code: 'Equal', ctrlKey: false, metaKey: false, altKey: false, shiftKey: true },
+      aiMap
+    ),
+    'tool_addAnchor'
+  );
+
+  // 6. Custom override + conflict detection + cheat sheet export
+  const customMap = { ...aiMap, tool_polygon: 'V' };
+  assert.equal(detectActivePreset(customMap), 'custom');
+  const conflicts = findShortcutConflicts(customMap);
+  assert.ok(conflicts['V']?.includes('tool_select') && conflicts['V']?.includes('tool_polygon'));
+
+  const cheatSheet = formatShortcutCheatSheetText(aiMap);
+  assert.ok(cheatSheet.includes('[TOOLS]'));
+  assert.ok(cheatSheet.includes('[VIEW]'));
+  assert.ok(cheatSheet.includes('Alt+Shift+Ctrl+K'));
+});
+
+test('Cititex Mockup & Proforma Studio: filename inference, print cm sizing, placement math, and side-by-side proof layout', () => {
+  // 1. Starter templates exist with valid SVG data URIs
+  assert.ok(BUILTIN_MOCKUP_TEMPLATES.length >= 4);
+  assert.ok(BUILTIN_MOCKUP_TEMPLATES.every((t) => t.imageDataUrl.startsWith('data:image/svg+xml')));
+
+  // 2. Smart filename metadata inference
+  const backNavy = inferMockupMetaFromFilename('NSA_7200-Navy_Belakang.jpg');
+  assert.equal(backNavy.side, 'Belakang');
+  assert.equal(backNavy.garmentColor, 'Navy');
+  assert.equal(backNavy.cleanName, 'NSA 7200 Navy Belakang');
+
+  const sleeveWhite = inferMockupMetaFromFilename('Kaoss_Putih_Left_Sleeve.png');
+  assert.equal(sleeveWhite.side, 'Lengan Kiri');
+  assert.equal(sleeveWhite.garmentColor, 'White');
+
+  // 3. Print cm sizing preserves artwork aspect ratio inside Cititex print limits
+  const a3Dims = computeArtworkPrintCm(350, 360, 29, 40);
+  assert.equal(a3Dims.lebarCm, 29);
+  assert.equal(a3Dims.panjangCm, 29.8);
+
+  const logoDims = computeArtworkPrintCm(400, 200, 10, 10);
+  assert.equal(logoDims.lebarCm, 10);
+  assert.equal(logoDims.panjangCm, 5);
+
+  // 4. Placement rect stays centered on print zone and maintains aspect ratio
+  const chestPreset = getQuickPlacementPreset('full_front');
+  const artRect = computeArtworkPlacementRect(800, 960, 1.5, chestPreset);
+  assert.equal(artRect.width, 272); // 800 * 0.34
+  assert.equal(Math.round(artRect.height), 181);
+  assert.equal(Math.round(artRect.x + artRect.width / 2), 400);
+
+  // 5. Cititex side-by-side proof layout matches non-overlapping Left Mockup + Right Artwork Proof
+  const pairLayout = computeCititexProofLayout({
+    outputWidth: 1600,
+    outputHeight: 860,
+    mockupAspect: 800 / 960,
+    artworkAspect: 1,
+    includeSpecStrip: true,
+  });
+  assert.ok(pairLayout.leftCardRect.x + pairLayout.leftCardRect.width < pairLayout.rightProofZoneRect.x);
+  assert.ok(pairLayout.footerRect !== null);
+  assert.ok(pairLayout.leftImageRect.width > 0 && pairLayout.rightArtworkRect.width > 0);
+
+  // 6. Export filename & proforma spec formatting
+  const spec = {
+    side: 'Depan' as const,
+    type: 'DTF A3' as const,
+    lebarCm: 35,
+    panjangCm: 36,
+    note: 'DEPAN STANDARD',
+    productName: 'NSA 7200 Navy 2XL',
+    includeSpecStrip: false,
+    proofBgHex: '#5E5E5E',
+  };
+  const summary = formatCititexProformaSummary(spec);
+  assert.ok(summary.includes('Side: Depan') && summary.includes('35 cm') && summary.includes('NSA 7200 Navy 2XL'));
+  assert.equal(
+    buildCititexExportFilename('Desain Kelas 4A', spec, 'cititex_pair'),
+    'cititex-proforma-desain-kelas-4a-depan-35x36cm.png'
+  );
+  assert.equal(
+    buildCititexExportFilename('Desain Kelas 4A', spec, 'dtf_transparent'),
+    'cetak-desain-kelas-4a-depan-35x36cm.png'
+  );
+});
+
+test('Cititex Multi-Side, Celana & Bawa Kaos Sendiri (CMT): presets, template routing, sheet layout, and batch summary', () => {
+  // 1. All requested apparel sides & pants templates exist
+  const flatSides = MOCKUP_SIDE_GROUPS.flatMap((g) => g.sides.map((s) => s.side));
+  for (const requiredSide of [
+    'Depan',
+    'Dada Kiri',
+    'Dada Kanan',
+    'Depan Bawah',
+    'Depan Bawah Kiri',
+    'Depan Bawah Kanan',
+    'Belakang',
+    'Belakang Bawah Kiri',
+    'Belakang Bawah Kanan',
+    'Lengan Kiri',
+    'Lengan Kanan',
+    'Label',
+    'Celana Kiri',
+    'Celana Kanan',
+    'Celana Belakang',
+  ] as const) {
+    assert.ok(flatSides.includes(requiredSide), `Missing required side ${requiredSide}`);
+  }
+  assert.ok(BUILTIN_MOCKUP_TEMPLATES.some((t) => t.id === 'builtin_pants_black_front'));
+  assert.ok(BUILTIN_MOCKUP_TEMPLATES.some((t) => t.id === 'builtin_pants_navy_back'));
+
+  // 2. Filename inference for pants, neck label, right chest, front bottom left, right sleeve
+  assert.equal(inferMockupMetaFromFilename('Celana_Training_Hitam_Depan.png').side, 'Celana Kiri');
+  assert.equal(inferMockupMetaFromFilename('Shorts_Navy_Belakang.jpg').side, 'Celana Belakang');
+  assert.equal(inferMockupMetaFromFilename('Mockup_Label_Leher_Putih.png').side, 'Label');
+  assert.equal(inferMockupMetaFromFilename('Kaos_Dada_Kanan_Hitam.png').side, 'Dada Kanan');
+  assert.equal(inferMockupMetaFromFilename('Kaos_Depan_Bawah_Kiri_Navy.png').side, 'Depan Bawah Kiri');
+  assert.equal(inferMockupMetaFromFilename('Mockup_Right_Sleeve_Black.png').side, 'Lengan Kanan');
+
+  // 3. Recommended template & placement preset routing per side
+  assert.equal(
+    findRecommendedTemplateForSide(BUILTIN_MOCKUP_TEMPLATES, 'Celana Kiri').id,
+    'builtin_pants_black_front'
+  );
+  assert.equal(
+    findRecommendedTemplateForSide(BUILTIN_MOCKUP_TEMPLATES, 'Belakang Bawah Kanan').id,
+    'builtin_nsa_maroon_back'
+  );
+  const labelPreset = getQuickPlacementPreset(getPresetForMockupSide('Label'));
+  assert.ok(labelPreset.centerY < 0.25 && labelPreset.widthRatio <= 0.12);
+  const bottomRightPreset = getQuickPlacementPreset(getPresetForMockupSide('Depan Bawah Kanan'));
+  assert.ok(bottomRightPreset.centerY > 0.65 && bottomRightPreset.centerX < 0.45);
+  assert.equal(getDefaultSideMeta('Celana Kiri').defaultNote, 'CELANA PAHA KIRI');
+
+  // 4. Customer's Own Garment (Bawa Kaos Sendiri / CMT) + Multi-Side Batch Summary
+  const slots: CititexOrderSlot[] = [
+    {
+      id: 's1',
+      templateId: 'builtin_nsa_black_front',
+      placement: getQuickPlacementPreset('left_chest'),
+      spec: {
+        side: 'Dada Kiri',
+        type: 'DTF Logo (10cm)',
+        lebarCm: 9,
+        panjangCm: 9,
+        note: 'DADA KIRI',
+        productName: '',
+        includeSpecStrip: true,
+        proofBgHex: '#5E5E5E',
+        customerOwnGarment: true,
+        garmentNote: 'Bawa Kaos Katun Hitam + Celana Training Customer',
+      },
+      sourceMode: 'artboard',
+      sourceObjectIds: [],
+      sourceArtboardId: 'ab_1',
+    },
+    {
+      id: 's2',
+      templateId: 'builtin_pants_black_front',
+      placement: getQuickPlacementPreset('pants_left_thigh'),
+      spec: {
+        side: 'Celana Kiri',
+        type: 'DTF Logo (10cm)',
+        lebarCm: 10,
+        panjangCm: 8,
+        note: 'CELANA PAHA KIRI',
+        productName: '',
+        includeSpecStrip: true,
+        proofBgHex: '#5E5E5E',
+        customerOwnGarment: true,
+        garmentNote: 'Bawa Kaos Katun Hitam + Celana Training Customer',
+      },
+      sourceMode: 'artboard',
+      sourceObjectIds: [],
+      sourceArtboardId: 'ab_1',
+    },
+  ];
+  const multiText = formatMultiSideCititexSummary(slots);
+  assert.ok(multiText.includes('#1 Side: Dada Kiri'));
+  assert.ok(multiText.includes('#2 Side: Celana Kiri'));
+  assert.ok(multiText.includes('Bawa Kaos/Bahan Sendiri (CMT)'));
+
+  // 5. Multi-side sheet grid layout produces 2 non-overlapping columns for 5 slots
+  const sheet = computeMultiSideSheetLayout(5, 1800);
+  assert.equal(sheet.columns, 2);
+  assert.equal(sheet.cellRects.length, 5);
+  assert.ok(sheet.cellRects[0].x + sheet.cellRects[0].width < sheet.cellRects[1].x);
+  assert.ok(sheet.cellRects[0].y + sheet.cellRects[0].height < sheet.cellRects[2].y);
+  assert.equal(
+    buildCititexExportFilename('Tim Futsal', slots[0].spec, 'multi_sheet'),
+    'cititex-multi-sisi-tim-futsal.png'
+  );
+});
+
+
+
 

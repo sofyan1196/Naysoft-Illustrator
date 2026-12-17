@@ -366,7 +366,9 @@ export const ControlBar: React.FC<ControlBarProps> = ({
                 <ChevronDown className="w-2.5 h-2.5 text-[#A0A0A0]" />
               </button>
 
-              <span className="text-[11px] text-[#B8B8B8] ml-0.5">Stroke:</span>
+              <span className={`text-[11px] text-[#B8B8B8] ml-0.5 ${showCharacterStrip || showAnchorStrip ? 'hidden 2xl:inline' : ''}`}>
+                Stroke:
+              </span>
               <select
                 aria-label="Preset Ketebalan Stroke"
                 value={STROKE_WEIGHT_PRESETS.includes(displayStrokeW) ? String(displayStrokeW) : 'custom'}
@@ -487,7 +489,9 @@ export const ControlBar: React.FC<ControlBarProps> = ({
 
             {/* Opacity */}
             <div className="flex items-center gap-1 shrink-0">
-              <span className="text-[11px] text-[#B8B8B8]">Opacity:</span>
+              <span className="text-[11px] text-[#B8B8B8]">
+                {showCharacterStrip || showAnchorStrip ? 'Op:' : 'Opacity:'}
+              </span>
               <input
                 aria-label="Control Bar Opasitas"
                 type="number"
@@ -495,7 +499,7 @@ export const ControlBar: React.FC<ControlBarProps> = ({
                 max={100}
                 value={displayOpacity}
                 onChange={(e) => onChangeOpacity(Math.min(100, Math.max(0, Number(e.target.value))))}
-                className="w-11 bg-[#1E1E1E] border border-[#454545] rounded px-1 py-0.5 text-[11px] font-mono-num text-[#F2F2F2] focus:border-[#2680EB] focus:outline-none"
+                className="w-10 bg-[#1E1E1E] border border-[#454545] rounded px-1 py-0.5 text-[11px] font-mono-num text-[#F2F2F2] focus:border-[#2680EB] focus:outline-none"
               />
               <span className="text-[10px] text-[#A0A0A0]">%</span>
             </div>
@@ -689,8 +693,8 @@ export const ControlBar: React.FC<ControlBarProps> = ({
             {/* Position & Transform (X, Y, W, Constrain Lock, H) */}
             {selBounds && refCoords && onUpdateSelectedBounds && (
               <>
-                <div className="h-4 w-px bg-[#454545] shrink-0" />
-                <div className="flex items-center gap-1.5 shrink-0">
+                <div className={`h-4 w-px bg-[#454545] shrink-0 ${showCharacterStrip || showAnchorStrip ? 'hidden 2xl:block' : ''}`} />
+                <div className={`items-center gap-1.5 shrink-0 ${showCharacterStrip || showAnchorStrip ? 'hidden 2xl:flex' : 'flex'}`}>
                   <div
                     role="group"
                     aria-label="Titik Referensi 9-Arah"

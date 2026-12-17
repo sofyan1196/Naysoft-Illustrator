@@ -9,6 +9,7 @@ contextBridge.exposeInMainWorld('vektorDesktop', {
   openExternal: (url) => ipcRenderer.invoke('desktop:open-external', url),
   listSystemFonts: () => ipcRenderer.invoke('desktop:list-system-fonts'),
   readSystemFont: (family) => ipcRenderer.invoke('desktop:read-system-font', family),
+  pickMockupFolder: () => ipcRenderer.invoke('desktop:pick-mockup-folder'),
   onUpdaterStatus: (callback) => {
     if (typeof callback !== 'function') return () => {};
     const handler = (_event, payload) => {

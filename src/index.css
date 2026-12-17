@@ -650,3 +650,19 @@ html.theme-light .nv-panel-tab-idle {
   color: #555555 !important;
   border-top: 2px solid transparent !important;
 }
+
+.controlbar-shell input[type="number"]::-webkit-inner-spin-button,
+.controlbar-shell input[type="number"]::-webkit-outer-spin-button,
+[data-testid="contextual-task-bar"] input[type="number"]::-webkit-inner-spin-button,
+[data-testid="contextual-task-bar"] input[type="number"]::-webkit-outer-spin-button {
+  -webkit-appearance: none;
+  margin: 0;
+}
+
+.controlbar-shell input[type="number"],
+[data-testid="contextual-task-bar"] input[type="number"] {
+  -moz-appearance: textfield;
+  appearance: textfield;
+  text-align: right;
+}
+

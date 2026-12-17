@@ -197,6 +197,7 @@ interface InspectorPanelProps {
   onReleaseClippingMask: () => void;
   onOffsetPath: (offsetPx: number) => void;
   onOpenOffsetPath?: () => void;
+  onOpenOuterOutline?: () => void;
   onMakeCompoundPath: () => void;
   onReleaseCompoundPath: () => void;
   onOutlineStroke: () => void;
@@ -456,6 +457,7 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
   onReleaseClippingMask,
   onOffsetPath,
   onOpenOffsetPath,
+  onOpenOuterOutline,
   onMakeCompoundPath,
   onReleaseCompoundPath,
   onOutlineStroke,
@@ -1134,7 +1136,7 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
               <div className="p-2.5 rounded-lg bg-[#141518] border border-[#FF9A00]/40 space-y-2">
                 <div className="flex items-center justify-between gap-2">
                   <span className="text-[11px] font-medium text-[#FF9A00] flex items-center gap-1.5">
-                    <PaintBucket className="w-3.5 h-3.5" /> Live Paint Tool (Shift+L)
+                    <PaintBucket className="w-3.5 h-3.5" /> Live Paint Bucket (K)
                   </span>
                   <span
                     className="w-4 h-4 rounded border border-[#4B5563] shrink-0"
@@ -1288,7 +1290,7 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
             {activeTool === 'gradientMesh' && (
               <div className="p-2.5 rounded-lg bg-[#141518] border border-[#F97316]/45 space-y-2">
                 <span className="text-[11px] font-medium text-[#F97316] flex items-center gap-1.5">
-                  <Grid3X3 className="w-3.5 h-3.5" /> Gradient Mesh (Shift+U)
+                  <Grid3X3 className="w-3.5 h-3.5" /> Gradient Mesh (U)
                 </span>
                 <p className="text-[10px] text-[#9CA3AF] leading-relaxed">
                   Klik objek untuk membuat jaring gradasi, atau pilih preset kisi di bawah untuk objek terpilih.
@@ -2082,6 +2084,17 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                       className="w-full py-1.5 px-2 rounded bg-[#2F80ED]/20 hover:bg-[#2F80ED]/35 border border-[#2F80ED]/50 text-[10px] font-medium text-[#93C5FD]"
                     >
                       Buat Compound Shape (Non-Destruktif)
+                    </button>
+                  )}
+                  {onOpenOuterOutline && (
+                    <button
+                      type="button"
+                      disabled={selectedObjs.length === 0}
+                      onClick={onOpenOuterOutline}
+                      title="Gabungkan objek multi-warna jadi 1 siluet lalu beri 1 outline warna seragam di belakangnya"
+                      className="w-full py-1.5 px-2 rounded bg-[#FF9A00]/15 hover:bg-[#FF9A00]/25 border border-[#FF9A00]/45 disabled:opacity-40 text-[10px] font-medium text-[#FCD34D]"
+                    >
+                      Outer Outline (1 Warna Siluet)...
                     </button>
                   )}
                   {primary?.type === 'path' && primary.compoundShape && (
@@ -4669,7 +4682,7 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                         </button>
                       </div>
                       <p className="text-[10px] text-[#9CA3AF]">
-                        Gunakan Live Paint Tool (Shift+L) untuk mewarnai area antar path secara terpisah.
+                        Gunakan Live Paint Bucket (K) untuk mewarnai area antar path secara terpisah.
                       </p>
                     </div>
                   )}

@@ -1,4 +1,4 @@
-const { app, BrowserWindow, Menu, ipcMain, shell, session } = require('electron');
+const { app, BrowserWindow, Menu, ipcMain, shell, session, dialog } = require('electron');
 const http = require('node:http');
 const https = require('node:https');
 const fs = require('node:fs');
@@ -775,6 +775,40 @@ if (!gotSingleInstanceLock) {
       }
       await shell.openExternal(parsed.toString());
       return { ok: true };
+    });
+
+    ipcMain.handle('desktop:pick-mockup-folder', async () => {
+      try {
+        const res = await dialog.showOpenDialog(mainWindow || undefined, {
+          title: 'Pilih Folder Mockup Kaos Lokal',
+          properties: ['openDirectory'],
+        });
+        if (res.canceled || !res.filePaths || res.filePaths.length === 0) {
+          return { canceled: true, files: [] };
+        }
+        const folderPath = res.filePaths[0];
+        const entries = fs.readdirSync(folderPath, { withFileTypes: true });
+        const files = [];
+        for (const entry of entries) {
+          if (!entry.isFile()) continue;
+          const ext = path.extname(entry.name).toLowerCase();
+          if (!['.png', '.jpg', '.jpeg', '.webp'].includes(ext)) continue;
+          const fullPath = path.join(folderPath, entry.name);
+          const stat = fs.statSync(fullPath);
+          if (stat.size <= 0 || stat.size > 15 * 1024 * 1024) continue;
+          const mime = ext === '.png' ? 'image/png' : ext === '.webp' ? 'image/webp' : 'image/jpeg';
+          const b64 = fs.readFileSync(fullPath).toString('base64');
+          files.push({
+            name: entry.name,
+            filePath: fullPath,
+            dataUrl: `data:${mime};base64,${b64}`,
+          });
+          if (files.length >= 60) break;
+        }
+        return { canceled: false, folderPath, files };
+      } catch {
+        return { canceled: true, files: [] };
+      }
     });
 
     await createWindow();
