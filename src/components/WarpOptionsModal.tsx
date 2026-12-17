@@ -1,5 +1,5 @@
-import React, { useEffect, useState } from 'react';
-import { RotateCcw, Sparkles, X } from 'lucide-react';
+import React, { useEffect, useRef, useState } from 'react';
+import { GripHorizontal, RotateCcw, Sparkles, X } from 'lucide-react';
 import { WARP_PRESETS } from '../vector/distortion';
 import { WarpPresetId } from '../vector/types';
 
@@ -56,6 +56,19 @@ export const WarpOptionsModal: React.FC<WarpOptionsModalProps> = ({
   const [hDistort, setHDistort] = useState<number>(initialValues?.hDistort ?? 0);
   const [vDistort, setVDistort] = useState<number>(initialValues?.vDistort ?? 0);
   const [previewEnabled, setPreviewEnabled] = useState<boolean>(true);
+  const [offset, setOffset] = useState<{ x: number; y: number }>({ x: 0, y: 0 });
+  const [isDragging, setIsDragging] = useState<boolean>(false);
+  const dialogRef = useRef<HTMLFormElement | null>(null);
+  const dragStateRef = useRef<{
+    startX: number;
+    startY: number;
+    origX: number;
+    origY: number;
+    minDx: number;
+    maxDx: number;
+    minDy: number;
+    maxDy: number;
+  } | null>(null);
 
   useEffect(() => {
     if (!isOpen) return;
@@ -65,6 +78,8 @@ export const WarpOptionsModal: React.FC<WarpOptionsModalProps> = ({
     setHDistort(initialValues?.hDistort ?? 0);
     setVDistort(initialValues?.vDistort ?? 0);
     setPreviewEnabled(true);
+    setOffset({ x: 0, y: 0 });
+    setIsDragging(false);
   }, [
     isOpen,
     initialValues?.preset,
@@ -73,6 +88,47 @@ export const WarpOptionsModal: React.FC<WarpOptionsModalProps> = ({
     initialValues?.hDistort,
     initialValues?.vDistort,
   ]);
+
+  useEffect(() => {
+    if (!isDragging) return;
+    const handlePointerMove = (e: PointerEvent) => {
+      const drag = dragStateRef.current;
+      if (!drag) return;
+      const rawDx = e.clientX - drag.startX;
+      const rawDy = e.clientY - drag.startY;
+      const clampedDx = Math.min(drag.maxDx, Math.max(drag.minDx, rawDx));
+      const clampedDy = Math.min(drag.maxDy, Math.max(drag.minDy, rawDy));
+      setOffset({
+        x: drag.origX + clampedDx,
+        y: drag.origY + clampedDy,
+      });
+    };
+    const stopDragging = () => {
+      setIsDragging(false);
+      dragStateRef.current = null;
+    };
+    window.addEventListener('pointermove', handlePointerMove);
+    window.addEventListener('pointerup', stopDragging);
+    window.addEventListener('pointercancel', stopDragging);
+    return () => {
+      window.removeEventListener('pointermove', handlePointerMove);
+      window.removeEventListener('pointerup', stopDragging);
+      window.removeEventListener('pointercancel', stopDragging);
+    };
+  }, [isDragging]);
+
+  useEffect(() => {
+    if (!isOpen) return;
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        onPreview(null);
+        onClose();
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [isOpen, onClose, onPreview]);
 
   useEffect(() => {
     if (!isOpen) return;
@@ -99,20 +155,49 @@ export const WarpOptionsModal: React.FC<WarpOptionsModalProps> = ({
     onApply({ preset, orientation, bend, hDistort, vDistort });
   };
 
+  const handleHeaderPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (e.button !== 0) return;
+    if ((e.target as HTMLElement).closest('button, input, select, a')) return;
+    const rect = dialogRef.current?.getBoundingClientRect();
+    const minDx = rect ? -(rect.left + rect.width - 100) : -window.innerWidth;
+    const maxDx = rect ? window.innerWidth - 100 - rect.left : window.innerWidth;
+    const minDy = rect ? 8 - rect.top : -window.innerHeight;
+    const maxDy = rect ? window.innerHeight - 48 - rect.top : window.innerHeight;
+    dragStateRef.current = {
+      startX: e.clientX,
+      startY: e.clientY,
+      origX: offset.x,
+      origY: offset.y,
+      minDx,
+      maxDx,
+      minDy,
+      maxDy,
+    };
+    setIsDragging(true);
+  };
+
   return (
     <div
       role="dialog"
-      aria-modal="true"
       aria-label="Warp Options"
-      className="fixed inset-0 z-50 bg-black/65 flex items-center justify-center p-4"
+      className="fixed inset-0 z-50 pointer-events-none flex items-center justify-center p-4"
     >
       <form
+        ref={dialogRef}
         onSubmit={handleSubmit}
-        className="w-full max-w-md bg-[#262626] border border-[#454545] rounded-md shadow-2xl overflow-hidden text-[#F2F2F2] text-xs"
+        style={{ transform: `translate3d(${offset.x}px, ${offset.y}px, 0)` }}
+        className="pointer-events-auto w-full max-w-md bg-[#262626] border border-[#454545] rounded-md shadow-2xl overflow-hidden text-[#F2F2F2] text-xs"
       >
-        <div className="px-3.5 py-2.5 bg-[#1E1E1E] border-b border-[#383838] flex items-center justify-between">
+        <div
+          onPointerDown={handleHeaderPointerDown}
+          title="Geser pop-up untuk melihat preview di kanvas"
+          className={`px-3.5 py-2.5 bg-[#1E1E1E] border-b border-[#383838] flex items-center justify-between select-none ${
+            isDragging ? 'cursor-grabbing' : 'cursor-grab'
+          }`}
+        >
           <div className="flex items-center gap-2">
-            <Sparkles className="w-4 h-4 text-[#FF9A00]" />
+            <GripHorizontal className="w-3.5 h-3.5 text-[#707070] shrink-0" />
+            <Sparkles className="w-4 h-4 text-[#FF9A00] shrink-0" />
             <div>
               <h2 className="text-[12px] font-semibold leading-tight">Warp Options</h2>
               <p className="text-[10px] text-[#9CA3AF]">
@@ -124,7 +209,7 @@ export const WarpOptionsModal: React.FC<WarpOptionsModalProps> = ({
             type="button"
             aria-label="Tutup Warp Options"
             onClick={handleClose}
-            className="p-1 rounded text-[#A0A0A0] hover:text-white hover:bg-[#323232]"
+            className="p-1 rounded text-[#A0A0A0] hover:text-white hover:bg-[#323232] cursor-pointer"
           >
             <X className="w-3.5 h-3.5" />
           </button>

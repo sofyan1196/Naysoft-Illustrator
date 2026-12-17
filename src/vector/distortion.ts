@@ -446,7 +446,8 @@ export function evaluateWarpPresetNormalized(
   bendPct: number,
   hDistortPct: number,
   vDistortPct: number,
-  orientation: 'horizontal' | 'vertical' = 'horizontal'
+  orientation: 'horizontal' | 'vertical' = 'horizontal',
+  spanAspect = 1
 ): { u: number; v: number } {
   const u = orientation === 'vertical' ? vIn : uIn;
   const v = orientation === 'vertical' ? uIn : vIn;
@@ -454,6 +455,8 @@ export function evaluateWarpPresetNormalized(
   const b = clamp(bendPct, -100, 100) / 100;
   const hd = clamp(hDistortPct, -100, 100) / 100;
   const vd = clamp(vDistortPct, -100, 100) / 100;
+  const safeAspect = Math.max(0.15, spanAspect);
+  const bendScale = Math.max(1, Math.min(8, safeAspect * 0.9));
 
   const nx = u * 2 - 1; // [-1..1]
   const ny = v * 2 - 1; // [-1..1]
@@ -463,30 +466,43 @@ export function evaluateWarpPresetNormalized(
 
   switch (preset) {
     case 'arc': {
-      const archCurve = 1 - nx * nx;
-      wy = ny - b * 0.65 * archCurve;
-      wx = nx * (1 + b * 0.16 * (1 - ny));
+      if (Math.abs(b) > 1e-4) {
+        const thetaMax = Math.abs(b) * (Math.PI * 0.5);
+        const halfCross = 1 / safeAspect;
+        const rMid = Math.max(halfCross * 1.15, 1 / thetaMax);
+        const angle = nx * thetaMax;
+        const sagittaShift = 0.5 * rMid * (1 - Math.cos(thetaMax));
+        if (b > 0) {
+          const r = rMid - ny * halfCross;
+          wx = r * Math.sin(angle);
+          wy = (rMid - r * Math.cos(angle) - sagittaShift) / halfCross;
+        } else {
+          const r = rMid + ny * halfCross;
+          wx = r * Math.sin(angle);
+          wy = (-rMid + r * Math.cos(angle) + sagittaShift) / halfCross;
+        }
+      }
       break;
     }
     case 'arcLower': {
       const bottomWeight = clamp((ny + 1) / 2, 0, 1);
       const archCurve = 1 - nx * nx;
-      wy = ny + b * 0.72 * archCurve * bottomWeight;
+      wy = ny + b * 0.95 * bendScale * archCurve * bottomWeight;
       break;
     }
     case 'arcUpper': {
       const topWeight = clamp((1 - ny) / 2, 0, 1);
       const archCurve = 1 - nx * nx;
-      wy = ny - b * 0.72 * archCurve * topWeight;
+      wy = ny - b * 0.95 * bendScale * archCurve * topWeight;
       break;
     }
     case 'arch': {
-      wy = ny - b * 0.55 * Math.cos((nx * Math.PI) / 2);
+      wy = ny - b * 0.9 * bendScale * Math.cos((nx * Math.PI) / 2);
       break;
     }
     case 'bulge': {
-      const factorY = 1 + b * 0.55 * (1 - nx * nx);
-      const factorX = 1 + b * 0.28 * (1 - ny * ny);
+      const factorY = 1 + b * 0.85 * (1 - nx * nx);
+      const factorX = 1 + b * 0.35 * (1 - ny * ny);
       wx = nx * factorX;
       wy = ny * factorY;
       break;
@@ -494,62 +510,62 @@ export function evaluateWarpPresetNormalized(
     case 'shellLower': {
       const bottomWeight = clamp((ny + 1) / 2, 0, 1);
       const dome = Math.cos((nx * Math.PI) / 2);
-      wy = ny + b * 0.68 * dome * bottomWeight;
-      wx = nx * (1 + b * 0.24 * bottomWeight * (1 - Math.abs(nx) * 0.35));
+      wy = ny + b * 0.95 * bendScale * dome * bottomWeight;
+      wx = nx * (1 + b * 0.3 * bottomWeight * (1 - Math.abs(nx) * 0.35));
       break;
     }
     case 'shellUpper': {
       const topWeight = clamp((1 - ny) / 2, 0, 1);
       const dome = Math.cos((nx * Math.PI) / 2);
-      wy = ny - b * 0.68 * dome * topWeight;
-      wx = nx * (1 + b * 0.24 * topWeight * (1 - Math.abs(nx) * 0.35));
+      wy = ny - b * 0.95 * bendScale * dome * topWeight;
+      wx = nx * (1 + b * 0.3 * topWeight * (1 - Math.abs(nx) * 0.35));
       break;
     }
     case 'flag': {
-      wy = ny + b * 0.45 * Math.sin(nx * Math.PI);
+      wy = ny + b * 0.78 * bendScale * Math.sin(nx * Math.PI);
       break;
     }
     case 'wave': {
-      wy = ny + b * 0.38 * Math.sin(nx * Math.PI * 1.5);
-      wx = nx + b * 0.08 * Math.sin(ny * Math.PI);
+      wy = ny + b * 0.65 * bendScale * Math.sin(nx * Math.PI * 1.5);
+      wx = nx + b * 0.12 * Math.sin(ny * Math.PI);
       break;
     }
     case 'fish': {
-      const squeeze = 1 - Math.abs(nx) * 0.65 * b;
-      wy = ny * Math.max(0.22, squeeze) + b * 0.14 * Math.sin(nx * Math.PI);
+      const squeeze = 1 - Math.abs(nx) * 0.68 * b;
+      wy = ny * Math.max(0.2, squeeze) + b * 0.25 * bendScale * Math.sin(nx * Math.PI);
       break;
     }
     case 'rise': {
-      wy = ny - b * 0.45 * ((nx + 1) / 2 - 0.5);
+      wy = ny - b * 0.78 * bendScale * ((nx + 1) / 2 - 0.5);
       break;
     }
     case 'fisheye': {
       const r = Math.hypot(nx, ny);
       if (r > 1e-4) {
-        const factor = Math.pow(clamp(r / Math.SQRT2, 0, 1.4), 1 - b * 0.65) * Math.SQRT2 / r;
-        const mix = 1 + (factor - 1) * clamp(Math.abs(b) * 1.15, 0, 1);
+        const factor = Math.pow(clamp(r / Math.SQRT2, 0, 1.4), 1 - b * 0.72) * Math.SQRT2 / r;
+        const mix = 1 + (factor - 1) * clamp(Math.abs(b) * 1.2, 0, 1);
         wx = nx * mix;
         wy = ny * mix;
       }
       break;
     }
     case 'inflate': {
-      const r2 = Math.max(0, 1 - 0.45 * (nx * nx + ny * ny));
-      wx = nx * (1 + b * 0.55 * r2);
-      wy = ny * (1 + b * 0.55 * r2);
+      const r2 = Math.max(0, 1 - 0.42 * (nx * nx + ny * ny));
+      wx = nx * (1 + b * 0.75 * r2);
+      wy = ny * (1 + b * 0.75 * r2);
       break;
     }
     case 'squeeze': {
-      const midPinch = 1 - b * 0.58 * (1 - nx * nx);
-      const xFlare = 1 + b * 0.24 * Math.abs(nx);
+      const midPinch = 1 - b * 0.75 * (1 - nx * nx);
+      const xFlare = 1 + b * 0.28 * Math.abs(nx);
       wx = nx * xFlare;
-      wy = ny * Math.max(0.18, midPinch);
+      wy = ny * Math.max(0.12, midPinch);
       break;
     }
     case 'twist': {
       const r = Math.hypot(nx, ny);
-      const falloff = Math.max(0, 1 - r * 0.42);
-      const angle = b * 1.35 * falloff;
+      const falloff = Math.max(0, 1 - r * 0.38);
+      const angle = b * 1.75 * falloff;
       const cos = Math.cos(angle);
       const sin = Math.sin(angle);
       wx = nx * cos - ny * sin;
@@ -599,6 +615,7 @@ export function applyEnvelopeToObject(
       ? config.controlPoints
       : createDefaultEnvelopeMeshPoints(sourceBounds, rows, cols);
   const orientation = config.orientation ?? 'horizontal';
+  const spanAspect = orientation === 'vertical' ? h / w : w / h;
 
   const mapper =
     config.mode === 'mesh'
@@ -617,7 +634,8 @@ export function applyEnvelopeToObject(
             config.bend,
             config.hDistort,
             config.vDistort,
-            orientation
+            orientation,
+            spanAspect
           );
           return {
             x: sourceBounds.x + warped.u * w,

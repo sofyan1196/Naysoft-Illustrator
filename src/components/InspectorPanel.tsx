@@ -4930,7 +4930,7 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                           const preset = e.target.value as WarpPresetId;
                           onApplyEnvelopeWarp(
                             preset,
-                            primary?.envelope?.bend ?? 40,
+                            primary?.envelope?.bend ?? 50,
                             primary?.envelope?.hDistort ?? 0,
                             primary?.envelope?.vDistort ?? 0
                           );
