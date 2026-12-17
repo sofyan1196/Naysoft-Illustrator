@@ -512,8 +512,23 @@ async function startServer(): Promise<void> {
       }
 
       const buf = Buffer.from(arrayBuf);
+      let detectedMime = contentType;
+      if (buf.length >= 4 && buf[0] === 0x89 && buf[1] === 0x50 && buf[2] === 0x4e && buf[3] === 0x47) {
+        detectedMime = 'image/png';
+      } else if (buf.length >= 3 && buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff) {
+        detectedMime = 'image/jpeg';
+      } else if (
+        buf.length >= 12 &&
+        buf.toString('ascii', 0, 4) === 'RIFF' &&
+        buf.toString('ascii', 8, 12) === 'WEBP'
+      ) {
+        detectedMime = 'image/webp';
+      } else if (buf.length >= 6 && buf.toString('ascii', 0, 3) === 'GIF') {
+        detectedMime = 'image/gif';
+      }
+
       if (format === 'raw') {
-        res.setHeader('Content-Type', contentType);
+        res.setHeader('Content-Type', detectedMime);
         res.setHeader('Cache-Control', 'public, max-age=86400');
         res.send(buf);
         return;
@@ -524,9 +539,9 @@ async function startServer(): Promise<void> {
       res.json({
         ok: true,
         sourceUrl: targetUrl,
-        mimeType: contentType,
+        mimeType: detectedMime,
         bytes: buf.byteLength,
-        dataUrl: `data:${contentType};base64,${base64}`,
+        dataUrl: `data:${detectedMime};base64,${base64}`,
       });
     } catch (err) {
       res.status(502).json({

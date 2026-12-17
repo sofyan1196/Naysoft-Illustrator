@@ -9,7 +9,7 @@ import {
 } from './geometry';
 import {
   AnchorPoint,
-  Artboard,
+  ArtboardItem,
   GradientFill,
   VectorDocument,
   VectorImage,
@@ -211,33 +211,104 @@ function decompressPdfStream(dictStr: string, rawStream: Uint8Array): string {
   }
 }
 
+function parsePdfObjectsIndex(
+  bytes: Uint8Array,
+  text: string
+): Map<number, { dict: string; streamText: string | null }> {
+  const map = new Map<number, { dict: string; streamText: string | null }>();
+  const objHeaderRe = /(\d+)\s+\d+\s+obj\b/g;
+  let m: RegExpExecArray | null;
+  while ((m = objHeaderRe.exec(text)) !== null) {
+    const objNum = parseInt(m[1], 10);
+    let pos = m.index + m[0].length;
+    while (pos < text.length && /\s/.test(text[pos])) pos++;
+
+    let dict = '';
+    if (text[pos] === '<' && text[pos + 1] === '<') {
+      let depth = 1;
+      const dStart = pos;
+      pos += 2;
+      while (pos < text.length && depth > 0) {
+        if (text[pos] === '(') {
+          pos++;
+          while (pos < text.length) {
+            if (text[pos] === '\\') {
+              pos += 2;
+              continue;
+            }
+            if (text[pos] === ')') {
+              pos++;
+              break;
+            }
+            pos++;
+          }
+          continue;
+        }
+        if (text[pos] === '<' && text[pos + 1] === '<') {
+          depth++;
+          pos += 2;
+          continue;
+        }
+        if (text[pos] === '>' && text[pos + 1] === '>') {
+          depth--;
+          pos += 2;
+          continue;
+        }
+        pos++;
+      }
+      dict = text.slice(dStart + 2, Math.max(dStart + 2, pos - 2));
+    }
+
+    while (pos < text.length && /\s/.test(text[pos])) pos++;
+    let streamText: string | null = null;
+    if (text.startsWith('stream', pos)) {
+      pos += 6;
+      if (text[pos] === '\r' && text[pos + 1] === '\n') pos += 2;
+      else if (text[pos] === '\n' || text[pos] === '\r') pos += 1;
+      const endStreamIdx = text.indexOf('endstream', pos);
+      if (endStreamIdx !== -1) {
+        const isSkipStream =
+          /\/Subtype\s*\/XML|\/Type\s*\/Metadata|\/Subtype\s*\/Image|\/Filter\s*\/DCTDecode/.test(dict);
+        if (!isSkipStream && endStreamIdx - pos < 10_000_000) {
+          const decoded = decompressPdfStream(dict, bytes.subarray(pos, endStreamIdx));
+          if (!decoded.trimStart().startsWith('<?xpacket') && !decoded.startsWith('%!PS-Adobe')) {
+            streamText = decoded;
+          }
+        }
+        pos = endStreamIdx + 9;
+      }
+    }
+
+    const endObjIdx = text.indexOf('endobj', pos);
+    if (endObjIdx !== -1) {
+      objHeaderRe.lastIndex = endObjIdx + 6;
+    }
+    map.set(objNum, { dict, streamText });
+  }
+  return map;
+}
+
+function extractPdfBox(dictStr: string): [number, number, number, number] | null {
+  const boxMatch =
+    dictStr.match(/\/TrimBox\s*\[\s*([-\d.]+)\s+([-\d.]+)\s+([-\d.]+)\s+([-\d.]+)\s*\]/) ||
+    dictStr.match(/\/CropBox\s*\[\s*([-\d.]+)\s+([-\d.]+)\s+([-\d.]+)\s+([-\d.]+)\s*\]/) ||
+    dictStr.match(/\/MediaBox\s*\[\s*([-\d.]+)\s+([-\d.]+)\s+([-\d.]+)\s+([-\d.]+)\s*\]/) ||
+    dictStr.match(/\/ArtBox\s*\[\s*([-\d.]+)\s+([-\d.]+)\s+([-\d.]+)\s+([-\d.]+)\s*\]/);
+  if (!boxMatch) return null;
+  return [
+    parseFloat(boxMatch[1]),
+    parseFloat(boxMatch[2]),
+    parseFloat(boxMatch[3]),
+    parseFloat(boxMatch[4]),
+  ];
+}
+
 function parsePdfOrAiDocument(
   bytes: Uint8Array,
   text: string,
   title: string,
   sourceFormat: string
 ): VectorDocument {
-  // Detect Artboard / MediaBox / CropBox / ArtBox
-  let boxMinX = 0;
-  let boxMinY = 0;
-  let boxMaxX = 800;
-  let boxMaxY = 600;
-
-  const boxMatch =
-    text.match(/\/ArtBox\s*\[\s*([-\d.]+)\s+([-\d.]+)\s+([-\d.]+)\s+([-\d.]+)\s*\]/) ||
-    text.match(/\/CropBox\s*\[\s*([-\d.]+)\s+([-\d.]+)\s+([-\d.]+)\s+([-\d.]+)\s*\]/) ||
-    text.match(/\/MediaBox\s*\[\s*([-\d.]+)\s+([-\d.]+)\s+([-\d.]+)\s+([-\d.]+)\s*\]/);
-
-  if (boxMatch) {
-    boxMinX = parseFloat(boxMatch[1]);
-    boxMinY = parseFloat(boxMatch[2]);
-    boxMaxX = parseFloat(boxMatch[3]);
-    boxMaxY = parseFloat(boxMatch[4]);
-  }
-
-  const artWidth = Math.max(100, round2(boxMaxX - boxMinX));
-  const artHeight = Math.max(100, round2(boxMaxY - boxMinY));
-
   const layers: VectorLayer[] = [];
   const layerMap = new Map<string, VectorLayer>();
   const ensureLayer = (name: string): string => {
@@ -257,42 +328,140 @@ function parsePdfOrAiDocument(
   };
 
   const defaultLayerId = ensureLayer('Layer 1');
+  const pdfObjects = parsePdfObjectsIndex(bytes, text);
 
-  // Extract all streams in the PDF/AI file
-  const streams: string[] = [];
-  const streamRegex = /<<([\s\S]*?)>>\s*stream\r?\n/g;
-  let match: RegExpExecArray | null;
-  while ((match = streamRegex.exec(text)) !== null) {
-    const dictStr = match[1];
-    const dataStart = match.index + match[0].length;
-    const endIdx = text.indexOf('endstream', dataStart);
-    if (endIdx === -1) continue;
-
-    // Skip non-drawing metadata streams like XMP XML or ICC profiles
-    if (/\/Subtype\s*\/XML|\/Type\s*\/Metadata/.test(dictStr)) continue;
-    if (/\/Filter\s*\/DCTDecode|\/Subtype\s*\/Image/.test(dictStr)) continue;
-
-    const rawSlice = bytes.subarray(dataStart, endIdx);
-    const decoded = decompressPdfStream(dictStr, rawSlice);
-    // Keep streams that look like PDF/AI content streams (contain drawing operators)
-    if (/\b(m|l|c|re|f|S|B|BT|cm|rg|RG|k|K)\b/.test(decoded) && !decoded.trimStart().startsWith('<?xpacket')) {
-      streams.push(decoded);
+  // Build /OCG object number -> layer name map
+  const ocgNameByObjNum = new Map<number, string>();
+  for (const [num, entry] of pdfObjects.entries()) {
+    if (/\/Type\s*\/OCG\b/.test(entry.dict)) {
+      const nm = entry.dict.match(/\/Name\s*\(([^)]+)\)/);
+      if (nm) ocgNameByObjNum.set(num, nm[1]);
     }
   }
 
+  // Collect structured /Type /Page definitions
+  const pageNodes: Array<{
+    box: [number, number, number, number];
+    streams: string[];
+    mcLayerMap: Map<string, string>;
+  }> = [];
+
+  for (const [, entry] of pdfObjects.entries()) {
+    if (!/\/Type\s*\/Page\b/.test(entry.dict) || /\/Type\s*\/Pages\b/.test(entry.dict)) continue;
+    const box = extractPdfBox(entry.dict) ?? extractPdfBox(text) ?? [0, 0, 800, 600];
+
+    // Map /Resources /Properties </MC0 38 0 R> -> OCG layer name
+    const mcLayerMap = new Map<string, string>();
+    const propMatch = entry.dict.match(/\/Properties\s*<<([\s\S]*?)>>/);
+    if (propMatch) {
+      const refRe = /\/([A-Za-z0-9_.-]+)\s+(\d+)\s+\d+\s+R/g;
+      let rm: RegExpExecArray | null;
+      while ((rm = refRe.exec(propMatch[1])) !== null) {
+        const ocgName = ocgNameByObjNum.get(parseInt(rm[2], 10));
+        if (ocgName) mcLayerMap.set(`/${rm[1]}`, ocgName);
+      }
+    }
+
+    const contentNums: number[] = [];
+    const arrMatch = entry.dict.match(/\/Contents\s*\[([^\]]+)\]/);
+    if (arrMatch) {
+      const rRe = /(\d+)\s+\d+\s+R/g;
+      let cm: RegExpExecArray | null;
+      while ((cm = rRe.exec(arrMatch[1])) !== null) contentNums.push(parseInt(cm[1], 10));
+    } else {
+      const singleMatch = entry.dict.match(/\/Contents\s+(\d+)\s+\d+\s+R/);
+      if (singleMatch) contentNums.push(parseInt(singleMatch[1], 10));
+    }
+
+    const pageStreams: string[] = [];
+    for (const cNum of contentNums) {
+      const st = pdfObjects.get(cNum)?.streamText;
+      if (st && /\b(m|l|c|re|f|S|B|BT|cm|rg|RG|k|K|scn|SCN|Do)\b/.test(st)) {
+        pageStreams.push(st);
+      }
+    }
+    pageNodes.push({ box, streams: pageStreams, mcLayerMap });
+  }
+
   const objects: VectorObject[] = [];
+  const artboards: ArtboardItem[] = [];
   const warnings: string[] = [];
 
-  for (const streamText of streams) {
-    const parsedObjs = interpretPdfContentStream(
-      streamText,
-      boxMinX,
-      boxMinY,
-      artHeight,
-      defaultLayerId,
-      ensureLayer
-    );
-    objects.push(...parsedObjs);
+  if (pageNodes.length > 0) {
+    const parsedPages = pageNodes.map((pg) => {
+      const [minX, minY, maxX, maxY] = pg.box;
+      const w = Math.max(10, round2(maxX - minX));
+      const h = Math.max(10, round2(maxY - minY));
+      const pageObjs: VectorObject[] = [];
+      for (const st of pg.streams) {
+        pageObjs.push(
+          ...interpretPdfContentStream(st, minX, minY, h, defaultLayerId, ensureLayer, pg.mcLayerMap)
+        );
+      }
+      return { w, h, pageObjs };
+    });
+
+    const nonEmptyPages = parsedPages.filter((p) => p.pageObjs.length > 0);
+    const activePages = nonEmptyPages.length > 0 ? nonEmptyPages : parsedPages.slice(0, 1);
+
+    let offsetX = 0;
+    activePages.forEach((pg, idx) => {
+      const abId = `ab_${idx + 1}`;
+      artboards.push({
+        id: abId,
+        name: `Artboard ${idx + 1}`,
+        x: round2(offsetX),
+        y: 0,
+        width: pg.w,
+        height: pg.h,
+        background: '#FFFFFF',
+      });
+      if (offsetX === 0) {
+        objects.push(...pg.pageObjs);
+      } else {
+        for (const o of pg.pageObjs) {
+          if (o.type === 'path') {
+            objects.push({
+              ...o,
+              points: o.points.map((pt) => ({ ...pt, x: round2(pt.x + offsetX) })),
+              holes: o.holes?.map((hl) => hl.map((pt) => ({ ...pt, x: round2(pt.x + offsetX) }))),
+            });
+          } else if (o.type === 'text' || o.type === 'rect' || o.type === 'image') {
+            objects.push({ ...o, x: round2(o.x + offsetX) });
+          } else {
+            objects.push(o);
+          }
+        }
+      }
+      offsetX += pg.w + 80;
+    });
+  } else {
+    // Fallback stream scan if no structured /Type /Page dictionary found
+    const globalBox = extractPdfBox(text) ?? [0, 0, 800, 600];
+    const [boxMinX, boxMinY, boxMaxX, boxMaxY] = globalBox;
+    const artWidth = Math.max(100, round2(boxMaxX - boxMinX));
+    const artHeight = Math.max(100, round2(boxMaxY - boxMinY));
+    artboards.push({
+      id: 'ab_1',
+      name: 'Artboard 1',
+      x: 0,
+      y: 0,
+      width: artWidth,
+      height: artHeight,
+      background: '#FFFFFF',
+    });
+
+    for (const [, entry] of pdfObjects.entries()) {
+      if (
+        entry.streamText &&
+        !/\/AIPrivateData|\/AIMetaData/.test(entry.dict) &&
+        /\b(m|l|c|re|f|S|B|BT|cm|rg|RG|k|K|scn|SCN)\b/.test(entry.streamText)
+      ) {
+        objects.push(
+          ...interpretPdfContentStream(entry.streamText, boxMinX, boxMinY, artHeight, defaultLayerId, ensureLayer)
+        );
+      }
+    }
   }
 
   // Fallback: if no PDF vector streams yielded objects, check if Illustrator private PS data exists
@@ -309,15 +478,26 @@ function parsePdfOrAiDocument(
     );
   }
 
+  const primaryAb = artboards[0] ?? {
+    id: 'ab_1',
+    name: 'Artboard 1',
+    x: 0,
+    y: 0,
+    width: 800,
+    height: 600,
+    background: '#FFFFFF',
+  };
+
   return {
     id: uid('doc'),
     title,
     artboard: {
-      name: 'Artboard 1',
-      width: artWidth,
-      height: artHeight,
+      name: primaryAb.name,
+      width: primaryAb.width,
+      height: primaryAb.height,
       background: '#FFFFFF',
     },
+    ...(artboards.length > 1 ? { artboards } : {}),
     layers,
     objects,
     sourceFormat,
@@ -421,11 +601,16 @@ function tokenizePdfStream(stream: string): string[] {
       i = j;
       continue;
     }
-    // Number or operator
+    // Number or operator (guard against unmatched ')', ']', '>' causing infinite loop)
     let j = i;
     while (j < n && !/[\s<>\[\]()/%]/.test(stream[j])) j++;
-    tokens.push(stream.slice(i, j));
-    i = j;
+    if (j === i) {
+      tokens.push(ch);
+      i++;
+    } else {
+      tokens.push(stream.slice(i, j));
+      i = j;
+    }
   }
 
   return tokens;
@@ -443,13 +628,42 @@ function unescapePdfString(tok: string): string {
   return tok;
 }
 
+function isPointInPolygonPts(px: number, py: number, pts: AnchorPoint[]): boolean {
+  let inside = false;
+  for (let i = 0, j = pts.length - 1; i < pts.length; j = i++) {
+    const xi = pts[i].x;
+    const yi = pts[i].y;
+    const xj = pts[j].x;
+    const yj = pts[j].y;
+    if (yi > py !== yj > py && px < ((xj - xi) * (py - yi)) / (yj - yi || 1e-9) + xi) {
+      inside = !inside;
+    }
+  }
+  return inside;
+}
+
+function getSubpathBox(pts: AnchorPoint[]) {
+  let minX = Infinity;
+  let minY = Infinity;
+  let maxX = -Infinity;
+  let maxY = -Infinity;
+  for (const p of pts) {
+    if (p.x < minX) minX = p.x;
+    if (p.y < minY) minY = p.y;
+    if (p.x > maxX) maxX = p.x;
+    if (p.y > maxY) maxY = p.y;
+  }
+  return { minX, minY, maxX, maxY, area: (maxX - minX) * (maxY - minY) };
+}
+
 function interpretPdfContentStream(
   stream: string,
   boxMinX: number,
   boxMinY: number,
   artHeight: number,
   defaultLayerId: string,
-  ensureLayer: (name: string) => string
+  ensureLayer: (name: string) => string,
+  mcLayerMap?: Map<string, string>
 ): VectorObject[] {
   const tokens = tokenizePdfStream(stream);
   const objects: VectorObject[] = [];
@@ -512,14 +726,53 @@ function interpretPdfContentStream(
 
   const paintPath = (doFill: boolean, doStroke: boolean) => {
     flushCurrSubpath();
-    for (let idx = 0; idx < subpaths.length; idx++) {
-      const sp = subpaths[idx];
-      if (sp.points.length < 2) continue;
+    const valid = subpaths.filter((sp) => sp.points.length >= 2);
+    if (valid.length === 0) {
+      subpaths = [];
+      return;
+    }
+
+    // Group interior subpaths as compound holes when painted together in one path
+    const boxes = valid.map((sp) => getSubpathBox(sp.points));
+    const holeParentIdx = new Array<number>(valid.length).fill(-1);
+    if (valid.length > 1) {
+      for (let i = 0; i < valid.length; i++) {
+        let bestParent = -1;
+        let bestArea = Infinity;
+        const probe = valid[i].points[0];
+        for (let j = 0; j < valid.length; j++) {
+          if (i === j) continue;
+          if (
+            boxes[j].area > boxes[i].area * 1.05 &&
+            boxes[i].minX >= boxes[j].minX - 1 &&
+            boxes[i].maxX <= boxes[j].maxX + 1 &&
+            boxes[i].minY >= boxes[j].minY - 1 &&
+            boxes[i].maxY <= boxes[j].maxY + 1 &&
+            isPointInPolygonPts(probe.x, probe.y, valid[j].points)
+          ) {
+            if (boxes[j].area < bestArea) {
+              bestArea = boxes[j].area;
+              bestParent = j;
+            }
+          }
+        }
+        holeParentIdx[i] = bestParent;
+      }
+    }
+
+    for (let idx = 0; idx < valid.length; idx++) {
+      if (holeParentIdx[idx] !== -1) continue;
+      const sp = valid[idx];
+      const holes = valid
+        .map((cand, cIdx) => (holeParentIdx[cIdx] === idx ? cand.points : null))
+        .filter((h): h is AnchorPoint[] => Boolean(h && h.length >= 2));
+
       const obj: VectorPath = {
         id: uid('ai_path'),
         type: 'path',
         name: `Path ${objects.length + 1}`,
         points: sp.points,
+        ...(holes.length > 0 ? { holes, fillRule: 'evenodd' as const } : {}),
         closed: sp.closed,
         fill: doFill ? state.fill : null,
         stroke: doStroke ? state.stroke ?? '#000000' : null,
@@ -627,6 +880,31 @@ function interpretPdfContentStream(
       case 'G': {
         const gray = popNum();
         state.stroke = rgb01ToHex(gray, gray, gray);
+        operandStack.length = 0;
+        break;
+      }
+      case 'sc':
+      case 'scn':
+      case 'SC':
+      case 'SCN': {
+        const isStroke = tok === 'SC' || tok === 'SCN';
+        const nums = operandStack
+          .filter((op) => /^[-+]?(?:\d*\.\d+|\d+\.?)$/.test(op))
+          .map((op) => parseFloat(op) || 0);
+        let resolvedHex: string | null = null;
+        if (nums.length >= 4) {
+          const [c, m, y, k] = nums.slice(-4);
+          resolvedHex = cmykToHex(c, m, y, k);
+        } else if (nums.length === 3) {
+          resolvedHex = rgb01ToHex(nums[0], nums[1], nums[2]);
+        } else if (nums.length === 1) {
+          const v = nums[0];
+          resolvedHex = rgb01ToHex(v, v, v);
+        }
+        if (resolvedHex) {
+          if (isStroke) state.stroke = resolvedHex;
+          else state.fill = resolvedHex;
+        }
         operandStack.length = 0;
         break;
       }
@@ -786,11 +1064,14 @@ function interpretPdfContentStream(
         break;
       }
       case 'BDC': {
-        // Check if Adobe Illustrator /OCG layer name is referenced in dict
+        // Check if Adobe Illustrator /OCG layer name is referenced in dict or /Properties map
         const props = operandStack[operandStack.length - 1] ?? '';
         const titleMatch = props.match(/\/Title\s*\(([^)]+)\)/);
         if (titleMatch) {
           state.layerId = ensureLayer(titleMatch[1]);
+        } else if (mcLayerMap && props.startsWith('/')) {
+          const mappedName = mcLayerMap.get(props);
+          if (mappedName) state.layerId = ensureLayer(mappedName);
         }
         operandStack.length = 0;
         break;

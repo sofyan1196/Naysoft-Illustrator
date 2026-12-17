@@ -1,6 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
+import { existsSync, readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
 import { zipSync, zlibSync } from 'fflate';
 import {
   alignObjects,
@@ -6695,5 +6697,237 @@ test('exportToAi emits unified single canvas enclosing multi-artboard/off-artboa
   const pdfBytes = exportToPdf(doc);
   const pdfText = new TextDecoder().decode(pdfBytes);
   assert.ok(pdfText.includes('/Count 2'), 'exportToPdf must keep /Count 2 for multi-artboard PDF');
+});
+
+test('exportToAi sniffs binary magic bytes for mislabeled PNG/JPEG/CMYK images and never emits invalid DCTDecode PNG streams', () => {
+  const crcTable = new Uint32Array(256);
+  for (let n = 0; n < 256; n++) {
+    let c = n;
+    for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
+    crcTable[n] = c >>> 0;
+  }
+  const crc32 = (arr: Uint8Array) => {
+    let c = 0xffffffff;
+    for (let i = 0; i < arr.length; i++) c = crcTable[(c ^ arr[i]) & 0xff] ^ (c >>> 8);
+    return (c ^ 0xffffffff) >>> 0;
+  };
+  const makePngChunk = (type: string, data: Uint8Array) => {
+    const out = new Uint8Array(12 + data.length);
+    const dv = new DataView(out.buffer);
+    dv.setUint32(0, data.length, false);
+    for (let i = 0; i < 4; i++) out[4 + i] = type.charCodeAt(i);
+    out.set(data, 8);
+    dv.setUint32(8 + data.length, crc32(out.subarray(4, 8 + data.length)), false);
+    return out;
+  };
+  const makeTestPng = (w: number, h: number, colorType: 2 | 6): Uint8Array => {
+    const ihdr = new Uint8Array(13);
+    const idv = new DataView(ihdr.buffer);
+    idv.setUint32(0, w, false);
+    idv.setUint32(4, h, false);
+    ihdr[8] = 8;
+    ihdr[9] = colorType;
+    const bpp = colorType === 6 ? 4 : 3;
+    const raw = new Uint8Array(h * (1 + w * bpp));
+    for (let y = 0; y < h; y++) {
+      const row = y * (1 + w * bpp);
+      raw[row] = 0;
+      for (let x = 0; x < w; x++) {
+        raw[row + 1 + x * bpp] = 175;
+        raw[row + 1 + x * bpp + 1] = 28;
+        raw[row + 1 + x * bpp + 2] = 54;
+        if (bpp === 4) raw[row + 1 + x * bpp + 3] = 210;
+      }
+    }
+    const sig = new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10]);
+    const c1 = makePngChunk('IHDR', ihdr);
+    const c2 = makePngChunk('IDAT', zlibSync(raw));
+    const c3 = makePngChunk('IEND', new Uint8Array(0));
+    const res = new Uint8Array(sig.length + c1.length + c2.length + c3.length);
+    res.set(sig, 0);
+    res.set(c1, sig.length);
+    res.set(c2, sig.length + c1.length);
+    res.set(c3, sig.length + c1.length + c2.length);
+    return res;
+  };
+  const makeMinimalJpeg = (w: number, h: number, components: 1 | 3 | 4): Uint8Array => {
+    // SOI + APP0 (valid 16-byte JFIF header) + SOF0 + SOS + EOI
+    return new Uint8Array([
+      0xff, 0xd8,
+      0xff, 0xe0, 0x00, 0x10, 0x4a, 0x46, 0x49, 0x46, 0x00, 0x01, 0x01, 0x00, 0x00, 0x01, 0x00, 0x01, 0x00, 0x00,
+      0xff, 0xc0, 0x00, 0x0b, 0x08, (h >> 8) & 0xff, h & 0xff, (w >> 8) & 0xff, w & 0xff, components, 0x01, 0x11, 0x00,
+      0xff, 0xda, 0x00, 0x08, 0x01, 0x01, 0x00, 0x00, 0x3f, 0x00,
+      0xff, 0xd9,
+    ]);
+  };
+
+  const toB64 = (bytes: Uint8Array) => Buffer.from(bytes).toString('base64');
+  // Cititex endpoints serve raw PNG bytes with MIME image/jpeg
+  const mislabeledPngHref = `data:image/jpeg;base64,${toB64(makeTestPng(4, 4, 2))}`;
+  const rgbaPngHref = `data:image/png;base64,${toB64(makeTestPng(4, 4, 6))}`;
+  const cmykJpegHref = `data:image/jpeg;base64,${toB64(makeMinimalJpeg(12, 8, 4))}`;
+  const grayJpegHref = `data:image/jpeg;base64,${toB64(makeMinimalJpeg(10, 6, 1))}`;
+
+  const doc = createStarterDocument();
+  doc.objects = [
+    {
+      id: 'img_cititex_png_as_jpg',
+      type: 'image',
+      name: 'Kaos Cyan',
+      x: 20,
+      y: 20,
+      width: 120,
+      height: 150,
+      href: mislabeledPngHref,
+      naturalWidth: 4,
+      naturalHeight: 4,
+      embedMode: 'embedded',
+      linkStatus: 'ok',
+      fill: null,
+      stroke: null,
+      strokeWidth: 0,
+      opacity: 1,
+      rotation: 0,
+      visible: true,
+      locked: false,
+      layerId: doc.layers[0].id,
+    },
+    {
+      id: 'img_rgba_png',
+      type: 'image',
+      name: 'Kaos Transparan',
+      x: 160,
+      y: 20,
+      width: 120,
+      height: 150,
+      href: rgbaPngHref,
+      naturalWidth: 4,
+      naturalHeight: 4,
+      embedMode: 'embedded',
+      linkStatus: 'ok',
+      fill: null,
+      stroke: null,
+      strokeWidth: 0,
+      opacity: 1,
+      rotation: 0,
+      visible: true,
+      locked: false,
+      layerId: doc.layers[0].id,
+    },
+    {
+      id: 'img_cmyk_jpg',
+      type: 'image',
+      name: 'CMYK Print Photo',
+      x: 300,
+      y: 20,
+      width: 120,
+      height: 80,
+      href: cmykJpegHref,
+      naturalWidth: 12,
+      naturalHeight: 8,
+      embedMode: 'embedded',
+      linkStatus: 'ok',
+      fill: null,
+      stroke: null,
+      strokeWidth: 0,
+      opacity: 1,
+      rotation: 0,
+      visible: true,
+      locked: false,
+      layerId: doc.layers[0].id,
+    },
+    {
+      id: 'img_gray_jpg',
+      type: 'image',
+      name: 'Gray Photo',
+      x: 440,
+      y: 20,
+      width: 100,
+      height: 60,
+      href: grayJpegHref,
+      naturalWidth: 10,
+      naturalHeight: 6,
+      embedMode: 'embedded',
+      linkStatus: 'ok',
+      fill: null,
+      stroke: null,
+      strokeWidth: 0,
+      opacity: 1,
+      rotation: 0,
+      visible: true,
+      locked: false,
+      layerId: doc.layers[0].id,
+    },
+  ];
+
+  const aiBytes = exportToAi(doc);
+  const aiText = new TextDecoder().decode(aiBytes);
+
+  // Every image should embed cleanly without fallback gray placeholder rect
+  assert.ok(!aiText.includes('0.93 0.95 0.98 rg'), 'No fallback gray placeholder box should be emitted for valid sniffed images');
+  assert.ok(aiText.includes('/Im1 Do') && aiText.includes('/Im2 Do') && aiText.includes('/Im3 Do') && aiText.includes('/Im4 Do'));
+
+  // PNG (even mislabeled as image/jpeg) must embed as FlateDecode RGB XObject, never DCTDecode
+  const flateCount = (aiText.match(/\/Filter \/FlateDecode/g) ?? []).length;
+  assert.ok(flateCount >= 3, `Expected FlateDecode streams for 2 PNGs + 1 SMask, got ${flateCount}`);
+  assert.ok(aiText.includes('/SMask '), 'RGBA PNG should attach a /SMask transparency stream');
+
+  // JPEG color spaces must match SOF component count (CMYK with inverted Decode array & Gray)
+  assert.ok(aiText.includes('/ColorSpace /DeviceCMYK /Decode [1 0 1 0 1 0 1 0]'));
+  assert.ok(aiText.includes('/ColorSpace /DeviceGray'));
+});
+
+test('parseVectorFile handles real Adobe Illustrator PDF/AI files with AIPrivateData, empty/TrimBox pages, scn CMYK colors, OCG layers, and compound holes', () => {
+  // 1. Synthetic Illustrator-style 2-page PDF: empty Page 1 + artwork Page 2 with TrimBox, /OCG, CMYK scn, compound O hole, and AIPrivateData blob with unmatched delimiters
+  const emptyStream = '/OC /MC0 BDC\nEMC\n';
+  const artStream = [
+    '/OC /MC0 BDC',
+    '/CS0 cs 0 0 0 1 scn',
+    '10 10 m 90 10 l 90 90 l 10 90 l h',
+    '30 30 m 70 30 l 70 70 l 30 70 l h',
+    'f*',
+    'EMC',
+  ].join('\n');
+  const privateBlob = '%%%AI8_BeginPrivateData\n<< (unmatched ) > ] >> ) ( broken tokens %!PS-Adobe\n';
+  const syntheticPdf = [
+    '%PDF-1.6',
+    '1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj',
+    '2 0 obj\n<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 >>\nendobj',
+    '3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 600 800] /Resources << /Properties << /MC0 7 0 R >> >> /Contents 5 0 R >>\nendobj',
+    '4 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 120 120] /TrimBox [10 10 110 110] /Resources << /Properties << /MC0 7 0 R >> >> /Contents 6 0 R >>\nendobj',
+    `5 0 obj\n<< /Length ${emptyStream.length} >>\nstream\n${emptyStream}\nendstream\nendobj`,
+    `6 0 obj\n<< /Length ${artStream.length} >>\nstream\n${artStream}\nendstream\nendobj`,
+    '7 0 obj\n<< /Type /OCG /Name (Desain Utama) >>\nendobj',
+    `8 0 obj\n<< /Length ${privateBlob.length} >>\nstream\n${privateBlob}\nendstream\nendobj`,
+    '%%EOF',
+  ].join('\n');
+
+  const parsedSyn = parseVectorFile(new TextEncoder().encode(syntheticPdf), 'illustrator_sample.ai');
+  assert.equal(parsedSyn.artboard.width, 100);
+  assert.equal(parsedSyn.artboard.height, 100);
+  assert.ok(parsedSyn.layers.some((l) => l.name === 'Desain Utama'), 'Should extract /OCG layer name');
+  assert.equal(parsedSyn.objects.length, 1, 'Outer contour and inner cutout should merge into 1 compound path with hole');
+  const compound = parsedSyn.objects[0];
+  assert.equal(compound.type, 'path');
+  assert.equal(compound.fill, '#000000');
+  if (compound.type === 'path') {
+    assert.equal(compound.fillRule, 'evenodd');
+    assert.equal(compound.holes?.length, 1);
+  }
+
+  // 2. Real Adobe Illustrator fixture est._gustian_8b7a1789.pdf when present in repository
+  const fixturePath = resolve(process.cwd(), 'public/assets/aistudio/est._gustian_8b7a1789.pdf');
+  if (existsSync(fixturePath)) {
+    const raw = readFileSync(fixturePath);
+    const parsedReal = parseVectorFile(raw.buffer.slice(raw.byteOffset, raw.byteOffset + raw.byteLength), 'est. gustian.ai');
+    assert.ok(Math.abs(parsedReal.artboard.width - 267.36) < 0.2);
+    assert.ok(Math.abs(parsedReal.artboard.height - 59.37) < 0.2);
+    assert.equal(parsedReal.objects.length, 8, 'EST. 2012 should parse cleanly as 8 glyph paths');
+    assert.ok(parsedReal.objects.every((o) => o.fill === '#000000'));
+    assert.ok(
+      parsedReal.objects.some((o) => o.type === 'path' && (o.holes?.length ?? 0) >= 1 && o.fillRule === 'evenodd'),
+      'Digit 0 in EST. 2012 must preserve its inner counter hole'
+    );
+  }
 });
 

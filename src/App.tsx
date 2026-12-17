@@ -4848,19 +4848,63 @@ export default function App() {
           const needsPdfImageNorm = format === 'ai' || format === 'pdf' || format === 'pdfx';
           let exportDoc = doc;
           if (needsPdfImageNorm && doc.objects.some((o) => o.type === 'image' && o.visible && o.href)) {
-            const isBaselinePngOrJpeg = (href: string): boolean => {
-              if (/^data:image\/jpe?g;base64,/i.test(href)) return true;
-              const pngMatch = href.match(/^data:image\/png;base64,(.{0,64})/i);
-              if (!pngMatch) return false;
+            const sanitizePdfImageHref = (href: string): { ok: boolean; normalizedHref: string } => {
+              const b64Match = href.match(/^data:([^;]+);base64,(.+)$/i);
+              if (!b64Match) return { ok: false, normalizedHref: href };
               try {
-                const rawHead = atob(pngMatch[1].replace(/\s+/g, '').slice(0, 44));
-                if (rawHead.length < 29) return false;
-                const bitDepth = rawHead.charCodeAt(24);
-                const interlace = rawHead.charCodeAt(28);
-                return bitDepth === 8 && interlace === 0;
+                const b64Body = b64Match[2].replace(/\s+/g, '');
+                const rawHead = atob(b64Body.slice(0, 64));
+                if (rawHead.length < 4) return { ok: false, normalizedHref: href };
+                const b0 = rawHead.charCodeAt(0);
+                const b1 = rawHead.charCodeAt(1);
+                const b2 = rawHead.charCodeAt(2);
+                const b3 = rawHead.charCodeAt(3);
+                // Actual PNG magic bytes (even if data URL wrongly claimed image/jpeg!)
+                if (b0 === 0x89 && b1 === 0x50 && b2 === 0x4e && b3 === 0x47 && rawHead.length >= 29) {
+                  const bitDepth = rawHead.charCodeAt(24);
+                  const interlace = rawHead.charCodeAt(28);
+                  if (bitDepth === 8 && interlace === 0) {
+                    return { ok: true, normalizedHref: `data:image/png;base64,${b64Body}` };
+                  }
+                  return { ok: false, normalizedHref: href };
+                }
+                // Actual JPEG magic bytes
+                if (b0 === 0xff && b1 === 0xd8 && b2 === 0xff) {
+                  const rawAll = atob(b64Body.slice(0, 4096));
+                  let pos = 2;
+                  while (pos + 9 < rawAll.length) {
+                    if (rawAll.charCodeAt(pos) !== 0xff) {
+                      pos++;
+                      continue;
+                    }
+                    const mk = rawAll.charCodeAt(pos + 1);
+                    if (mk === 0x00 || (mk >= 0xd0 && mk <= 0xd8)) {
+                      pos += 2;
+                      continue;
+                    }
+                    if (mk === 0xd9 || mk === 0xda) break;
+                    const len = (rawAll.charCodeAt(pos + 2) << 8) | rawAll.charCodeAt(pos + 3);
+                    if (len < 2) break;
+                    if (
+                      (mk >= 0xc0 && mk <= 0xc3) ||
+                      (mk >= 0xc5 && mk <= 0xc7) ||
+                      (mk >= 0xc9 && mk <= 0xcb) ||
+                      (mk >= 0xcd && mk <= 0xcf)
+                    ) {
+                      const comps = rawAll.charCodeAt(pos + 9);
+                      if (comps === 1 || comps === 3) {
+                        return { ok: true, normalizedHref: `data:image/jpeg;base64,${b64Body}` };
+                      }
+                      return { ok: false, normalizedHref: href };
+                    }
+                    pos += 2 + len;
+                  }
+                  return { ok: true, normalizedHref: `data:image/jpeg;base64,${b64Body}` };
+                }
               } catch {
-                return false;
+                return { ok: false, normalizedHref: href };
               }
+              return { ok: false, normalizedHref: href };
             };
             const toPngDataUrl = (href: string, targetW: number, targetH: number) =>
               new Promise<string>((resolve) => {
@@ -4894,7 +4938,15 @@ export default function App() {
             let changed = false;
             const nextObjects = await Promise.all(
               doc.objects.map(async (obj) => {
-                if (obj.type !== 'image' || !obj.visible || !obj.href || isBaselinePngOrJpeg(obj.href)) {
+                if (obj.type !== 'image' || !obj.visible || !obj.href) {
+                  return obj;
+                }
+                const check = sanitizePdfImageHref(obj.href);
+                if (check.ok) {
+                  if (check.normalizedHref !== obj.href) {
+                    changed = true;
+                    return { ...obj, href: check.normalizedHref };
+                  }
                   return obj;
                 }
                 let converted = cache.get(obj.href);

@@ -941,11 +941,18 @@ class PdfResourceCollector {
     if (!decoded) return null;
 
     if (decoded.mime === 'jpeg') {
-      const dims = parseJpegDimensions(decoded.bytes);
-      const w = dims?.width ?? Math.max(1, img.naturalWidth || Math.round(img.width));
-      const h = dims?.height ?? Math.max(1, img.naturalHeight || Math.round(img.height));
+      const info = parseJpegInfo(decoded.bytes);
+      const w = info?.width ?? Math.max(1, img.naturalWidth || Math.round(img.width));
+      const h = info?.height ?? Math.max(1, img.naturalHeight || Math.round(img.height));
+      const comps = info?.components ?? 3;
+      const colorSpaceClause =
+        comps === 1
+          ? '/ColorSpace /DeviceGray'
+          : comps === 4
+          ? '/ColorSpace /DeviceCMYK /Decode [1 0 1 0 1 0 1 0]'
+          : '/ColorSpace /DeviceRGB';
       const objNum = this.allocBinaryStream(
-        `<< /Type /XObject /Subtype /Image /Width ${w} /Height ${h} /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /DCTDecode /Length ${decoded.bytes.length} >>`,
+        `<< /Type /XObject /Subtype /Image /Width ${w} /Height ${h} ${colorSpaceClause} /BitsPerComponent 8 /Filter /DCTDecode /Length ${decoded.bytes.length} >>`,
         decoded.bytes
       );
       const name = `Im${this.images.size + 1}`;
@@ -992,25 +999,35 @@ function decodeBase64ToBytes(b64: string): Uint8Array | null {
 }
 
 function decodeImageDataUrl(href: string): { mime: 'png' | 'jpeg'; bytes: Uint8Array } | null {
-  const m = href.match(/^data:image\/(png|jpe?g);base64,(.+)$/i);
+  const m = href.match(/^data:image\/[^;]+;base64,(.+)$/i);
   if (!m) return null;
-  const bytes = decodeBase64ToBytes(m[2]);
+  const bytes = decodeBase64ToBytes(m[1]);
   if (!bytes || bytes.length < 8) return null;
-  return {
-    mime: m[1].toLowerCase() === 'png' ? 'png' : 'jpeg',
-    bytes,
-  };
+  // Sniff actual magic bytes instead of trusting data URL header (e.g. PNG served with image/jpeg Content-Type)
+  if (bytes[0] === 0x89 && bytes[1] === 0x50 && bytes[2] === 0x4e && bytes[3] === 0x47) {
+    return { mime: 'png', bytes };
+  }
+  if (bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) {
+    return { mime: 'jpeg', bytes };
+  }
+  return null;
 }
 
-function parseJpegDimensions(bytes: Uint8Array): { width: number; height: number } | null {
+function parseJpegInfo(
+  bytes: Uint8Array
+): { width: number; height: number; components: number; isProgressive: boolean } | null {
   if (bytes.length < 4 || bytes[0] !== 0xff || bytes[1] !== 0xd8) return null;
   let i = 2;
-  while (i + 8 < bytes.length) {
+  while (i + 9 < bytes.length) {
     if (bytes[i] !== 0xff) {
       i++;
       continue;
     }
     const marker = bytes[i + 1];
+    if (marker === 0x00 || (marker >= 0xd0 && marker <= 0xd8)) {
+      i += 2;
+      continue;
+    }
     if (marker === 0xd9 || marker === 0xda) break;
     const len = (bytes[i + 2] << 8) | bytes[i + 3];
     if (len < 2) break;
@@ -1022,7 +1039,10 @@ function parseJpegDimensions(bytes: Uint8Array): { width: number; height: number
     ) {
       const h = (bytes[i + 5] << 8) | bytes[i + 6];
       const w = (bytes[i + 7] << 8) | bytes[i + 8];
-      if (w > 0 && h > 0) return { width: w, height: h };
+      const components = bytes[i + 9] || 3;
+      if (w > 0 && h > 0) {
+        return { width: w, height: h, components, isProgressive: marker === 0xc2 || marker === 0xca };
+      }
     }
     i += 2 + len;
   }
