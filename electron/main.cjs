@@ -4,6 +4,7 @@ const https = require('node:https');
 const fs = require('node:fs');
 const path = require('node:path');
 const os = require('node:os');
+const { createCititexApiHandler } = require('./cititexProxy.cjs');
 
 // Windows 7 / legacy GPU stability & Windows taskbar identity
 if (process.platform === 'win32') {
@@ -522,26 +523,52 @@ async function performUpdateCheck() {
 function startStaticDistServer() {
   return new Promise((resolve, reject) => {
     const distDir = path.resolve(__dirname, '..', 'dist');
-    const srv = http.createServer((req, res) => {
-      const reqUrl = new URL(req.url || '/', 'http://127.0.0.1');
-      const pathname = decodeURIComponent(reqUrl.pathname);
+    const handleCititexApiRequest = createCititexApiHandler();
+    const srv = http.createServer(async (req, res) => {
+      try {
+        const reqUrl = new URL(req.url || '/', 'http://127.0.0.1');
+        const pathname = decodeURIComponent(reqUrl.pathname);
 
-      if (pathname === '/api/health') {
-        res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
-        res.end(
-          JSON.stringify({
-            ok: true,
-            desktop: true,
-            service: 'NAYSOFT VECTA Desktop',
-            version: app.getVersion(),
-            aiConfigured: Boolean((process.env.GEMINI_API_KEY || '').trim()),
-            timestamp: Date.now(),
-          })
-        );
-        return;
-      }
+        if (pathname === '/api/health') {
+          res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
+          res.end(
+            JSON.stringify({
+              ok: true,
+              desktop: true,
+              service: 'NAYSOFT VECTA Desktop',
+              version: app.getVersion(),
+              aiConfigured: Boolean((process.env.GEMINI_API_KEY || '').trim()),
+              timestamp: Date.now(),
+            })
+          );
+          return;
+        }
 
-      const relPath = pathname === '/' ? 'index.html' : pathname.replace(/^\/+/, '');
+        if (pathname === '/api/version') {
+          res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
+          res.end(
+            JSON.stringify({
+              name: app.getName(),
+              version: app.getVersion(),
+              desktop: true,
+              timestamp: Date.now(),
+            })
+          );
+          return;
+        }
+
+        if (pathname.startsWith('/api/cititex/')) {
+          const handled = await handleCititexApiRequest(req, res, reqUrl);
+          if (handled) return;
+        }
+
+        if (pathname.startsWith('/api/')) {
+          res.writeHead(404, { 'Content-Type': 'application/json; charset=utf-8' });
+          res.end(JSON.stringify({ ok: false, error: `Endpoint ${pathname} tidak tersedia pada mode desktop.` }));
+          return;
+        }
+
+        const relPath = pathname === '/' ? 'index.html' : pathname.replace(/^\/+/, '');
       let filePath = path.resolve(distDir, relPath);
       if (!filePath.startsWith(distDir + path.sep) && filePath !== path.join(distDir, 'index.html')) {
         filePath = path.join(distDir, 'index.html');
@@ -566,6 +593,14 @@ function startStaticDistServer() {
         });
         res.end(content);
       });
+      } catch (err) {
+        if (!res.headersSent) {
+          res.writeHead(500, { 'Content-Type': 'application/json; charset=utf-8' });
+          res.end(JSON.stringify({ ok: false, error: err instanceof Error ? err.message : 'Internal desktop server error' }));
+        } else {
+          res.end();
+        }
+      }
     });
 
     srv.on('error', () => {

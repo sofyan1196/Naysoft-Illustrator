@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  AlertTriangle,
   Check,
   ClipboardCopy,
   Download,
@@ -235,6 +236,55 @@ function buildArtworkBundleForSlot(
   };
 }
 
+async function safeParseJsonResponse<T>(res: Response): Promise<T | null> {
+  const ct = (res.headers.get('content-type') || '').toLowerCase();
+  if (!ct.includes('application/json')) return null;
+  try {
+    return (await res.json()) as T;
+  } catch {
+    return null;
+  }
+}
+
+const CititexRemoteThumb: React.FC<{
+  src: string;
+  alt: string;
+  colorName: string;
+  className?: string;
+  iconClassName?: string;
+  lazy?: boolean;
+}> = ({ src, alt, colorName, className = 'w-9 h-10', iconClassName = 'w-4 h-4', lazy = false }) => {
+  const [failedSrc, setFailedSrc] = useState<string | null>(null);
+  const hasError = failedSrc === src;
+  const swatchHex = getCititexColorHex(colorName);
+  const isLight = isLightGarmentColorName(colorName);
+
+  if (hasError) {
+    return (
+      <div
+        title={alt}
+        className={`${className} rounded border border-[#32353D] flex items-center justify-center shrink-0`}
+        style={{ backgroundColor: isLight ? '#E5E7EB' : '#1F232B' }}
+      >
+        <Shirt
+          className={iconClassName}
+          style={{ color: isLight ? '#374151' : swatchHex === '#18181B' ? '#9CA3AF' : swatchHex }}
+        />
+      </div>
+    );
+  }
+
+  return (
+    <img
+      src={src}
+      alt={alt}
+      loading={lazy ? 'lazy' : undefined}
+      onError={() => setFailedSrc(src)}
+      className={`${className} rounded object-cover bg-[#E5E7EB] border border-[#32353D] shrink-0`}
+    />
+  );
+};
+
 export const CititexMockupModal: React.FC<CititexMockupModalProps> = ({
   isOpen,
   onClose,
@@ -302,7 +352,12 @@ export const CititexMockupModal: React.FC<CititexMockupModalProps> = ({
   const [slots, setSlots] = useState<CititexOrderSlot[]>(() => [createInitialSlot()]);
   const [activeSlotId, setActiveSlotId] = useState<string>('');
 
-  const [statusFeedback, setStatusFeedback] = useState<string | null>(null);
+  const [statusFeedback, setStatusFeedbackState] = useState<string | null>(null);
+  const [statusTone, setStatusTone] = useState<'success' | 'error'>('success');
+  const setStatusFeedback = useCallback((msg: string | null, tone: 'success' | 'error' = 'success') => {
+    setStatusFeedbackState(msg);
+    setStatusTone(tone);
+  }, []);
   const [isExporting, setIsExporting] = useState<boolean>(false);
   const [isLoadingFolder, setIsLoadingFolder] = useState<boolean>(false);
   const [dragState, setDragState] = useState<{
@@ -412,8 +467,8 @@ export const CititexMockupModal: React.FC<CititexMockupModalProps> = ({
     let cancelled = false;
     setWebCatalogStatus('loading');
     fetch('/api/cititex/catalog')
-      .then((res) => res.json())
-      .then((data: { ok?: boolean; source?: string; products?: CititexWebProduct[] }) => {
+      .then((res) => safeParseJsonResponse<{ ok?: boolean; source?: string; products?: CititexWebProduct[] }>(res))
+      .then((data) => {
         if (cancelled) return;
         if (data?.ok && Array.isArray(data.products) && data.products.length > 0) {
           setWebProducts(data.products);
@@ -472,8 +527,8 @@ export const CititexMockupModal: React.FC<CititexMockupModalProps> = ({
     fetch(
       `/api/cititex/product/${selectedWebProduct.id}/probe?color=${encodeURIComponent(selectedWebColor)}`
     )
-      .then((res) => res.json())
-      .then((data: { ok?: boolean; availableSides?: CititexWebSideKey[] }) => {
+      .then((res) => safeParseJsonResponse<{ ok?: boolean; availableSides?: CititexWebSideKey[] }>(res))
+      .then((data) => {
         if (cancelled) return;
         if (data?.ok && Array.isArray(data.availableSides) && data.availableSides.length > 0) {
           setProbedSidesByKey((prev) => ({
@@ -892,7 +947,7 @@ export const CititexMockupModal: React.FC<CititexMockupModalProps> = ({
         : null;
 
       if (!targetUrl) {
-        setStatusFeedback('URL mockup tidak valid (harus URL gambar resmi https://cititex.com).');
+        setStatusFeedback('URL mockup tidak valid (harus URL gambar resmi https://cititex.com).', 'error');
         return null;
       }
 
@@ -915,14 +970,17 @@ export const CititexMockupModal: React.FC<CititexMockupModalProps> = ({
       }
 
       const res = await fetch(`/api/cititex/image?url=${encodeURIComponent(targetUrl)}`);
-      const payload = (await res.json()) as {
+      const payload = await safeParseJsonResponse<{
         ok?: boolean;
         dataUrl?: string;
         sourceUrl?: string;
         error?: string;
-      };
-      if (!res.ok || !payload.ok || !payload.dataUrl) {
-        setStatusFeedback(payload.error || 'Gagal mengambil gambar mockup dari web Cititex.');
+      }>(res);
+      if (!res.ok || !payload || !payload.ok || !payload.dataUrl) {
+        setStatusFeedback(
+          payload?.error || `Gagal mengambil gambar mockup dari web Cititex (HTTP ${res.status}).`,
+          'error'
+        );
         return null;
       }
 
@@ -1012,8 +1070,9 @@ export const CititexMockupModal: React.FC<CititexMockupModalProps> = ({
           `${importedTemplates.length} sisi (${selectedWebProduct.shortCode} ${selectedWebColor}) berhasil diimpor ke pustaka!`
         );
       }
-    } catch {
-      setStatusFeedback('Terjadi gangguan saat mengunduh mockup dari web Cititex.');
+    } catch (err) {
+      const detail = err instanceof Error && err.message ? `: ${err.message}` : '';
+      setStatusFeedback(`Terjadi gangguan saat mengunduh mockup dari web Cititex${detail}.`, 'error');
     } finally {
       setIsImportingWebMockup(false);
     }
@@ -1953,12 +2012,14 @@ export const CititexMockupModal: React.FC<CititexMockupModalProps> = ({
                 {selectedWebProduct && (
                   <div className="p-2.5 rounded-lg bg-[#1A1C22] border border-[#FF9A00]/40 space-y-2">
                     <div className="flex items-start gap-2">
-                      <img
+                      <CititexRemoteThumb
                         src={`/api/cititex/image?format=raw&productId=${selectedWebProduct.id}&color=${encodeURIComponent(
                           selectedWebColor
                         )}&side=${selectedWebSide}`}
                         alt={`${selectedWebProduct.shortCode} ${selectedWebColor}`}
-                        className="w-14 h-16 rounded object-cover bg-[#E5E7EB] border border-[#32353D] shrink-0"
+                        colorName={selectedWebColor}
+                        className="w-14 h-16"
+                        iconClassName="w-6 h-6"
                       />
                       <div className="min-w-0 flex-1">
                         <div className="text-xs font-semibold text-white leading-tight">
@@ -2103,13 +2164,15 @@ export const CititexMockupModal: React.FC<CititexMockupModalProps> = ({
                             : 'bg-[#1D1F25] border-[#2A2D34] hover:border-[#414552]'
                         }`}
                       >
-                        <img
+                        <CititexRemoteThumb
                           src={`/api/cititex/image?format=raw&productId=${prod.id}&color=${encodeURIComponent(
                             thumbColor
                           )}&side=front&variant=thumb`}
                           alt={prod.shortCode}
-                          loading="lazy"
-                          className="w-9 h-10 rounded object-cover bg-[#E5E7EB] border border-[#32353D] shrink-0"
+                          colorName={thumbColor}
+                          lazy
+                          className="w-9 h-10"
+                          iconClassName="w-4 h-4"
                         />
                         <div className="min-w-0 flex-1">
                           <div className="text-[11px] font-medium text-white truncate">{prod.name}</div>
@@ -2754,8 +2817,16 @@ export const CititexMockupModal: React.FC<CititexMockupModalProps> = ({
         <div className="px-5 py-2.5 border-t border-[#32353D] bg-[#232429] flex flex-wrap items-center justify-between gap-2 shrink-0">
           <div className="text-xs text-[#9CA3AF] flex items-center gap-2 min-w-0">
             {statusFeedback ? (
-              <span className="text-[#34D399] flex items-center gap-1.5 truncate">
-                <Check className="w-3.5 h-3.5 shrink-0" />
+              <span
+                className={`flex items-center gap-1.5 truncate ${
+                  statusTone === 'error' ? 'text-[#F87171]' : 'text-[#34D399]'
+                }`}
+              >
+                {statusTone === 'error' ? (
+                  <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+                ) : (
+                  <Check className="w-3.5 h-3.5 shrink-0" />
+                )}
                 <span className="truncate">{statusFeedback}</span>
               </span>
             ) : (

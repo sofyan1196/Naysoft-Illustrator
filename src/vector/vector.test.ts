@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { createRequire } from 'node:module';
 import { zipSync, zlibSync } from 'fflate';
 import {
   alignObjects,
@@ -5841,5 +5842,118 @@ test('Closed-circle Type on Path centers top/bottom/side presets symmetrically w
   const leftMid = leftRes.glyphs[Math.floor(leftRes.glyphs.length / 2)];
   assert.ok(leftMid.x < cx - r * 0.8 && Math.abs(leftMid.angleDeg + 90) < 15);
 });
+
+test('Electron desktop cititexProxy: enforces SSRF protection and handles catalog, probe, and image proxy routes', async () => {
+  const req = createRequire(import.meta.url);
+  const cititexProxy = req('../../electron/cititexProxy.cjs');
+
+  assert.equal(
+    cititexProxy.isAllowedCititexAssetUrl('https://cititex.com/master/api/v1/uploads/category/album/front/99-White.jpg'),
+    true
+  );
+  assert.equal(
+    cititexProxy.isAllowedCititexAssetUrl('https://cititex.com/master/api/v1/uploads/../../etc/passwd'),
+    false
+  );
+  assert.equal(
+    cititexProxy.isAllowedCititexAssetUrl('http://cititex.com/master/api/v1/uploads/category/album/front/99-White.jpg'),
+    false
+  );
+  assert.equal(cititexProxy.isAllowedCititexAssetUrl('https://evil.example/99-White.jpg'), false);
+  assert.equal(cititexProxy.isAllowedCititexAssetUrl('http://127.0.0.1:8080/secret'), false);
+
+  assert.equal(
+    cititexProxy.normalizeCititexImageRequestUrl(
+      'https://cititex.com/_next/image?url=%2Fmaster%2Fapi%2Fv1%2Fuploads%2Fcategory%2Falbum%2Ffront%2F99-Black.jpg&w=828&q=75'
+    ),
+    'https://cititex.com/master/api/v1/uploads/category/album/front/99-Black.jpg'
+  );
+  assert.equal(
+    cititexProxy.normalizeCititexImageRequestUrl('https://cititex.com/_next/image?url=https://evil.example/a.jpg'),
+    null
+  );
+
+  const fakePng = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 1]);
+  const fakeSitemap = `<?xml version="1.0" encoding="UTF-8"?>
+    <urlset>
+      <url><loc>https://cititex.com/id/product/new-states-apparel-premium-cotton-t-shirt-7200-99?color=Aqua+Sky</loc></url>
+      <url><loc>https://cititex.com/id/product/gildan-softstyle-63000-201?color=Heather+Navy</loc></url>
+    </urlset>`;
+
+  const handler = cititexProxy.createCititexApiHandler({
+    async httpsRequest(url: string, opts: { method?: string }) {
+      if (url === 'https://cititex.com/sitemap.xml') {
+        return { status: 200, headers: { 'content-type': 'text/xml' }, body: Buffer.from(fakeSitemap, 'utf-8') };
+      }
+      if (opts.method === 'HEAD') {
+        const ok = url.includes('/front/') || url.includes('/back/');
+        return {
+          status: ok ? 200 : 404,
+          headers: ok ? { 'content-type': 'image/jpeg' } : {},
+          body: Buffer.alloc(0),
+        };
+      }
+      if (url.includes('non-image')) {
+        return { status: 200, headers: { 'content-type': 'text/html' }, body: Buffer.from('<html/>') };
+      }
+      return { status: 200, headers: { 'content-type': 'image/png' }, body: fakePng };
+    },
+  });
+
+  function makeMockRes() {
+    return {
+      status: 0,
+      headers: {} as Record<string, string>,
+      body: Buffer.alloc(0) as Buffer,
+      writeHead(code: number, hdrs: Record<string, string>) {
+        this.status = code;
+        this.headers = hdrs;
+      },
+      end(chunk?: Buffer | string) {
+        if (chunk !== undefined) {
+          this.body = Buffer.isBuffer(chunk) ? chunk : Buffer.from(String(chunk), 'utf-8');
+        }
+      },
+    };
+  }
+
+  // 1) Catalog endpoint returns live merged products
+  const catRes = makeMockRes();
+  const catHandled = await handler({}, catRes, new URL('http://127.0.0.1/api/cititex/catalog'));
+  assert.equal(catHandled, true);
+  assert.equal(catRes.status, 200);
+  const catJson = JSON.parse(catRes.body.toString('utf-8'));
+  assert.equal(catJson.ok, true);
+  assert.equal(catJson.source, 'live');
+  assert.ok(catJson.products.some((p: { id: number }) => p.id === 201));
+
+  // 2) Probe endpoint detects available sides cleanly
+  const probeRes = makeMockRes();
+  await handler({}, probeRes, new URL('http://127.0.0.1/api/cititex/product/99/probe?color=White'));
+  assert.equal(probeRes.status, 200);
+  const probeJson = JSON.parse(probeRes.body.toString('utf-8'));
+  assert.deepEqual(probeJson.availableSides, ['front', 'back']);
+
+  // 3) Image JSON & raw binary responses work cleanly
+  const imgJsonRes = makeMockRes();
+  await handler({}, imgJsonRes, new URL('http://127.0.0.1/api/cititex/image?productId=99&color=White&side=front'));
+  assert.equal(imgJsonRes.status, 200);
+  const imgJson = JSON.parse(imgJsonRes.body.toString('utf-8'));
+  assert.equal(imgJson.ok, true);
+  assert.equal(imgJson.mimeType, 'image/png');
+  assert.ok(imgJson.dataUrl.startsWith('data:image/png;base64,'));
+
+  const imgRawRes = makeMockRes();
+  await handler({}, imgRawRes, new URL('http://127.0.0.1/api/cititex/image?format=raw&productId=99&color=White&side=front&variant=thumb'));
+  assert.equal(imgRawRes.status, 200);
+  assert.equal(imgRawRes.headers['Content-Type'], 'image/png');
+  assert.deepEqual(imgRawRes.body, fakePng);
+
+  // 4) SSRF non-cititex URL rejected with HTTP 400
+  const ssrfRes = makeMockRes();
+  await handler({}, ssrfRes, new URL('http://127.0.0.1/api/cititex/image?url=https%3A%2F%2Fevil.example%2Ftest.jpg'));
+  assert.equal(ssrfRes.status, 400);
+});
+
 
 

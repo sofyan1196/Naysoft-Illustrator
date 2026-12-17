@@ -482,6 +482,7 @@ async function startServer(): Promise<void> {
         signal: AbortSignal.timeout(10000),
         headers: {
           'User-Agent': 'NAYSOFT-VECTA-MockupFetcher/1.0',
+          Referer: 'https://cititex.com/',
           Accept: 'image/webp,image/png,image/jpeg,image/*;q=0.8',
         },
       });
