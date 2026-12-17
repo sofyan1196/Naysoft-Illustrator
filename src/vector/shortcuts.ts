@@ -122,6 +122,7 @@ export type ShortcutActionId =
   | 'cmd_object_showAll'
   | 'cmd_object_join'
   | 'cmd_object_average'
+  | 'cmd_object_offsetPath'
   | 'cmd_object_blendMake'
   | 'cmd_object_clipMask'
   | 'cmd_object_releaseClipMask'
@@ -318,6 +319,7 @@ export const DEFAULT_SHORTCUTS: ShortcutEntry[] = [
   { id: 'cmd_object_showAll', label: 'Object > Hide > Show All', combo: 'Alt+Ctrl+3', scope: 'menu', category: 'Object' },
   { id: 'cmd_object_join', label: 'Object > Path > Join', combo: 'Ctrl+J', scope: 'menu', category: 'Object' },
   { id: 'cmd_object_average', label: 'Object > Path > Average...', combo: 'Alt+Ctrl+J', scope: 'menu', category: 'Object' },
+  { id: 'cmd_object_offsetPath', label: 'Object > Path > Offset Path...', combo: 'Shift+Ctrl+Q', scope: 'menu', category: 'Object' },
   { id: 'cmd_object_blendMake', label: 'Object > Blend > Make', combo: 'Alt+Ctrl+B', scope: 'menu', category: 'Object' },
   { id: 'cmd_object_clipMask', label: 'Object > Clipping Mask > Make', combo: 'Ctrl+7', scope: 'menu', category: 'Object' },
   { id: 'cmd_object_releaseClipMask', label: 'Object > Clipping Mask > Release', combo: 'Alt+Ctrl+7', scope: 'menu', category: 'Object' },

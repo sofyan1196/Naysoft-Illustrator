@@ -5,6 +5,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const os = require('node:os');
 const { createCititexApiHandler } = require('./cititexProxy.cjs');
+const { createFontApiHandler } = require('./fontProxy.cjs');
 
 // Windows 7 / legacy GPU stability & Windows taskbar identity
 if (process.platform === 'win32') {
@@ -524,6 +525,7 @@ function startStaticDistServer() {
   return new Promise((resolve, reject) => {
     const distDir = path.resolve(__dirname, '..', 'dist');
     const handleCititexApiRequest = createCititexApiHandler();
+    const handleFontApiRequest = createFontApiHandler();
     const srv = http.createServer(async (req, res) => {
       try {
         const reqUrl = new URL(req.url || '/', 'http://127.0.0.1');
@@ -559,6 +561,11 @@ function startStaticDistServer() {
 
         if (pathname.startsWith('/api/cititex/')) {
           const handled = await handleCititexApiRequest(req, res, reqUrl);
+          if (handled) return;
+        }
+
+        if (pathname === '/api/fonts/ttf') {
+          const handled = await handleFontApiRequest(req, res, reqUrl);
           if (handled) return;
         }
 

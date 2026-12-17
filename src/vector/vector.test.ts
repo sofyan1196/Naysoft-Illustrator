@@ -6,6 +6,7 @@ import {
   alignObjects,
   arrangeObjects,
   cmykToHex,
+  computeWheelViewportUpdate,
   convertObjectToPath,
   createOffsetPath,
   createOffsetPaths,
@@ -22,6 +23,7 @@ import {
   reversePathDirection,
   rotateObjectAroundPivot,
   rotateObjectsAroundPivot,
+  scaleObjectToBounds,
   simplifyPath,
   splitPathAtSegment,
   svgPathToSubpaths,
@@ -39,6 +41,7 @@ import {
   findObjectsMatchingStyle,
   findObjectsIntersectingPolygon,
 } from './geometry';
+import opentype from 'opentype.js';
 import {
   expandAppearance,
   eraseWithBrushStroke,
@@ -75,7 +78,9 @@ import {
   paintLivePaintFace,
 } from './livePaint';
 import {
+  WARP_PRESETS,
   applyEnvelopeToObject,
+  applyEnvelopeWarpToObjects,
   applyLiquifyBrushStep,
   applyQuadTransform,
   boxToQuad,
@@ -83,6 +88,7 @@ import {
   createDefaultEnvelopeMeshPoints,
   expandEnvelopeObject,
   releaseEnvelopeObject,
+  releaseEnvelopeObjects,
 } from './distortion';
 import {
   addMeshCol,
@@ -135,7 +141,7 @@ import {
   reverseGradientStops,
   toggleFloatingPanelState,
 } from './windowPanels';
-import { computeEffectiveDpi, traceRasterBufferToPaths } from './imageTrace';
+import { IMAGE_TRACE_PRESETS, computeEffectiveDpi, traceRasterBufferToPaths } from './imageTrace';
 import { buildDocumentAssetManifest, migrateVectorDocument, serializeProjectDocument } from './documentSerializer';
 import {
   SpatialQuadtree,
@@ -166,11 +172,14 @@ import {
   countTextMatches,
   createTextOnPathFromObject,
   findAndReplaceInObjects,
+  getRegisteredOpenTypeFontEntry,
   getThreadedTextDisplayText,
   hitTestTextCharIndex,
   isTypeTool,
+  measureStringAdvance,
   mergeFontLibraries,
   parseFontBufferInfo,
+  registerOpenTypeFontFromBase64,
   wrapAreaTextLines,
 } from './typography';
 import {
@@ -5954,6 +5963,509 @@ test('Electron desktop cititexProxy: enforces SSRF protection and handles catalo
   await handler({}, ssrfRes, new URL('http://127.0.0.1/api/cititex/image?url=https%3A%2F%2Fevil.example%2Ftest.jpg'));
   assert.equal(ssrfRes.status, 400);
 });
+
+test('Text Expand Size Parity: fallback outlines keep realistic cap-height (~0.727*fontSize), OpenType fonts keep exact metrics, and Google font proxy enforces SSRF & caching', async () => {
+  // 1) Fallback outlines on an unregistered font must draw caps at ~0.727 * fontSize (not 1.0 * fontSize)
+  const fallbackTxt: VectorText = {
+    id: 'txt_expand_fallback',
+    type: 'text',
+    typeMode: 'point',
+    name: 'Fallback Caps',
+    x: 100,
+    y: 200,
+    text: 'NUSANTARA VECTOR',
+    fontSize: 30,
+    fontFamily: 'Unregistered Test Sans',
+    fontWeight: '400',
+    fontStyle: 'normal',
+    letterSpacing: 0,
+    lineHeight: 1.25,
+    textAlign: 'left',
+    fill: '#111827',
+    stroke: null,
+    strokeWidth: 0,
+    opacity: 1,
+    rotation: 0,
+    visible: true,
+    locked: false,
+    layerId: 'l1',
+  };
+  const fallbackOutlines = convertTextToOutlines(fallbackTxt);
+  assert.ok(fallbackOutlines.length >= 14);
+  let minY = Infinity;
+  let maxY = -Infinity;
+  let minX = Infinity;
+  let maxX = -Infinity;
+  for (const p of fallbackOutlines) {
+    const b = getObjectBounds(p);
+    minY = Math.min(minY, b.y);
+    maxY = Math.max(maxY, b.y + b.height);
+    minX = Math.min(minX, b.x);
+    maxX = Math.max(maxX, b.x + b.width);
+  }
+  const fallbackH = maxY - minY;
+  const fallbackW = maxX - minX;
+  const preBounds = getObjectBounds(fallbackTxt);
+  assert.ok(
+    fallbackH >= 20 && fallbackH <= 23.5,
+    `Fallback 30pt cap-height should be ~21.8px instead of inflating to 30px (got ${fallbackH})`
+  );
+  assert.ok(
+    Math.abs(fallbackW - preBounds.width) < 12,
+    `Expanded fallback width (${fallbackW}) should closely match pre-expand measured width (${preBounds.width})`
+  );
+
+  // 2) Real synthetic OpenType bold+italic font variant should NOT double-widen (1.05x) or double-slant (-0.2)
+  const makeGlyphPath = (w: number, h: number) => {
+    const p = new opentype.Path();
+    p.moveTo(40, 0);
+    p.lineTo(w, 0);
+    p.lineTo(w, h);
+    p.lineTo(40, h);
+    p.close();
+    return p;
+  };
+  const notdef = new opentype.Glyph({ name: '.notdef', unicode: 0, advanceWidth: 500, path: makeGlyphPath(300, 720) });
+  const glyphA = new opentype.Glyph({ name: 'A', unicode: 65, advanceWidth: 680, path: makeGlyphPath(640, 720) });
+  const glyphB = new opentype.Glyph({ name: 'B', unicode: 66, advanceWidth: 660, path: makeGlyphPath(620, 720) });
+  const boldItalicFont = new opentype.Font({
+    familyName: 'ExactVariantSans',
+    styleName: 'Bold Italic',
+    unitsPerEm: 1000,
+    ascender: 800,
+    descender: -200,
+    glyphs: [notdef, glyphA, glyphB],
+  });
+  // Ensure OS/2 table reflects Bold (700) + Italic (bit 0)
+  (boldItalicFont.tables as unknown as { os2: { usWeightClass: number; fsSelection: number } }).os2 = {
+    usWeightClass: 700,
+    fsSelection: 1,
+  };
+  const b64 = Buffer.from(boldItalicFont.toArrayBuffer()).toString('base64');
+  const parsedFont = registerOpenTypeFontFromBase64('ExactVariantSans', b64, '700', 'italic');
+  assert.ok(parsedFont);
+  const entry = getRegisteredOpenTypeFontEntry('ExactVariantSans', '700', 'italic');
+  assert.equal(entry?.weight, 700);
+  assert.equal(entry?.style, 'italic');
+  assert.equal(entry?.exactStyle, true);
+
+  const otText: VectorText = {
+    ...fallbackTxt,
+    fontFamily: 'ExactVariantSans',
+    fontWeight: '700',
+    fontStyle: 'italic',
+    text: 'AB',
+    fontSize: 40,
+  };
+  // Expected width: A(680*0.04 = 27.2) + B glyph right edge (620*0.04 = 24.8) minus left margin(40*0.04 = 1.6) = 50.4 (no 1.05x widening and no -0.2 skew)
+  const otOutlines = convertTextToOutlines(otText);
+  assert.equal(otOutlines.length, 2);
+  const otBox0 = getObjectBounds(otOutlines[0]);
+  const otBox1 = getObjectBounds(otOutlines[1]);
+  assert.ok(Math.abs(otBox0.height - 28.8) < 0.8, `Expected exact 720/1000*40 = 28.8px height, got ${otBox0.height}`);
+  assert.ok(Math.abs(otBox1.x - (100 + 27.2 + 1.6)) < 1.0, `Expected un-widened Bold advance placement (got ${otBox1.x})`);
+  assert.ok(Math.abs(measureStringAdvance('A', otText) - 27.2) < 0.5);
+
+  // Center-aligned Point Type scaling preserves center anchor
+  const centeredText: VectorText = {
+    ...fallbackTxt,
+    x: 200,
+    y: 100,
+    textAlign: 'center',
+    fontSize: 20,
+    text: 'TEST',
+  };
+  const oldCenterBox = getObjectBounds(centeredText);
+  const scaledCenter = scaleObjectToBounds(centeredText, {
+    x: oldCenterBox.x,
+    y: oldCenterBox.y,
+    width: oldCenterBox.width * 2,
+    height: oldCenterBox.height * 2,
+  }) as VectorText;
+  assert.equal(scaledCenter.fontSize, 40);
+  assert.ok(Math.abs(scaledCenter.x - (oldCenterBox.x + oldCenterBox.width)) < 1);
+
+  // 3) electron/fontProxy.cjs tests (CSS parser, sanitizer, SSRF guard & cache)
+  const require = createRequire(import.meta.url);
+  const fontProxy = require('../../electron/fontProxy.cjs');
+  assert.equal(fontProxy.sanitizeFontFamilyName('  Plus Jakarta Sans  '), 'Plus Jakarta Sans');
+  assert.equal(fontProxy.sanitizeFontFamilyName('Plus Jakarta Sans!@#'), null);
+  const cssSample = `
+@font-face {
+  font-family: 'Plus Jakarta Sans';
+  font-style: italic;
+  font-weight: 400;
+  src: url(https://fonts.gstatic.com/s/plusjakartasans/v8/italic400.ttf) format('truetype');
+}
+@font-face {
+  font-family: 'Plus Jakarta Sans';
+  font-style: normal;
+  font-weight: 700;
+  src: url(https://fonts.gstatic.com/s/plusjakartasans/v8/regular700.ttf) format('truetype');
+}
+  `;
+  assert.equal(
+    fontProxy.selectBestGoogleFontTtfFromCss(cssSample, 400, 'italic')?.url,
+    'https://fonts.gstatic.com/s/plusjakartasans/v8/italic400.ttf'
+  );
+  assert.equal(
+    fontProxy.selectBestGoogleFontTtfFromCss(cssSample, 700, 'normal')?.url,
+    'https://fonts.gstatic.com/s/plusjakartasans/v8/regular700.ttf'
+  );
+
+  let fetchCalls = 0;
+  const fakeTtf = Buffer.from([0x00, 0x01, 0x00, 0x00, 0x00, 0x10, 0x01, 0x00]);
+  const fontHandler = fontProxy.createFontApiHandler({
+    httpsGet: async (targetUrl: string) => {
+      fetchCalls += 1;
+      if (targetUrl.includes('fonts.googleapis.com')) {
+        return { status: 200, headers: {}, body: Buffer.from(cssSample, 'utf-8') };
+      }
+      return {
+        status: 200,
+        headers: { 'content-type': 'font/ttf' },
+        body: fakeTtf,
+      };
+    },
+  });
+
+  const makeMockRes = () => ({
+    status: 0,
+    headers: {} as Record<string, string>,
+    body: Buffer.alloc(0) as Buffer,
+    writeHead(code: number, hdrs: Record<string, string>) {
+      this.status = code;
+      this.headers = hdrs;
+    },
+    end(chunk?: Buffer | string) {
+      if (chunk !== undefined) {
+        this.body = Buffer.isBuffer(chunk) ? chunk : Buffer.from(String(chunk), 'utf-8');
+      }
+    },
+  });
+
+  const fRes1 = makeMockRes();
+  await fontHandler({}, fRes1, new URL('http://127.0.0.1/api/fonts/ttf?family=Plus%20Jakarta%20Sans&weight=700&style=normal'));
+  assert.equal(fRes1.status, 200);
+  assert.equal(fRes1.headers['Content-Type'], 'font/ttf');
+  assert.deepEqual(fRes1.body, fakeTtf);
+  const callsAfterFirst = fetchCalls;
+  assert.ok(callsAfterFirst >= 2);
+
+  const fRes2 = makeMockRes();
+  await fontHandler({}, fRes2, new URL('http://127.0.0.1/api/fonts/ttf?family=Plus%20Jakarta%20Sans&weight=700&style=normal'));
+  assert.equal(fRes2.status, 200);
+  assert.equal(fetchCalls, callsAfterFirst, 'Second font request should hit in-memory cache');
+
+  const fMissing = makeMockRes();
+  await fontHandler({}, fMissing, new URL('http://127.0.0.1/api/fonts/ttf'));
+  assert.equal(fMissing.status, 400);
+});
+
+test('Canvas Wheel Viewport & Shortcuts: Alt+Scroll zooms around cursor, Ctrl+Scroll pans horizontally, Ctrl+Shift+Q triggers Offset Path', () => {
+  // 1) Alt + Scroll Up zooms in around cursor
+  const zoomInRes = computeWheelViewportUpdate({
+    deltaX: 0,
+    deltaY: -120,
+    altKey: true,
+    ctrlKey: false,
+    metaKey: false,
+    cursorX: 400,
+    cursorY: 300,
+    zoom: 1,
+    pan: { x: 100, y: 100 },
+  });
+  assert.equal(zoomInRes.zoom, 1.12);
+  assert.ok(zoomInRes.pan.x < 100 && zoomInRes.pan.y < 100, 'Pan adjusts to keep cursor focal point anchored');
+
+  // 2) Alt + Scroll Down zooms out
+  const zoomOutRes = computeWheelViewportUpdate({
+    deltaX: 0,
+    deltaY: 120,
+    altKey: true,
+    ctrlKey: false,
+    metaKey: false,
+    cursorX: 400,
+    cursorY: 300,
+    zoom: 1,
+    pan: { x: 100, y: 100 },
+  });
+  assert.ok((zoomOutRes.zoom ?? 1) < 1);
+
+  // 3) Ctrl + Scroll Up/Down pans LEFT / RIGHT (horizontal only, pan.y unchanged)
+  const panRightRes = computeWheelViewportUpdate({
+    deltaX: 0,
+    deltaY: 100,
+    altKey: false,
+    ctrlKey: true,
+    metaKey: false,
+    cursorX: 400,
+    cursorY: 300,
+    zoom: 1,
+    pan: { x: 100, y: 200 },
+  });
+  assert.equal(panRightRes.zoom, undefined, 'Ctrl+Scroll must NOT change zoom');
+  assert.equal(panRightRes.pan.x, 0);
+  assert.equal(panRightRes.pan.y, 200);
+
+  const panLeftRes = computeWheelViewportUpdate({
+    deltaX: 0,
+    deltaY: -100,
+    altKey: false,
+    ctrlKey: true,
+    metaKey: false,
+    cursorX: 400,
+    cursorY: 300,
+    zoom: 1,
+    pan: { x: 100, y: 200 },
+  });
+  assert.equal(panLeftRes.pan.x, 200);
+  assert.equal(panLeftRes.pan.y, 200);
+
+  // 4) Plain scroll pans vertically & horizontally cleanly
+  const normalPan = computeWheelViewportUpdate({
+    deltaX: 15,
+    deltaY: 45,
+    altKey: false,
+    ctrlKey: false,
+    metaKey: false,
+    cursorX: 400,
+    cursorY: 300,
+    zoom: 1,
+    pan: { x: 100, y: 200 },
+  });
+  assert.equal(normalPan.zoom, undefined);
+  assert.deepEqual(normalPan.pan, { x: 85, y: 155 });
+
+  // 5) Ctrl+Shift+Q matches cmd_object_offsetPath cleanly
+  const aiMap = buildShortcutPresetMap('illustrator_cc');
+  assert.equal(aiMap.cmd_object_offsetPath, 'Shift+Ctrl+Q');
+  assert.deepEqual(findShortcutConflicts(aiMap), {});
+  assert.equal(
+    matchEventToShortcutAction(
+      { key: 'Q', code: 'KeyQ', ctrlKey: true, metaKey: false, altKey: false, shiftKey: true },
+      aiMap
+    ),
+    'cmd_object_offsetPath'
+  );
+});
+
+test('Warp Options: all 15 Illustrator presets, vertical orientation, Text auto-outline warp & release', () => {
+  assert.equal(WARP_PRESETS.length, 15, 'Should expose all 15 Adobe Illustrator warp styles');
+
+  const boxRect: VectorObject = {
+    id: 'w_rect_1',
+    type: 'rect',
+    name: 'Rect',
+    x: 100,
+    y: 100,
+    width: 200,
+    height: 80,
+    rx: 0,
+    fill: '#2680EB',
+    stroke: '#111827',
+    strokeWidth: 2,
+    opacity: 1,
+    rotation: 0,
+    visible: true,
+    locked: false,
+    layerId: 'layer_1',
+  };
+
+  for (const wp of WARP_PRESETS) {
+    const warpedH = applyEnvelopeToObject(boxRect, {
+      mode: 'warp',
+      preset: wp.id,
+      orientation: 'horizontal',
+      bend: 50,
+      hDistort: 10,
+      vDistort: -10,
+      rows: 3,
+      cols: 3,
+      controlPoints: [],
+    });
+    assert.equal(warpedH.type, 'path', `Preset ${wp.id} horizontal should produce path`);
+    assert.equal(warpedH.envelope?.orientation, 'horizontal');
+
+    const warpedV = applyEnvelopeToObject(boxRect, {
+      mode: 'warp',
+      preset: wp.id,
+      orientation: 'vertical',
+      bend: 50,
+      hDistort: 0,
+      vDistort: 0,
+      rows: 3,
+      cols: 3,
+      controlPoints: [],
+    });
+    assert.equal(warpedV.type, 'path', `Preset ${wp.id} vertical should produce path`);
+    assert.equal(warpedV.envelope?.orientation, 'vertical');
+    if (warpedH.type === 'path' && warpedV.type === 'path') {
+      assert.notDeepEqual(
+        warpedH.points.map((p) => [p.x, p.y]),
+        warpedV.points.map((p) => [p.x, p.y]),
+        `Vertical orientation should deform differently from horizontal for ${wp.id}`
+      );
+    }
+  }
+
+  // Text warp + release round-trip
+  const textObj: VectorText = {
+    id: 'w_txt_1',
+    type: 'text',
+    typeMode: 'point',
+    name: 'Judul',
+    x: 120,
+    y: 220,
+    text: 'NAYSOFT',
+    fontSize: 48,
+    fontFamily: 'Inter',
+    fontWeight: '700',
+    fontStyle: 'normal',
+    letterSpacing: 0,
+    kerning: 0,
+    lineHeight: 1.2,
+    textAlign: 'left',
+    textDecoration: 'none',
+    fill: '#FFFFFF',
+    stroke: null,
+    strokeWidth: 0,
+    opacity: 1,
+    rotation: 0,
+    visible: true,
+    locked: false,
+    layerId: 'layer_1',
+  };
+
+  const warpedTextRes = applyEnvelopeWarpToObjects(
+    [textObj],
+    [textObj.id],
+    { preset: 'flag', orientation: 'horizontal', bend: 55, hDistort: 0, vDistort: 0 },
+    convertTextToOutlines
+  );
+  assert.ok(warpedTextRes.objects.length >= 5, 'Text warp should outline and warp each glyph');
+  assert.ok(
+    warpedTextRes.objects.every(
+      (o) => o.type === 'path' && o.envelope?.preset === 'flag' && Boolean(o.metadata?.envelopeTextBatchId)
+    )
+  );
+  const firstBatchId = warpedTextRes.objects[0].groupId;
+  assert.ok(firstBatchId, 'Warped text glyphs should share a group');
+
+  const releasedTextRes = releaseEnvelopeObjects(
+    warpedTextRes.objects,
+    warpedTextRes.newSelectedIds
+  );
+  assert.equal(releasedTextRes.objects.length, 1);
+  assert.equal(releasedTextRes.objects[0].type, 'text');
+  assert.equal((releasedTextRes.objects[0] as VectorText).text, 'NAYSOFT');
+  assert.equal(releasedTextRes.objects[0].envelope, null);
+});
+
+test('Control Bar Stroke Panel: applyStrokePatchToObjects updates text and shapes with dash arrays, miterLimit, and arrowheads', () => {
+  const txt: VectorText = {
+    id: 'str_txt',
+    type: 'text',
+    typeMode: 'point',
+    name: 'Title',
+    x: 40,
+    y: 80,
+    text: 'Lorem ipsum',
+    fontSize: 36,
+    fontFamily: 'Inter',
+    fontWeight: '400',
+    fontStyle: 'normal',
+    letterSpacing: 0,
+    kerning: 0,
+    lineHeight: 1.2,
+    textAlign: 'left',
+    textDecoration: 'none',
+    fill: '#E5E7EB',
+    stroke: null,
+    strokeWidth: 0,
+    opacity: 1,
+    rotation: 0,
+    visible: true,
+    locked: false,
+    layerId: 'l1',
+  };
+
+  const patched = applyStrokePatchToObjects([txt], [txt.id], {
+    strokeWidth: 4,
+    strokeCap: 'round',
+    strokeJoin: 'bevel',
+    strokeMiterLimit: 8,
+    strokeAlign: 'outside',
+    strokeDash: 'dashed',
+    strokeDashArray: [12, 4, 2, 4],
+    arrowStart: 'circle',
+    arrowEnd: 'triangle',
+    arrowScale: 1.5,
+  });
+
+  const out = patched[0];
+  assert.equal(out.stroke, '#000000');
+  assert.equal(out.strokeWidth, 4);
+  assert.equal(out.strokeCap, 'round');
+  assert.equal(out.strokeJoin, 'bevel');
+  assert.equal(out.strokeMiterLimit, 8);
+  assert.equal(out.strokeAlign, 'outside');
+  assert.equal(out.strokeDash, 'dashed');
+  assert.deepEqual(out.strokeDashArray, [12, 4, 2, 4]);
+  assert.equal(out.arrowStart, 'circle');
+  assert.equal(out.arrowEnd, 'triangle');
+  assert.equal(out.arrowScale, 1.5);
+});
+
+test('Precision Image Trace: Illustrator presets and smooth contour relaxation produce clean Bezier arcs & holes', () => {
+  assert.ok(IMAGE_TRACE_PRESETS.default);
+  assert.ok(IMAGE_TRACE_PRESETS.colors6);
+  assert.ok(IMAGE_TRACE_PRESETS.highFidelityPhoto);
+  assert.ok(IMAGE_TRACE_PRESETS.technicalDrawing);
+
+  // Build synthetic 120x120 donut ring raster (anti-aliased red ring on white background)
+  const size = 120;
+  const data = new Uint8ClampedArray(size * size * 4);
+  const cx = 60;
+  const cy = 60;
+  for (let y = 0; y < size; y++) {
+    for (let x = 0; x < size; x++) {
+      const idx = (y * size + x) * 4;
+      const dist = Math.hypot(x - cx, y - cy);
+      if (dist <= 46 && dist >= 20) {
+        data[idx] = 225;
+        data[idx + 1] = 29;
+        data[idx + 2] = 72;
+        data[idx + 3] = 255;
+      } else {
+        data[idx] = 255;
+        data[idx + 1] = 255;
+        data[idx + 2] = 255;
+        data[idx + 3] = 255;
+      }
+    }
+  }
+
+  const res = traceRasterBufferToPaths(
+    { width: size, height: size, data },
+    { x: 0, y: 0, width: 240, height: 240 },
+    {
+      preset: 'colors6',
+      ...IMAGE_TRACE_PRESETS.colors6.defaults,
+    },
+    'l1'
+  );
+
+  assert.equal(res.paths.length, 1, 'Donut ring should trace into 1 compound path (ignoring white)');
+  const traced = res.paths[0];
+  assert.ok(traced.holes && traced.holes.length === 1, 'Donut inner cutout should be preserved as a hole');
+  assert.ok(
+    traced.points.some((p) => p.smooth && (p.handleIn || p.handleOut)),
+    'Traced circle should fit smooth cubic Bezier handles rather than jagged staircase corners'
+  );
+});
+
+
 
 
 

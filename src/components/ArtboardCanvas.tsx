@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useSta
 import { Copy, Expand, Group, Layers, Trash2, Type, Ungroup, X } from 'lucide-react';
 import { TOOL_CURSORS, makeRotateCursor, resolveCanvasToolCursor } from './toolCursors';
 import {
+  computeWheelViewportUpdate,
   convertObjectToPath,
   deleteAnchorPoint,
   findObjectsIntersectingPolygon,
@@ -215,7 +216,7 @@ interface ArtboardCanvasProps {
   onSampleColor: (fill: string | null, stroke: string | null, obj?: VectorObject) => void;
   onCursorMove: (pos: { x: number; y: number }) => void;
   onSwitchTool: (tool: ToolId) => void;
-  onDropFiles: (files: FileList) => void;
+  onDropFiles: (files: FileList, dropPoint?: { x: number; y: number }) => void;
   onGroupSelected: () => void;
   onUngroupSelected: () => void;
   onDuplicateSelected: () => void;
@@ -4418,28 +4419,43 @@ export const ArtboardCanvas: React.FC<ArtboardCanvasProps> = ({
     setDrag({ type: 'none' });
   };
 
-  const handleWheel = (e: React.WheelEvent) => {
-    if (e.ctrlKey || e.metaKey) {
-      e.preventDefault();
-      const factor = e.deltaY < 0 ? 1.12 : 1 / 1.12;
-      const nextZoom = Math.min(64, Math.max(0.05, +(zoom * factor).toFixed(3)));
-      const rect = containerRef.current?.getBoundingClientRect();
-      if (rect && zoom > 0) {
-        const cx = e.clientX - rect.left;
-        const cy = e.clientY - rect.top;
-        onPanChange({
-          x: round2(cx - ((cx - pan.x) * nextZoom) / zoom),
-          y: round2(cy - ((cy - pan.y) * nextZoom) / zoom),
-        });
+  const viewportWheelRef = useRef({ zoom, pan, onZoomChange, onPanChange });
+  viewportWheelRef.current = { zoom, pan, onZoomChange, onPanChange };
+
+  useEffect(() => {
+    const el = containerRef.current;
+    if (!el) return;
+    const onNativeWheel = (e: WheelEvent) => {
+      const {
+        zoom: curZoom,
+        pan: curPan,
+        onZoomChange: setZ,
+        onPanChange: setP,
+      } = viewportWheelRef.current;
+      if (e.altKey || e.ctrlKey || e.metaKey) {
+        e.preventDefault();
       }
-      onZoomChange(nextZoom);
-    } else {
-      onPanChange({
-        x: pan.x - e.deltaX,
-        y: pan.y - e.deltaY,
+      const rect = el.getBoundingClientRect();
+      const upd = computeWheelViewportUpdate({
+        deltaX: e.deltaX,
+        deltaY: e.deltaY,
+        altKey: e.altKey,
+        ctrlKey: e.ctrlKey,
+        metaKey: e.metaKey,
+        shiftKey: e.shiftKey,
+        cursorX: e.clientX - rect.left,
+        cursorY: e.clientY - rect.top,
+        zoom: curZoom,
+        pan: curPan,
       });
-    }
-  };
+      setP(upd.pan);
+      if (upd.zoom !== undefined) {
+        setZ(upd.zoom);
+      }
+    };
+    el.addEventListener('wheel', onNativeWheel, { passive: false });
+    return () => el.removeEventListener('wheel', onNativeWheel);
+  }, []);
 
   const commitInlineText = (force = false, opts?: { switchToSelect?: boolean }) => {
     const activeEditId = editingTextIdRef.current;
@@ -4636,7 +4652,9 @@ export const ArtboardCanvas: React.FC<ArtboardCanvasProps> = ({
     const transform = effectiveObj.rotation ? `rotate(${effectiveObj.rotation} ${cx} ${cy})` : undefined;
 
     const dashArray =
-      obj.strokeDash === 'dashed'
+      obj.strokeDashArray && obj.strokeDashArray.length > 0
+        ? obj.strokeDashArray.join(' ')
+        : obj.strokeDash === 'dashed'
         ? `${Math.max(4, obj.strokeWidth * 3)} ${Math.max(3, obj.strokeWidth * 2)}`
         : obj.strokeDash === 'dotted'
         ? `1 ${Math.max(3, obj.strokeWidth * 2)}`
@@ -4690,6 +4708,7 @@ export const ArtboardCanvas: React.FC<ArtboardCanvasProps> = ({
       strokeDasharray: outlineMode ? undefined : isMaskObj ? `${4 / zoom} ${3 / zoom}` : dashArray,
       strokeLinecap: obj.strokeCap ?? 'round',
       strokeLinejoin: obj.strokeJoin ?? 'round',
+      strokeMiterlimit: obj.strokeMiterLimit ?? 4,
       opacity: (outlineMode ? 0.95 : obj.opacity) * (dimmedByIsolation ? 0.18 : 1),
       transform,
       filter: !outlineMode && !isMaskObj && hasEffects(obj) ? `url(#fx_${styleId})` : undefined,
@@ -5184,10 +5203,15 @@ export const ArtboardCanvas: React.FC<ArtboardCanvasProps> = ({
       const sy = Math.max(0.25, (tObj.scaleY ?? 100) / 100);
       const hasScale = Math.abs(sx - 1) > 0.005 || Math.abs(sy - 1) > 0.005;
       const bShift = tObj.baselineShift ?? 0;
+      const textStrokeWidth =
+        !outlineMode && tObj.strokeAlign === 'outside' && strokeWidthProp > 0
+          ? strokeWidthProp * 2
+          : strokeWidthProp;
       const textExtraStyle: React.CSSProperties = {
         ...commonProps.style,
         fontVariantCaps: tObj.openTypeCase === 'small-caps' ? 'small-caps' : 'normal',
         fontVariantNumeric: tObj.openTypeTabularNums ? 'tabular-nums' : 'normal',
+        paintOrder: !outlineMode && tObj.strokeAlign === 'outside' ? 'stroke fill' : undefined,
       };
       const scaleTransform = hasScale
         ? `translate(${tObj.x}, ${tObj.y}) scale(${sx}, ${sy}) translate(${-tObj.x}, ${-tObj.y})`
@@ -5243,7 +5267,11 @@ export const ArtboardCanvas: React.FC<ArtboardCanvasProps> = ({
                   textDecoration={decVal}
                   fill={fillProp}
                   stroke={strokeProp}
-                  strokeWidth={strokeWidthProp}
+                  strokeWidth={textStrokeWidth}
+                  strokeDasharray={dashArray}
+                  strokeLinecap={obj.strokeCap ?? 'round'}
+                  strokeLinejoin={obj.strokeJoin ?? 'round'}
+                  strokeMiterlimit={obj.strokeMiterLimit ?? 4}
                 >
                   {gp.char}
                 </text>
@@ -5259,7 +5287,11 @@ export const ArtboardCanvas: React.FC<ArtboardCanvasProps> = ({
                 textDecoration={decVal}
                 fill={fillProp}
                 stroke={strokeProp}
-                strokeWidth={strokeWidthProp}
+                strokeWidth={textStrokeWidth}
+                strokeDasharray={dashArray}
+                strokeLinecap={obj.strokeCap ?? 'round'}
+                strokeLinejoin={obj.strokeJoin ?? 'round'}
+                strokeMiterlimit={obj.strokeMiterLimit ?? 4}
               >
                 <textPath href={`#textpath_${tObj.id}`} startOffset={`${tObj.pathStartOffset ?? 0}%`}>
                   {displayStr}
@@ -5285,6 +5317,7 @@ export const ArtboardCanvas: React.FC<ArtboardCanvasProps> = ({
             letterSpacing={lsVal}
             textDecoration={decVal}
             {...commonProps}
+            strokeWidth={textStrokeWidth}
             transform={combinedTransform}
             style={textExtraStyle}
           >
@@ -5409,7 +5442,11 @@ export const ArtboardCanvas: React.FC<ArtboardCanvasProps> = ({
               textDecoration={decVal}
               fill={fillProp}
               stroke={strokeProp}
-              strokeWidth={strokeWidthProp}
+              strokeWidth={textStrokeWidth}
+              strokeDasharray={dashArray}
+              strokeLinecap={obj.strokeCap ?? 'round'}
+              strokeLinejoin={obj.strokeJoin ?? 'round'}
+              strokeMiterlimit={obj.strokeMiterLimit ?? 4}
               transform={scaleTransform}
               style={{ whiteSpace: 'pre' }}
             >
@@ -5513,7 +5550,11 @@ export const ArtboardCanvas: React.FC<ArtboardCanvasProps> = ({
               textDecoration={decVal}
               fill={fillProp}
               stroke={strokeProp}
-              strokeWidth={strokeWidthProp}
+              strokeWidth={textStrokeWidth}
+              strokeDasharray={dashArray}
+              strokeLinecap={obj.strokeCap ?? 'round'}
+              strokeLinejoin={obj.strokeJoin ?? 'round'}
+              strokeMiterlimit={obj.strokeMiterLimit ?? 4}
               transform={scaleTransform}
               style={{ whiteSpace: 'pre' }}
             >
@@ -5548,6 +5589,7 @@ export const ArtboardCanvas: React.FC<ArtboardCanvasProps> = ({
           textAnchor={anchor}
           textDecoration={decVal}
           {...commonProps}
+          strokeWidth={textStrokeWidth}
           transform={combinedTransform}
           style={{ ...textExtraStyle, whiteSpace: 'pre' }}
         >
@@ -5664,7 +5706,9 @@ export const ArtboardCanvas: React.FC<ArtboardCanvasProps> = ({
             ? resolveDisplayHex(sl.stroke, obj.strokeSwatchId)
             : 'none';
           const sDash =
-            sl.strokeDash === 'dashed'
+            sl.strokeDashArray && sl.strokeDashArray.length > 0
+              ? sl.strokeDashArray.join(' ')
+              : sl.strokeDash === 'dashed'
               ? `${Math.max(4, sl.strokeWidth * 3)} ${Math.max(3, sl.strokeWidth * 2)}`
               : sl.strokeDash === 'dotted'
               ? `1 ${Math.max(3, sl.strokeWidth * 2)}`
@@ -5679,6 +5723,7 @@ export const ArtboardCanvas: React.FC<ArtboardCanvasProps> = ({
               strokeDasharray: sDash,
               strokeLinecap: sl.strokeCap ?? 'round',
               strokeLinejoin: sl.strokeJoin ?? 'round',
+              strokeMiterlimit: sl.strokeMiterLimit ?? 4,
               style: sl.blendMode && sl.blendMode !== 'normal' ? { mixBlendMode: sl.blendMode } : undefined,
             },
             `${sl.id}_path`
@@ -5857,7 +5902,6 @@ export const ArtboardCanvas: React.FC<ArtboardCanvasProps> = ({
         if (leftRulerCursorRef.current) leftRulerCursorRef.current.style.opacity = '0';
         handleMouseUp();
       }}
-      onWheel={handleWheel}
       onContextMenu={(e) => {
         e.preventDefault();
         openContextMenuAt(e.clientX, e.clientY, 'canvas');
@@ -5873,7 +5917,8 @@ export const ArtboardCanvas: React.FC<ArtboardCanvasProps> = ({
         e.preventDefault();
         setFileDragOver(false);
         if (e.dataTransfer.files.length > 0) {
-          onDropFiles(e.dataTransfer.files);
+          const dropPoint = toArtboardCoords(e.clientX, e.clientY, false);
+          onDropFiles(e.dataTransfer.files, dropPoint);
         }
       }}
       style={customToolCursor ? { cursor: customToolCursor } : undefined}
@@ -5990,7 +6035,7 @@ export const ArtboardCanvas: React.FC<ArtboardCanvasProps> = ({
       {fileDragOver && (
         <div className="absolute inset-4 rounded-xl border-2 border-dashed border-[#2F80ED] bg-[#2F80ED]/10 z-40 flex items-center justify-center pointer-events-none">
           <div className="bg-[#1C1D21] border border-[#2F80ED] px-5 py-3 rounded-lg text-sm font-medium text-white shadow-xl">
-            Lepaskan file .AI, .SVG, .EPS, .PDF, atau Gambar .PNG/.JPG ke kanvas
+            Lepaskan di sini — Gambar ditempatkan tepat pada posisi pointer Anda
           </div>
         </div>
       )}

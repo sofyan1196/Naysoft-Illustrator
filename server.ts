@@ -536,6 +536,105 @@ async function startServer(): Promise<void> {
     }
   });
 
+  // SSRF-safe Google Fonts TrueType (.ttf) proxy so opentype.js Create Outlines / Expand preserves exact curves & size
+  const fontTtfCache = new Map<string, { buf: Buffer; weight: number; style: string }>();
+  app.get('/api/fonts/ttf', async (req, res) => {
+    const rawFamily = String(req.query.family || '').trim().replace(/\s+/g, ' ');
+    if (!rawFamily || rawFamily.length > 80 || !/^[A-Za-z0-9 _-]+$/.test(rawFamily)) {
+      res.status(400).json({ ok: false, error: 'Nama font tidak valid.' });
+      return;
+    }
+    const weight = Math.max(100, Math.min(900, Math.round(Number(req.query.weight) || 400)));
+    const style = String(req.query.style || '').toLowerCase() === 'italic' ? 'italic' : 'normal';
+    const cacheKey = `${rawFamily.toLowerCase()}::${weight}::${style}`;
+    const hit = fontTtfCache.get(cacheKey);
+    if (hit) {
+      res.setHeader('Content-Type', 'font/ttf');
+      res.setHeader('Cache-Control', 'public, max-age=86400');
+      res.setHeader('X-Font-Matched-Weight', String(hit.weight));
+      res.setHeader('X-Font-Matched-Style', hit.style);
+      res.send(hit.buf);
+      return;
+    }
+
+    try {
+      const encoded = encodeURIComponent(rawFamily).replace(/%20/g, '+');
+      const cssUrls = [
+        `https://fonts.googleapis.com/css2?family=${encoded}:ital,wght@0,400;0,500;0,600;0,700;0,800;1,400;1,700`,
+        `https://fonts.googleapis.com/css2?family=${encoded}:wght@400;500;600;700;800`,
+        `https://fonts.googleapis.com/css2?family=${encoded}`,
+      ];
+
+      let chosen: { url: string; weight: number; style: string; score: number } | null = null;
+      for (const cssUrl of cssUrls) {
+        const cssRes = await fetch(cssUrl, {
+          signal: AbortSignal.timeout(6500),
+          headers: { 'User-Agent': 'curl/7.81.0' },
+        });
+        if (!cssRes.ok) continue;
+        const cssText = await cssRes.text();
+        const blocks = cssText.match(/@font-face\s*\{[^}]*\}/gi) || [];
+        const cands: Array<{ url: string; weight: number; style: string; score: number }> = [];
+        for (const blk of blocks) {
+          const urlM = blk.match(/url\((https:\/\/fonts\.gstatic\.com\/[^)]+\.(?:ttf|otf))\)/i);
+          if (!urlM) continue;
+          const stM = blk.match(/font-style:\s*(normal|italic)/i);
+          const wtM = blk.match(/font-weight:\s*(\d{3})/i);
+          const fStyle = stM ? stM[1].toLowerCase() : 'normal';
+          const fWeight = wtM ? Number(wtM[1]) : 400;
+          try {
+            const u = new URL(urlM[1]);
+            if (u.protocol !== 'https:' || u.hostname.toLowerCase() !== 'fonts.gstatic.com') continue;
+            const score = (fStyle === style ? 0 : 10000) + Math.abs(fWeight - weight);
+            cands.push({ url: u.toString(), weight: fWeight, style: fStyle, score });
+          } catch {
+            // ignore
+          }
+        }
+        cands.sort((a, b) => a.score - b.score);
+        if (cands[0]) {
+          chosen = cands[0];
+          break;
+        }
+      }
+
+      if (!chosen) {
+        res.status(404).json({ ok: false, error: `Font "${rawFamily}" tidak tersedia sebagai TTF.` });
+        return;
+      }
+
+      const fontRes = await fetch(chosen.url, {
+        redirect: 'error',
+        signal: AbortSignal.timeout(9000),
+      });
+      if (!fontRes.ok) {
+        res.status(502).json({ ok: false, error: `Gagal mengunduh font (HTTP ${fontRes.status}).` });
+        return;
+      }
+      const arr = await fontRes.arrayBuffer();
+      if (arr.byteLength === 0 || arr.byteLength > 10 * 1024 * 1024) {
+        res.status(413).json({ ok: false, error: 'Ukuran file font tidak valid.' });
+        return;
+      }
+      const buf = Buffer.from(arr);
+      if (fontTtfCache.size >= 48) {
+        const oldest = fontTtfCache.keys().next().value;
+        if (oldest) fontTtfCache.delete(oldest);
+      }
+      fontTtfCache.set(cacheKey, { buf, weight: chosen.weight, style: chosen.style });
+      res.setHeader('Content-Type', 'font/ttf');
+      res.setHeader('Cache-Control', 'public, max-age=86400');
+      res.setHeader('X-Font-Matched-Weight', String(chosen.weight));
+      res.setHeader('X-Font-Matched-Style', chosen.style);
+      res.send(buf);
+    } catch (err) {
+      res.status(502).json({
+        ok: false,
+        error: err instanceof Error ? err.message : 'Gagal mengambil font TTF.',
+      });
+    }
+  });
+
   app.get('/api/collab/rooms/:roomId', (req, res) => {
     const roomId = sanitizeRoomId(req.params.roomId || '');
     const room = rooms.get(roomId);

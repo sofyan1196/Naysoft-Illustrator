@@ -23,10 +23,12 @@ import { PathfinderPanel } from './components/PathfinderPanel';
 import { WindowFloatingPanel } from './components/WindowFloatingPanels';
 import {
   FloatingPanelId,
+  applyStrokePatchToObjects,
   createInitialFloatingPanelsState,
   hasAnyOpenFloatingPanel,
   toggleFloatingPanelState,
 } from './vector/windowPanels';
+import { WarpDialogValues, WarpOptionsModal } from './components/WarpOptionsModal';
 import { ArtboardCanvas } from './components/ArtboardCanvas';
 import { CloudCollabModal, CloudCollabTab } from './components/CloudCollabModal';
 import { ColorPickerModal } from './components/ColorPickerModal';
@@ -133,7 +135,14 @@ import {
   getDocSymbols,
   instantiateSymbol,
 } from './vector/assets';
-import { createSampleLogoRasterDataUrl } from './vector/imageTrace';
+import {
+  IMAGE_TRACE_PRESETS,
+  ImageTracePreset,
+  ImageTraceResult,
+  createSampleLogoRasterDataUrl,
+  loadRasterBufferFromUrl,
+  traceRasterBufferToPaths,
+} from './vector/imageTrace';
 import {
   DEFAULT_SWATCHES,
   applyTintToHex,
@@ -223,11 +232,12 @@ import {
 import { DEFAULT_BRUSH_PRESETS, createBrushStrokeMeta } from './vector/brushEngine';
 import {
   applyEnvelopeToObject,
+  applyEnvelopeWarpToObjects,
   applyQuadTransform,
   buildPerspectivePresetQuad,
   createDefaultEnvelopeMeshPoints,
   expandEnvelopeObject,
-  releaseEnvelopeObject,
+  releaseEnvelopeObjects,
 } from './vector/distortion';
 import {
   addMeshCol,
@@ -287,6 +297,7 @@ import {
   convertTextToOutlines,
   ensureGoogleFontStylesheet,
   ensureLocalOpenTypeFontLoaded,
+  ensureOpenTypeFontsLoadedForObjects,
   findAndReplaceInObjects,
   loadBrowserLocalFonts,
   mergeFontLibraries,
@@ -686,6 +697,7 @@ export default function App() {
   const [fontManagerModalOpen, setFontManagerModalOpen] = useState(false);
   const [mobileInspectorOpen, setMobileInspectorOpen] = useState(false);
   const [imageTraceOpen, setImageTraceOpen] = useState(false);
+  const [imageTraceInitialPreset, setImageTraceInitialPreset] = useState<ImageTracePreset>('logo');
   const [aiVectorModalOpen, setAiVectorModalOpen] = useState(false);
   const [patternMakerOpen, setPatternMakerOpen] = useState(false);
   const [activeSymbolId, setActiveSymbolId] = useState<string>(DEFAULT_SYMBOL_LIBRARY[0].id);
@@ -790,6 +802,12 @@ export default function App() {
   const [pathDialogKind, setPathDialogKind] = useState<PathDialogKind>(null);
   const pathDialogBaseObjectsRef = useRef<VectorObject[] | null>(null);
   const [simplifyStats, setSimplifyStats] = useState<{ before: number; after: number } | undefined>(undefined);
+  const [warpModalState, setWarpModalState] = useState<{
+    open: boolean;
+    initialValues: WarpDialogValues;
+  } | null>(null);
+  const warpBaseObjectsRef = useRef<VectorObject[] | null>(null);
+  const warpBaseSelectedIdsRef = useRef<string[]>([]);
   const [lastEffectSpec, setLastEffectSpec] = useState<
     | { kind: 'dropShadow'; label: string }
     | { kind: 'gaussianBlur'; label: string }
@@ -1709,17 +1727,21 @@ export default function App() {
     }
   }, [doc.objects, doc.groups, selectedIds, isolatedGroupId, commitDocumentSnapshot]);
 
-  const handleConvertToPath = useCallback(() => {
-    if (selectedIds.length === 0) return;
+  const handleConvertToPath = useCallback(async () => {
+    const curSelected = selectedIdsRef.current;
+    if (curSelected.length === 0) return;
+    await ensureOpenTypeFontsLoadedForObjects(docRef.current.objects, curSelected);
+    const latestObjects = docRef.current.objects;
+    const latestSelected = selectedIdsRef.current;
     const newIds: string[] = [];
-    const next = doc.objects.flatMap((o) => {
-      if (!selectedIds.includes(o.id)) return [o];
+    const next = latestObjects.flatMap((o) => {
+      if (!latestSelected.includes(o.id)) return [o];
       if (o.type === 'image' || o.type === 'symbol') {
         newIds.push(o.id);
         return [o];
       }
       if (o.type === 'text') {
-        const glyphs = convertTextToOutlines(o, doc.objects);
+        const glyphs = convertTextToOutlines(o, latestObjects);
         glyphs.forEach((g) => newIds.push(g.id));
         return glyphs;
       }
@@ -1727,22 +1749,21 @@ export default function App() {
       return [convertObjectToPath(o)];
     });
     commitObjects(next, newIds, 'Konversi ke Path');
-  }, [doc.objects, selectedIds, commitObjects]);
+  }, [commitObjects]);
 
   const handleConvertTextToOutlines = useCallback(async () => {
-    const textTargets = doc.objects.filter(
-      (o) => selectedIds.includes(o.id) && o.type === 'text'
+    const curSelected = selectedIdsRef.current;
+    const textTargets = docRef.current.objects.filter(
+      (o) => curSelected.includes(o.id) && o.type === 'text'
     );
     if (textTargets.length === 0) return;
-    await Promise.all(
-      textTargets.map((o) =>
-        o.type === 'text' ? ensureLocalOpenTypeFontLoaded(o.fontFamily) : Promise.resolve(false)
-      )
-    );
+    await ensureOpenTypeFontsLoadedForObjects(docRef.current.objects, curSelected);
+    const latestObjects = docRef.current.objects;
+    const latestSelected = selectedIdsRef.current;
     const newIds: string[] = [];
-    const next = doc.objects.flatMap((o) => {
-      if (!selectedIds.includes(o.id) || o.type !== 'text') return [o];
-      const glyphs = convertTextToOutlines(o, doc.objects);
+    const next = latestObjects.flatMap((o) => {
+      if (!latestSelected.includes(o.id) || o.type !== 'text') return [o];
+      const glyphs = convertTextToOutlines(o, latestObjects);
       glyphs.forEach((g) => newIds.push(g.id));
       return glyphs;
     });
@@ -1750,7 +1771,7 @@ export default function App() {
     setNoticeBanner(
       `${textTargets.length} teks dikonversi menjadi ${newIds.length} path kurva (Outlines).`
     );
-  }, [doc.objects, selectedIds, commitObjects]);
+  }, [commitObjects]);
 
   const handleReplaceAllText = useCallback(
     (
@@ -1795,7 +1816,7 @@ export default function App() {
 
   const handleApplyFontToSelection = useCallback(
     (family: string) => {
-      void ensureLocalOpenTypeFontLoaded(family);
+      void ensureLocalOpenTypeFontLoaded(family, activeFontWeight, activeFontStyle);
       if (!doc.objects.some((o) => selectedIds.includes(o.id) && o.type === 'text')) return;
       commitObjects(
         doc.objects.map((o) =>
@@ -1804,7 +1825,7 @@ export default function App() {
       );
       setNoticeBanner(`Font "${family}" diterapkan ke teks terpilih.`);
     },
-    [doc.objects, selectedIds, commitObjects]
+    [doc.objects, selectedIds, commitObjects, activeFontWeight, activeFontStyle]
   );
 
   const handlePathfinder = useCallback(
@@ -2650,17 +2671,21 @@ export default function App() {
     }
   }, [doc.objects, selectedIds, commitObjects]);
 
-  const handleExpandAppearance = useCallback(() => {
-    if (selectedIds.length === 0) return;
-    const res = expandSelectionObjects(doc.objects, selectedIds, {
+  const handleExpandAppearance = useCallback(async () => {
+    const curSelected = selectedIdsRef.current;
+    if (curSelected.length === 0) return;
+    await ensureOpenTypeFontsLoadedForObjects(docRef.current.objects, curSelected);
+    const latestObjects = docRef.current.objects;
+    const latestSelected = selectedIdsRef.current;
+    const res = expandSelectionObjects(latestObjects, latestSelected, {
       symbols: docSymbols,
       patterns: docPatterns,
     });
-    if (res.objects !== doc.objects) {
+    if (res.objects !== latestObjects) {
       commitObjects(res.objects, res.newSelectedIds, 'Expand / Create Outlines');
       setNoticeBanner(res.summary || 'Objek diekspansi menjadi path vektor independen.');
     }
-  }, [doc.objects, selectedIds, docSymbols, docPatterns, commitObjects]);
+  }, [docSymbols, docPatterns, commitObjects]);
 
   const handleSimplifyPath = useCallback(() => {
     let changed = false;
@@ -2926,28 +2951,122 @@ export default function App() {
   );
 
   const handleApplyEnvelopeWarp = useCallback(
-    (preset: WarpPresetId, bend: number, hDistort: number, vDistort: number) => {
-      const targets = doc.objects.filter(
-        (o) => selectedIds.includes(o.id) && o.type !== 'text'
+    async (
+      preset: WarpPresetId,
+      bend: number,
+      hDistort: number,
+      vDistort: number,
+      orientation: 'horizontal' | 'vertical' = 'horizontal'
+    ) => {
+      const curSelected = selectedIdsRef.current;
+      const curObjects = docRef.current.objects;
+      const hasWrappable = curObjects.some(
+        (o) => curSelected.includes(o.id) && o.type !== 'image' && o.type !== 'symbol'
       );
-      if (targets.length === 0) return;
-      const next = doc.objects.map((o) => {
-        if (!selectedIds.includes(o.id) || o.type === 'text') return o;
-        return applyEnvelopeToObject(o, {
-          mode: 'warp',
-          preset,
-          bend,
-          hDistort,
-          vDistort,
-          rows: o.envelope?.rows ?? 3,
-          cols: o.envelope?.cols ?? 3,
-          controlPoints: [],
-        });
-      });
-      commitObjects(next);
+      if (!hasWrappable) return;
+      if (curObjects.some((o) => curSelected.includes(o.id) && o.type === 'text')) {
+        await ensureOpenTypeFontsLoadedForObjects(curObjects, curSelected);
+      }
+      const latestObjects = docRef.current.objects;
+      const latestSelected = selectedIdsRef.current;
+      const res = applyEnvelopeWarpToObjects(
+        latestObjects,
+        latestSelected,
+        { preset, orientation, bend, hDistort, vDistort },
+        convertTextToOutlines
+      );
+      commitObjects(res.objects, res.newSelectedIds, `Warp (${preset})`);
       setLastEffectSpec({ kind: 'warp', label: `Warp (${preset})`, preset });
     },
-    [doc.objects, selectedIds, commitObjects]
+    [commitObjects]
+  );
+
+  const handleOpenWarpDialog = useCallback(
+    async (preset: WarpPresetId = 'arc') => {
+      const curSelected = selectedIdsRef.current;
+      const curObjects = docRef.current.objects;
+      const targets = curObjects.filter(
+        (o) => curSelected.includes(o.id) && o.type !== 'image' && o.type !== 'symbol'
+      );
+      if (targets.length === 0) {
+        setNoticeBanner('Pilih minimal 1 teks, bentuk, atau path terlebih dahulu untuk Effect → Warp.');
+        return;
+      }
+      if (targets.some((o) => o.type === 'text')) {
+        await ensureOpenTypeFontsLoadedForObjects(curObjects, curSelected);
+      }
+      const latestObjects = docRef.current.objects;
+      const latestSelected = selectedIdsRef.current;
+      warpBaseObjectsRef.current = latestObjects;
+      warpBaseSelectedIdsRef.current = latestSelected;
+      const firstWarped = latestObjects.find(
+        (o) => latestSelected.includes(o.id) && o.envelope?.mode === 'warp'
+      )?.envelope;
+      setWarpModalState({
+        open: true,
+        initialValues: {
+          preset,
+          orientation: firstWarped?.orientation ?? 'horizontal',
+          bend: firstWarped?.bend ?? 50,
+          hDistort: firstWarped?.hDistort ?? 0,
+          vDistort: firstWarped?.vDistort ?? 0,
+        },
+      });
+    },
+    []
+  );
+
+  const handlePreviewEnvelopeWarp = useCallback(
+    (values: WarpDialogValues | null) => {
+      const baseObjects = warpBaseObjectsRef.current;
+      if (!baseObjects) return;
+      if (!values) {
+        previewObjects(baseObjects);
+        return;
+      }
+      const res = applyEnvelopeWarpToObjects(
+        baseObjects,
+        warpBaseSelectedIdsRef.current,
+        {
+          preset: values.preset,
+          orientation: values.orientation,
+          bend: values.bend,
+          hDistort: values.hDistort,
+          vDistort: values.vDistort,
+        },
+        convertTextToOutlines
+      );
+      previewObjects(res.objects);
+    },
+    [previewObjects]
+  );
+
+  const handleApplyWarpDialog = useCallback(
+    (values: WarpDialogValues) => {
+      const baseObjects = warpBaseObjectsRef.current ?? docRef.current.objects;
+      const baseSelected = warpBaseObjectsRef.current
+        ? warpBaseSelectedIdsRef.current
+        : selectedIdsRef.current;
+      const res = applyEnvelopeWarpToObjects(
+        baseObjects,
+        baseSelected,
+        {
+          preset: values.preset,
+          orientation: values.orientation,
+          bend: values.bend,
+          hDistort: values.hDistort,
+          vDistort: values.vDistort,
+        },
+        convertTextToOutlines
+      );
+      warpBaseObjectsRef.current = null;
+      warpBaseSelectedIdsRef.current = [];
+      setWarpModalState(null);
+      commitObjects(res.objects, res.newSelectedIds, `Warp (${values.preset})`);
+      setLastEffectSpec({ kind: 'warp', label: `Warp (${values.preset})`, preset: values.preset });
+      setNoticeBanner(`Effect → Warp (${values.preset}) diterapkan.`);
+    },
+    [commitObjects]
   );
 
   const handleMakeEnvelopeMesh = useCallback(
@@ -2979,17 +3098,18 @@ export default function App() {
   const handleExpandEnvelope = useCallback(() => {
     if (!doc.objects.some((o) => selectedIds.includes(o.id) && Boolean(o.envelope))) return;
     commitObjects(
-      doc.objects.map((o) => (selectedIds.includes(o.id) ? expandEnvelopeObject(o) : o))
+      doc.objects.map((o) => (selectedIds.includes(o.id) ? expandEnvelopeObject(o) : o)),
+      undefined,
+      'Expand Envelope'
     );
     setNoticeBanner('Envelope diekspansi menjadi path vektor permanen.');
   }, [doc.objects, selectedIds, commitObjects]);
 
   const handleReleaseEnvelope = useCallback(() => {
     if (!doc.objects.some((o) => selectedIds.includes(o.id) && Boolean(o.envelope))) return;
-    commitObjects(
-      doc.objects.map((o) => (selectedIds.includes(o.id) ? releaseEnvelopeObject(o) : o))
-    );
-    setNoticeBanner('Envelope dilepas dan bentuk asli dikembalikan.');
+    const res = releaseEnvelopeObjects(doc.objects, selectedIds);
+    commitObjects(res.objects, res.newSelectedIds, 'Release Envelope');
+    setNoticeBanner('Envelope dilepas dan objek asli dikembalikan.');
   }, [doc.objects, selectedIds, commitObjects]);
 
   const handleCreateGradientMesh = useCallback(
@@ -4011,15 +4131,19 @@ export default function App() {
     [updateActiveDoc]
   );
 
-  const handleOutlineAllTexts = useCallback(() => {
-    const textObjs = doc.objects.filter((o) => o.type === 'text');
-    if (textObjs.length === 0) return;
-    const next = doc.objects.flatMap((o) =>
-      o.type === 'text' ? convertTextToOutlines(o, doc.objects) : [o]
+  const handleOutlineAllTexts = useCallback(async () => {
+    const initialTexts = docRef.current.objects.filter((o) => o.type === 'text');
+    if (initialTexts.length === 0) return;
+    await ensureOpenTypeFontsLoadedForObjects(docRef.current.objects);
+    const latestObjects = docRef.current.objects;
+    const textCount = latestObjects.filter((o) => o.type === 'text').length;
+    if (textCount === 0) return;
+    const next = latestObjects.flatMap((o) =>
+      o.type === 'text' ? convertTextToOutlines(o, latestObjects) : [o]
     );
     commitObjects(next, [], 'Outline Semua Teks');
-    setNoticeBanner(`${textObjs.length} objek teks di-outline untuk kesiapan cetak.`);
-  }, [doc.objects, commitObjects]);
+    setNoticeBanner(`${textCount} objek teks di-outline untuk kesiapan cetak.`);
+  }, [commitObjects]);
 
   const handleConvertOutOfGamutToProfile = useCallback(() => {
     const ps = getPrintSettings(doc);
@@ -4216,7 +4340,12 @@ export default function App() {
 
   // Fase 6: Raster Image, Image Trace, Symbols, Graphic Styles & Patterns
   const placeImageFromUrl = useCallback(
-    (url: string, filename: string, embedMode: 'embedded' | 'linked' = 'embedded') => {
+    (
+      url: string,
+      filename: string,
+      embedMode: 'embedded' | 'linked' = 'embedded',
+      dropPoint?: { x: number; y: number }
+    ) => {
       const img = new Image();
       img.onload = () => {
         const natW = Math.max(1, img.naturalWidth || 320);
@@ -4225,8 +4354,8 @@ export default function App() {
         const scale = Math.min(1, maxSide / Math.max(natW, natH));
         const w = Math.max(48, round2(natW * scale));
         const h = Math.max(48, round2(natH * scale));
-        const cx = activeArtboardItem.x + activeArtboardItem.width / 2;
-        const cy = activeArtboardItem.y + activeArtboardItem.height / 2;
+        const cx = dropPoint ? dropPoint.x : activeArtboardItem.x + activeArtboardItem.width / 2;
+        const cy = dropPoint ? dropPoint.y : activeArtboardItem.y + activeArtboardItem.height / 2;
         const newImg: VectorImage = {
           id: uid('img'),
           type: 'image',
@@ -4250,24 +4379,26 @@ export default function App() {
           locked: false,
           layerId: activeLayerId,
         };
-        commitObjects([...doc.objects, newImg], [newImg.id]);
+        commitObjects([...docRef.current.objects, newImg], [newImg.id], `Tempatkan Gambar ${filename}`);
         setActiveTool('select');
-        setNoticeBanner(`Gambar "${filename}" (${natW}×${natH} px) ditempatkan ke kanvas.`);
+        setNoticeBanner(
+          `Gambar "${filename}" (${natW}×${natH} px) ditempatkan${dropPoint ? ' tepat di posisi pointer' : ' ke kanvas'}.`
+        );
       };
       img.onerror = () => {
         setNoticeBanner(`Gagal memuat gambar "${filename}".`);
       };
       img.src = url;
     },
-    [activeArtboardItem, activeLayerId, commitObjects, doc.objects]
+    [activeArtboardItem, activeLayerId, commitObjects]
   );
 
   const handlePlaceImageFile = useCallback(
-    (file: File) => {
+    (file: File, dropPoint?: { x: number; y: number }) => {
       const reader = new FileReader();
       reader.onload = () => {
         if (typeof reader.result === 'string') {
-          placeImageFromUrl(reader.result, file.name, 'embedded');
+          placeImageFromUrl(reader.result, file.name, 'embedded', dropPoint);
         }
       };
       reader.readAsDataURL(file);
@@ -4356,16 +4487,75 @@ export default function App() {
         setNoticeBanner('Tidak ada bentuk vektor yang dihasilkan dari Image Trace.');
         return;
       }
-      const normalized = paths.map((p) => ({ ...p, layerId: activeLayerId }));
-      const baseObjects = replaceImageId
-        ? doc.objects.filter((o) => o.id !== replaceImageId)
-        : doc.objects;
+      const traceGroupId = paths[0]?.groupId ?? uid('trace_grp');
+      const normalized = paths.map((p) => ({
+        ...p,
+        groupId: traceGroupId,
+        layerId: p.layerId || activeLayerId,
+      }));
+      const curObjects = docRef.current.objects;
+      const nextObjects = replaceImageId
+        ? curObjects.flatMap((o) => (o.id === replaceImageId ? normalized : [o]))
+        : [...curObjects, ...normalized];
       const nextIds = normalized.map((p) => p.id);
-      commitObjects([...baseObjects, ...normalized], nextIds);
+      commitObjects(nextObjects, nextIds, 'Image Trace');
       setActiveTool('select');
-      setNoticeBanner(`Image Trace menghasilkan ${normalized.length} path vektor yang dapat diedit.`);
+      setNoticeBanner(`Image Trace menghasilkan ${normalized.length} path vektor presisi.`);
     },
-    [activeLayerId, doc.objects, commitObjects]
+    [activeLayerId, commitObjects]
+  );
+
+  const handleQuickImageTrace = useCallback(
+    async (preset: ImageTracePreset) => {
+      const targetImage = docRef.current.objects.find(
+        (o): o is VectorImage => selectedIdsRef.current.includes(o.id) && o.type === 'image'
+      );
+      if (!targetImage || !targetImage.href) {
+        setImageTraceInitialPreset(preset);
+        setImageTraceOpen(true);
+        return;
+      }
+      try {
+        setNoticeBanner(`Menjalankan Image Trace (${IMAGE_TRACE_PRESETS[preset].label})...`);
+        const { buffer } = await loadRasterBufferFromUrl(targetImage.href, 800);
+        const options = {
+          preset,
+          ...IMAGE_TRACE_PRESETS[preset].defaults,
+        };
+        const targetBounds = {
+          x: targetImage.x,
+          y: targetImage.y,
+          width: targetImage.width,
+          height: targetImage.height,
+        };
+        const targetLayer = targetImage.layerId || activeLayerId;
+        let traceRes: ImageTraceResult;
+        try {
+          const { payload } = await runWorkerTask<{ type: 'imageTrace'; result: ImageTraceResult }>({
+            type: 'imageTrace',
+            raster: buffer,
+            targetBounds,
+            options,
+            layerId: targetLayer,
+          });
+          traceRes = payload.result;
+        } catch {
+          traceRes = traceRasterBufferToPaths(buffer, targetBounds, options, targetLayer);
+        }
+        if (traceRes.paths.length === 0) {
+          setNoticeBanner('Image Trace tidak mendeteksi bentuk — buka Image Trace Panel untuk menyesuaikan threshold.');
+          setImageTraceInitialPreset(preset);
+          setImageTraceOpen(true);
+          return;
+        }
+        handleApplyImageTrace(traceRes.paths, targetImage.id);
+      } catch {
+        setNoticeBanner('Gagal memproses Image Trace otomatis. Buka Image Trace Panel untuk opsi lanjut.');
+        setImageTraceInitialPreset(preset);
+        setImageTraceOpen(true);
+      }
+    },
+    [activeLayerId, handleApplyImageTrace]
   );
 
   const handleCreateSymbolFromSelection = useCallback(() => {
@@ -4579,19 +4769,18 @@ export default function App() {
   );
 
   const handleDropFiles = useCallback(
-    async (files: FileList) => {
+    async (files: FileList, dropPoint?: { x: number; y: number }) => {
       const file = files[0];
       if (!file) return;
       const lower = file.name.toLowerCase();
       if (
-        file.type.startsWith('image/') &&
-        file.type !== 'image/svg+xml' ||
+        (file.type.startsWith('image/') && file.type !== 'image/svg+xml') ||
         lower.endsWith('.png') ||
         lower.endsWith('.jpg') ||
         lower.endsWith('.jpeg') ||
         lower.endsWith('.webp')
       ) {
-        handlePlaceImageFile(file);
+        handlePlaceImageFile(file, dropPoint);
         return;
       }
       const buf = await file.arrayBuffer();
@@ -4917,7 +5106,7 @@ export default function App() {
       return;
     }
     if (lastEffectSpec.kind === 'warp') {
-      handleApplyEnvelopeWarp(lastEffectSpec.preset, 40, 0, 0);
+      void handleApplyEnvelopeWarp(lastEffectSpec.preset, 50, 0, 0);
       return;
     }
     if (lastEffectSpec.kind === 'convertShape') {
@@ -5286,6 +5475,14 @@ export default function App() {
     { id: 'cmd_sel_text', label: 'Seleksi: Semua Objek Teks', category: 'Seleksi', action: handleSelectAllText },
     { id: 'cmd_fx_shadow', label: 'Efek: Terapkan Drop Shadow', category: 'Efek', disabled: selectedIds.length === 0, action: handleQuickDropShadow },
     { id: 'cmd_fx_blur', label: 'Efek: Terapkan Gaussian Blur', category: 'Efek', disabled: selectedIds.length === 0, action: handleQuickGaussianBlur },
+    {
+      id: 'cmd_obj_offset_path',
+      label: 'Objek: Offset Path...',
+      category: 'Objek',
+      shortcut: customShortcuts.cmd_object_offsetPath || 'Shift+Ctrl+Q',
+      disabled: selectedIds.length === 0,
+      action: () => handleOpenOffsetPathModal('path', 'offset'),
+    },
     {
       id: 'cmd_theme',
       label: `Ganti UI Brightness (${
@@ -5749,6 +5946,10 @@ export default function App() {
             e.preventDefault();
             handleOpenPathDialog('average');
             return;
+          case 'cmd_object_offsetPath':
+            e.preventDefault();
+            handleOpenOffsetPathModal('path', 'offset');
+            return;
           case 'cmd_object_blendMake':
             e.preventDefault();
             handleCreateBlend();
@@ -6002,6 +6203,7 @@ export default function App() {
     handleHideSelected,
     handleShowAllHidden,
     handleOpenPathDialog,
+    handleOpenOffsetPathModal,
     handleResetWorkspace,
     handlePlaceSampleImage,
   ]);
@@ -6031,8 +6233,13 @@ export default function App() {
       setActiveFontStyle(txt.fontStyle ?? 'normal');
       setActiveFontSize(txt.fontSize);
       setActiveTextAlign(txt.textAlign ?? 'left');
+      void ensureLocalOpenTypeFontLoaded(txt.fontFamily, txt.fontWeight || '400', txt.fontStyle ?? 'normal');
     }
   }, [selectedObjects]);
+
+  useEffect(() => {
+    void ensureLocalOpenTypeFontLoaded(activeFontFamily, activeFontWeight, activeFontStyle);
+  }, [activeFontFamily, activeFontWeight, activeFontStyle]);
 
   useEffect(() => {
     try {
@@ -6139,7 +6346,7 @@ export default function App() {
         onDetachBrush={handleDetachBrush}
         onActivateFreeTransform={() => setActiveTool('freeTransform')}
         hasEnvelope={selectedObjects.some((o) => Boolean(o.envelope))}
-        onApplyEnvelopePreset={(preset) => handleApplyEnvelopeWarp(preset, 40, 0, 0)}
+        onApplyEnvelopePreset={(preset) => void handleOpenWarpDialog(preset)}
         onMakeEnvelopeMesh={() => handleMakeEnvelopeMesh(3, 3)}
         onExpandEnvelope={handleExpandEnvelope}
         onReleaseEnvelope={handleReleaseEnvelope}
@@ -6466,8 +6673,31 @@ export default function App() {
         onChangeStrokeDash={(dash) => {
           if (selectedIds.length > 0) {
             commitObjects(
-              doc.objects.map((o) => (selectedIds.includes(o.id) ? { ...o, strokeDash: dash } : o))
+              doc.objects.map((o) =>
+                selectedIds.includes(o.id)
+                  ? {
+                      ...o,
+                      strokeDash: dash,
+                      strokeDashArray: dash === 'solid' ? undefined : o.strokeDashArray,
+                    }
+                  : o
+              )
             );
+          }
+        }}
+        onChangeStrokeProps={(patch) => {
+          if (patch.stroke !== undefined) setActiveStroke(patch.stroke);
+          if (patch.strokeWidth !== undefined) setActiveStrokeWidth(patch.strokeWidth);
+          if (selectedIds.length > 0) {
+            const next = applyStrokePatchToObjects(
+              doc.objects,
+              selectedIds,
+              patch,
+              ILLUSTRATOR_DEFAULT_STROKE
+            );
+            if (next !== doc.objects) {
+              commitObjects(next, undefined, 'Ubah Properti Stroke');
+            }
           }
         }}
         onChangeOpacity={(pct) => {
@@ -6524,6 +6754,12 @@ export default function App() {
         onCreateTextOutlines={handleConvertTextToOutlines}
         onExpandAppearance={handleExpandAppearance}
         onOutlineStroke={handleOutlineStroke}
+        onOpenImageTrace={(preset) => {
+          if (preset) setImageTraceInitialPreset(preset);
+          setImageTraceOpen(true);
+        }}
+        onQuickImageTrace={(preset) => void handleQuickImageTrace(preset)}
+        onCreateImageMask={handleCreateImageMask}
         outlineMode={outlineMode}
         onToggleOutline={() => setOutlineMode((v) => !v)}
         smartGuides={smartGuides}
@@ -7091,7 +7327,7 @@ export default function App() {
               );
             }}
             onSwitchTool={setActiveTool}
-            onDropFiles={(files) => void handleDropFiles(files)}
+            onDropFiles={(files, dropPoint) => void handleDropFiles(files, dropPoint)}
             onGroupSelected={handleGroupSelected}
             onUngroupSelected={handleUngroupSelected}
             onDuplicateSelected={handleDuplicateSelected}
@@ -7889,6 +8125,7 @@ export default function App() {
           x: activeArtboardItem.x + activeArtboardItem.width / 2,
           y: activeArtboardItem.y + activeArtboardItem.height / 2,
         }}
+        initialPreset={imageTraceInitialPreset}
         onApplyTrace={handleApplyImageTrace}
       />
 
@@ -8184,6 +8421,29 @@ export default function App() {
             transformPreviewBaseObjectsRef.current = null;
           }
           setTransformDialogKind(null);
+        }}
+      />
+
+      <WarpOptionsModal
+        isOpen={Boolean(warpModalState?.open)}
+        initialValues={warpModalState?.initialValues}
+        selectionCount={warpBaseSelectedIdsRef.current.length || selectedIds.length}
+        hasTextSelection={(warpBaseObjectsRef.current ?? doc.objects).some(
+          (o) =>
+            (warpBaseSelectedIdsRef.current.length > 0
+              ? warpBaseSelectedIdsRef.current
+              : selectedIds
+            ).includes(o.id) && o.type === 'text'
+        )}
+        onPreview={handlePreviewEnvelopeWarp}
+        onApply={handleApplyWarpDialog}
+        onClose={() => {
+          if (warpBaseObjectsRef.current) {
+            previewObjects(warpBaseObjectsRef.current);
+            warpBaseObjectsRef.current = null;
+          }
+          warpBaseSelectedIdsRef.current = [];
+          setWarpModalState(null);
         }}
       />
 

@@ -25,6 +25,7 @@ import {
   Undo2,
 } from 'lucide-react';
 import { AlignMode, ArrangeMode, PathfinderOp, ToolId, WarpPresetId } from '../vector/types';
+import { WARP_PRESETS } from '../vector/distortion';
 import { formatDocumentTabTitle } from '../vector/precisionTools';
 import type { DistributeMode } from '../vector/precisionTools';
 import { ILLUSTRATOR_FONT_SIZE_PRESETS, TextCharacterPatch } from '../vector/typography';
@@ -869,7 +870,7 @@ export const TopBar: React.FC<TopBarProps> = ({
                   <MenuItem label="Join" shortcut={sc('cmd_object_join', 'Ctrl+J')} disabled={!hasSelection} onClick={() => { setOpenMenu(null); onJoinPaths(); }} />
                   <MenuItem label="Average..." shortcut={sc('cmd_object_average', 'Alt+Ctrl+J')} disabled={!hasSelection} onClick={() => { setOpenMenu(null); (onOpenAverageModal ?? onSimplifyPath)(); }} />
                   <MenuItem label="Outline Stroke" disabled={!hasSelection} onClick={() => { setOpenMenu(null); onOutlineStroke(); }} />
-                  <MenuItem label="Offset Path..." disabled={!hasSelection} onClick={() => { setOpenMenu(null); if (onOpenOffsetPath) onOpenOffsetPath('path', 'offset'); else onOffsetPath(12); }} />
+                  <MenuItem label="Offset Path..." shortcut={sc('cmd_object_offsetPath', 'Shift+Ctrl+Q')} disabled={!hasSelection} onClick={() => { setOpenMenu(null); if (onOpenOffsetPath) onOpenOffsetPath('path', 'offset'); else onOffsetPath(12); }} />
                   <MenuItem label="Outer Outline (1 Siluet)..." disabled={!hasSelection} onClick={() => { setOpenMenu(null); onOpenOffsetPath?.('path', 'silhouette'); }} />
                   <MenuItem label="Simplify..." disabled={!hasSelection} onClick={() => { setOpenMenu(null); (onOpenSimplifyModal ?? onSimplifyPath)(); }} />
                   <MenuItem label="Split Into Grid..." disabled={!hasSelection} onClick={() => { setOpenMenu(null); onOpenSplitGridModal?.(); }} />
@@ -894,7 +895,7 @@ export const TopBar: React.FC<TopBarProps> = ({
                   <MenuItem label="Release" disabled={!hasBlend} onClick={() => { setOpenMenu(null); onReleaseBlend(); }} />
                 </SubMenu>
                 <SubMenu label="Envelope Distort">
-                  <MenuItem label="Make with Warp (Arc)..." disabled={!hasSelection} onClick={() => { setOpenMenu(null); onApplyEnvelopePreset('arc'); }} />
+                  <MenuItem label="Make with Warp..." disabled={!hasSelection} onClick={() => { setOpenMenu(null); onApplyEnvelopePreset('arc'); }} />
                   <MenuItem label="Make with Mesh (3×3)..." disabled={!hasSelection} onClick={() => { setOpenMenu(null); onMakeEnvelopeMesh(); }} />
                   <MenuItem label="Expand" disabled={!hasEnvelope} onClick={() => { setOpenMenu(null); onExpandEnvelope(); }} />
                   <MenuItem label="Release" disabled={!hasEnvelope} onClick={() => { setOpenMenu(null); onReleaseEnvelope(); }} />
@@ -1090,11 +1091,11 @@ export const TopBar: React.FC<TopBarProps> = ({
                   <MenuItem label="Drop Shadow..." shortcut={sc('cmd_effect_lastDialog', 'Alt+Shift+Ctrl+E')} onClick={() => { setOpenMenu(null); onQuickDropShadow?.(); }} />
                 </SubMenu>
                 <SubMenu label="Warp" disabled={!hasSelection}>
-                  {(['arc', 'arch', 'bulge', 'wave', 'flag'] as WarpPresetId[]).map((wp) => (
+                  {WARP_PRESETS.map((wp) => (
                     <MenuItem
-                      key={wp}
-                      label={wp.charAt(0).toUpperCase() + wp.slice(1)}
-                      onClick={() => { setOpenMenu(null); onApplyEnvelopePreset(wp); }}
+                      key={wp.id}
+                      label={`${wp.name}...`}
+                      onClick={() => { setOpenMenu(null); onApplyEnvelopePreset(wp.id); }}
                     />
                   ))}
                 </SubMenu>

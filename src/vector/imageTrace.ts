@@ -2,22 +2,32 @@ import { clamp, fitPolygonToCubicAnchors, rgb01ToHex, round2, uid } from './geom
 import { AnchorPoint, BoundingBox, VectorPath } from './types';
 
 export type ImageTracePreset =
+  | 'default'
   | 'logo'
   | 'bw'
   | 'grayscale'
   | 'color'
+  | 'colors3'
+  | 'colors6'
+  | 'colors16'
+  | 'highFidelityPhoto'
+  | 'lowFidelityPhoto'
+  | 'silhouettes'
+  | 'sketchedArt'
   | 'lineart'
+  | 'technicalDrawing'
   | 'photo'
   | 'centerline';
 
 export interface ImageTraceOptions {
   preset: ImageTracePreset;
-  threshold: number; // 0..255 (used for bw / lineart)
+  threshold: number; // 0..255 (used for bw / lineart / silhouettes / sketchedArt)
   maxColors: number; // 2..24 (used for grayscale / color / logo / photo)
   pathTightness: number; // 1..100 (higher = tighter to pixels)
   corners: number; // 0..100 (higher = sharper corners, lower = smoother curves)
   noiseMinArea: number; // minimum component pixel count (1..100)
   ignoreWhite: boolean;
+  snapCurvesToLines?: boolean;
 }
 
 export interface RasterBuffer {
@@ -37,88 +47,212 @@ export const IMAGE_TRACE_PRESETS: Record<
   ImageTracePreset,
   { label: string; description: string; defaults: Omit<ImageTraceOptions, 'preset'> }
 > = {
-  logo: {
-    label: 'Logo & Ikon',
-    description: 'Warna solid tegas (6 warna), sudut tajam, bebas noise.',
-    defaults: {
-      threshold: 138,
-      maxColors: 6,
-      pathTightness: 82,
-      corners: 78,
-      noiseMinArea: 6,
-      ignoreWhite: true,
-    },
-  },
-  bw: {
-    label: 'Hitam & Putih',
-    description: 'Siluet kontras tinggi 1-bit untuk stempel & cutting sticker.',
+  default: {
+    label: 'Default (Auto)',
+    description: 'Standar Adobe Illustrator: hitam & putih presisi tinggi dengan kurva halus.',
     defaults: {
       threshold: 128,
       maxColors: 2,
-      pathTightness: 78,
-      corners: 70,
-      noiseMinArea: 5,
+      pathTightness: 86,
+      corners: 75,
+      noiseMinArea: 4,
       ignoreWhite: true,
+      snapCurvesToLines: true,
     },
   },
-  grayscale: {
-    label: 'Grayscale (Abu)',
-    description: 'Gradasi monokrom 6 tingkat untuk ilustrasi netral.',
+  logo: {
+    label: 'Logo & Ikon (6 Colors)',
+    description: 'Warna solid tegas (6 warna), lengkungan halus, sudut tajam, bebas noise.',
+    defaults: {
+      threshold: 138,
+      maxColors: 6,
+      pathTightness: 88,
+      corners: 78,
+      noiseMinArea: 5,
+      ignoreWhite: true,
+      snapCurvesToLines: true,
+    },
+  },
+  highFidelityPhoto: {
+    label: 'High Fidelity Photo',
+    description: 'Foto detail sangat tinggi (24 warna), presisi kontur maksimal.',
+    defaults: {
+      threshold: 128,
+      maxColors: 24,
+      pathTightness: 92,
+      corners: 45,
+      noiseMinArea: 6,
+      ignoreWhite: false,
+      snapCurvesToLines: false,
+    },
+  },
+  lowFidelityPhoto: {
+    label: 'Low Fidelity Photo',
+    description: 'Posterisasi foto artistik (12 warna) dengan bentuk vektor bersih.',
+    defaults: {
+      threshold: 128,
+      maxColors: 12,
+      pathTightness: 82,
+      corners: 45,
+      noiseMinArea: 10,
+      ignoreWhite: false,
+      snapCurvesToLines: false,
+    },
+  },
+  colors3: {
+    label: '3 Colors',
+    description: 'Palet 3 warna solid untuk stensil, sablon DTF sederhana & emblem.',
+    defaults: {
+      threshold: 128,
+      maxColors: 3,
+      pathTightness: 86,
+      corners: 76,
+      noiseMinArea: 6,
+      ignoreWhite: true,
+      snapCurvesToLines: true,
+    },
+  },
+  colors6: {
+    label: '6 Colors',
+    description: 'Palet 6 warna untuk logo, lencana, & ilustrasi bersih.',
     defaults: {
       threshold: 128,
       maxColors: 6,
-      pathTightness: 74,
+      pathTightness: 88,
+      corners: 76,
+      noiseMinArea: 5,
+      ignoreWhite: true,
+      snapCurvesToLines: true,
+    },
+  },
+  colors16: {
+    label: '16 Colors',
+    description: 'Palet 16 warna detail tinggi untuk ilustrasi kompleks & maskot.',
+    defaults: {
+      threshold: 128,
+      maxColors: 16,
+      pathTightness: 90,
+      corners: 65,
+      noiseMinArea: 5,
+      ignoreWhite: true,
+      snapCurvesToLines: false,
+    },
+  },
+  grayscale: {
+    label: 'Shades of Gray',
+    description: 'Gradasi monokrom 8 tingkat untuk ilustrasi netral.',
+    defaults: {
+      threshold: 128,
+      maxColors: 8,
+      pathTightness: 82,
       corners: 55,
       noiseMinArea: 6,
       ignoreWhite: true,
+      snapCurvesToLines: false,
+    },
+  },
+  bw: {
+    label: 'Black and White Logo',
+    description: 'Siluet kontras tinggi 1-bit untuk stempel, teks, & cutting sticker.',
+    defaults: {
+      threshold: 128,
+      maxColors: 2,
+      pathTightness: 86,
+      corners: 74,
+      noiseMinArea: 4,
+      ignoreWhite: true,
+      snapCurvesToLines: true,
+    },
+  },
+  sketchedArt: {
+    label: 'Sketched Art',
+    description: 'Menangkap goresan pensil & tinta dengan kontras halus.',
+    defaults: {
+      threshold: 158,
+      maxColors: 2,
+      pathTightness: 84,
+      corners: 55,
+      noiseMinArea: 3,
+      ignoreWhite: true,
+      snapCurvesToLines: false,
+    },
+  },
+  silhouettes: {
+    label: 'Silhouettes',
+    description: 'Bentuk blok siluet solid dengan kurva tepi yang bersih.',
+    defaults: {
+      threshold: 165,
+      maxColors: 2,
+      pathTightness: 82,
+      corners: 68,
+      noiseMinArea: 8,
+      ignoreWhite: true,
+      snapCurvesToLines: true,
+    },
+  },
+  lineart: {
+    label: 'Line Art',
+    description: 'Deteksi garis tepi Sobel untuk gambar sketsa & outline.',
+    defaults: {
+      threshold: 145,
+      maxColors: 2,
+      pathTightness: 86,
+      corners: 68,
+      noiseMinArea: 4,
+      ignoreWhite: true,
+      snapCurvesToLines: true,
+    },
+  },
+  technicalDrawing: {
+    label: 'Technical Drawing',
+    description: 'Garis teknik CAD / blueprint presisi tinggi dengan sudut lurus tajam.',
+    defaults: {
+      threshold: 140,
+      maxColors: 2,
+      pathTightness: 92,
+      corners: 92,
+      noiseMinArea: 3,
+      ignoreWhite: true,
+      snapCurvesToLines: true,
     },
   },
   color: {
-    label: 'Warna Ilustrasi',
+    label: 'Warna Ilustrasi (10 Warna)',
     description: 'Palet 10 warna tersegmentasi untuk poster & vektor flat.',
     defaults: {
       threshold: 128,
       maxColors: 10,
-      pathTightness: 76,
-      corners: 50,
-      noiseMinArea: 6,
+      pathTightness: 86,
+      corners: 60,
+      noiseMinArea: 5,
       ignoreWhite: true,
-    },
-  },
-  lineart: {
-    label: 'Line Art / Sketsa',
-    description: 'Deteksi garis tepi Sobel untuk gambar sketsa & tinta.',
-    defaults: {
-      threshold: 145,
-      maxColors: 2,
-      pathTightness: 84,
-      corners: 65,
-      noiseMinArea: 4,
-      ignoreWhite: true,
+      snapCurvesToLines: false,
     },
   },
   photo: {
-    label: 'Foto Detail',
+    label: 'Foto Detail (16 Warna)',
     description: 'Kuantisasi 16 warna dengan kontur halus menyerupai foto.',
     defaults: {
       threshold: 128,
       maxColors: 16,
-      pathTightness: 86,
-      corners: 35,
-      noiseMinArea: 8,
+      pathTightness: 88,
+      corners: 40,
+      noiseMinArea: 7,
       ignoreWhite: false,
+      snapCurvesToLines: false,
     },
   },
   centerline: {
-    label: 'Centerline (Tulang Garis)',
+    label: 'Centerline (Single-Line)',
     description: 'Ekstrak garis tengah terbuka (single-stroke) untuk sketsa, TTD, dan engraving.',
     defaults: {
       threshold: 138,
       maxColors: 2,
-      pathTightness: 80,
+      pathTightness: 82,
       corners: 45,
       noiseMinArea: 4,
       ignoreWhite: true,
+      snapCurvesToLines: false,
     },
   },
 };
@@ -252,7 +386,7 @@ function quantizeBuffer(
   const total = width * height;
   const labels = new Int32Array(total).fill(-1);
 
-  if (options.preset === 'lineart') {
+  if (options.preset === 'lineart' || options.preset === 'technicalDrawing') {
     const lum = new Float32Array(total);
     for (let i = 0; i < total; i++) {
       const idx = i * 4;
@@ -296,7 +430,12 @@ function quantizeBuffer(
     return { labels, palette };
   }
 
-  if (options.preset === 'bw') {
+  if (
+    options.preset === 'bw' ||
+    options.preset === 'default' ||
+    options.preset === 'silhouettes' ||
+    options.preset === 'sketchedArt'
+  ) {
     for (let i = 0; i < total; i++) {
       const idx = i * 4;
       if (data[idx + 3] < 96) continue;
@@ -329,7 +468,7 @@ function quantizeBuffer(
     return { labels, palette };
   }
 
-  // Deterministic K-means color quantization ('color' | 'logo' | 'photo')
+  // Perceptually weighted deterministic K-means color quantization
   const k = clamp(Math.round(options.maxColors), 2, 24);
   const opaqueIndices: number[] = [];
   for (let i = 0; i < total; i++) {
@@ -344,12 +483,20 @@ function quantizeBuffer(
     return { labels, palette: [] };
   }
 
-  // Deterministic farthest-first seed selection
+  const colorDistSq = (r1: number, g1: number, b1: number, r2: number, g2: number, b2: number) => {
+    const rMean = (r1 + r2) * 0.5;
+    const dr = r1 - r2;
+    const dg = g1 - g2;
+    const db = b1 - b2;
+    return (2 + rMean / 256) * dr * dr + 4 * dg * dg + (2 + (255 - rMean) / 256) * db * db;
+  };
+
+  // Deterministic farthest-first seed selection across sampled pixels
   const centroids: Array<[number, number, number]> = [];
   const firstPx = opaqueIndices[0] * 4;
   centroids.push([data[firstPx], data[firstPx + 1], data[firstPx + 2]]);
 
-  const step = Math.max(1, Math.floor(opaqueIndices.length / 280));
+  const step = Math.max(1, Math.floor(opaqueIndices.length / 900));
   const sampleIndices: number[] = [];
   for (let s = 0; s < opaqueIndices.length; s += step) {
     sampleIndices.push(opaqueIndices[s]);
@@ -364,7 +511,7 @@ function quantizeBuffer(
       const b = data[pIdx * 4 + 2];
       let minDist = Infinity;
       for (const [cr, cg, cb] of centroids) {
-        const d = (r - cr) ** 2 + (g - cg) ** 2 + (b - cb) ** 2;
+        const d = colorDistSq(r, g, b, cr, cg, cb);
         if (d < minDist) minDist = d;
       }
       if (minDist > bestDist) {
@@ -372,7 +519,7 @@ function quantizeBuffer(
         bestPx = pIdx;
       }
     }
-    if (bestPx < 0 || bestDist < 18) break;
+    if (bestPx < 0 || bestDist < 85) break;
     centroids.push([data[bestPx * 4], data[bestPx * 4 + 1], data[bestPx * 4 + 2]]);
   }
 
@@ -382,7 +529,7 @@ function quantizeBuffer(
   const sumB = new Float64Array(actualK);
   const counts = new Int32Array(actualK);
 
-  for (let iter = 0; iter < 5; iter++) {
+  for (let iter = 0; iter < 8; iter++) {
     sumR.fill(0);
     sumG.fill(0);
     sumB.fill(0);
@@ -396,7 +543,7 @@ function quantizeBuffer(
       let bestD = Infinity;
       for (let c = 0; c < actualK; c++) {
         const [cr, cg, cb] = centroids[c];
-        const d = (r - cr) ** 2 + (g - cg) ** 2 + (b - cb) ** 2;
+        const d = colorDistSq(r, g, b, cr, cg, cb);
         if (d < bestD) {
           bestD = d;
           bestC = c;
@@ -502,23 +649,92 @@ function rdpClosedPoints(pts: GridPoint[], eps: number): GridPoint[] {
   return simplified.length >= 3 ? simplified : pts;
 }
 
+/**
+ * Corner-preserving sub-pixel contour relaxation:
+ * Smooths single-pixel staircase diagonal edges while locking genuine geometric corners
+ * (long edges meeting at sharp angles) so rounded shapes turn into silky cubic Bezier curves
+ * without rounding rectangle/triangle corners.
+ */
+function smoothCornerPreservingPolygon(
+  pts: GridPoint[],
+  stepSizePx: number,
+  cornersSetting: number,
+  passes = 2
+): GridPoint[] {
+  if (pts.length <= 4) return pts;
+  const cornerLockCos = Math.cos(((145 - cornersSetting * 0.55) * Math.PI) / 180);
+  const longEdgeCutoff = stepSizePx * 2.15;
+  let curr = pts;
+
+  for (let pass = 0; pass < passes; pass++) {
+    const next: GridPoint[] = [];
+    for (let i = 0; i < curr.length; i++) {
+      const prev = curr[(i - 1 + curr.length) % curr.length];
+      const p = curr[i];
+      const nxt = curr[(i + 1) % curr.length];
+      const v1x = p.x - prev.x;
+      const v1y = p.y - prev.y;
+      const v2x = nxt.x - p.x;
+      const v2y = nxt.y - p.y;
+      const len1 = Math.hypot(v1x, v1y);
+      const len2 = Math.hypot(v2x, v2y);
+
+      const isGenuineSharpCorner =
+        cornersSetting >= 45 &&
+        len1 >= longEdgeCutoff &&
+        len2 >= longEdgeCutoff &&
+        len1 > 0 &&
+        len2 > 0 &&
+        (v1x * v2x + v1y * v2y) / (len1 * len2) < cornerLockCos;
+
+      if (isGenuineSharpCorner) {
+        next.push(p);
+      } else {
+        // Weighted sub-pixel relaxation eliminates 1px staircase steps cleanly
+        next.push({
+          x: 0.25 * prev.x + 0.5 * p.x + 0.25 * nxt.x,
+          y: 0.25 * prev.y + 0.5 * p.y + 0.25 * nxt.y,
+        });
+      }
+    }
+    curr = next;
+  }
+  return curr;
+}
+
+function flattenNearlyStraightCurves(anchors: AnchorPoint[], maxDeviatePx = 0.32): AnchorPoint[] {
+  if (anchors.length < 3) return anchors;
+  return anchors.map((pt, idx) => {
+    const nextPt = anchors[(idx + 1) % anchors.length];
+    if (!pt.handleOut && !nextPt.handleIn) return pt;
+    const hOutLen = Math.hypot(pt.handleOut?.dx ?? 0, pt.handleOut?.dy ?? 0);
+    const hInLen = Math.hypot(nextPt.handleIn?.dx ?? 0, nextPt.handleIn?.dy ?? 0);
+    if (hOutLen <= maxDeviatePx && hInLen <= maxDeviatePx) {
+      return { ...pt, handleOut: undefined };
+    }
+    return pt;
+  });
+}
+
 function fitAnchorsWithCorners(
   pts: GridPoint[],
-  cornersSetting: number
+  cornersSetting: number,
+  snapCurvesToLines = true
 ): AnchorPoint[] {
   if (pts.length < 3) return pts.map((p) => ({ x: round2(p.x), y: round2(p.y) }));
   const smoothRatio = clamp((100 - cornersSetting) / 100, 0, 1);
-  if (smoothRatio < 0.08) {
+  if (smoothRatio < 0.04) {
     return pts.map((p) => ({ x: round2(p.x), y: round2(p.y), smooth: false }));
   }
 
-  const cornerAngleDeg = clamp(24 + cornersSetting * 0.48, 24, 72);
-  const errorTol = clamp(0.65 + smoothRatio * 2.1, 0.55, 2.75);
-  return fitPolygonToCubicAnchors(pts, true, {
+  const cornerAngleDeg = clamp(24 + cornersSetting * 0.52, 24, 78);
+  const errorTol = clamp(0.42 + smoothRatio * 1.65, 0.38, 2.15);
+  const fitted = fitPolygonToCubicAnchors(pts, true, {
     errorTolerance: errorTol,
     cornerAngleDeg,
-    maxCornerEdgePx: 140,
+    maxCornerEdgePx: 180,
   });
+  return snapCurvesToLines ? flattenNearlyStraightCurves(fitted) : fitted;
 }
 
 function traceComponentLoops(
@@ -815,9 +1031,22 @@ export function traceRasterBufferToPaths(
   options: ImageTraceOptions,
   layerId: string
 ): ImageTraceResult {
-  let work = downscaleBuffer(rawBuffer, 640);
-  if (options.preset === 'photo' || options.preset === 'color' || options.preset === 'logo') {
-    work = bilateralSmoothBuffer(work, options.preset === 'logo' ? 20 : 28);
+  let work = downscaleBuffer(rawBuffer, 920);
+  if (
+    options.preset === 'photo' ||
+    options.preset === 'highFidelityPhoto' ||
+    options.preset === 'lowFidelityPhoto' ||
+    options.preset === 'color' ||
+    options.preset === 'colors3' ||
+    options.preset === 'colors6' ||
+    options.preset === 'colors16' ||
+    options.preset === 'logo'
+  ) {
+    const sigma =
+      options.preset === 'logo' || options.preset === 'colors3' || options.preset === 'colors6'
+        ? 18
+        : 26;
+    work = bilateralSmoothBuffer(work, sigma);
   }
   if (options.preset === 'centerline') {
     return traceCenterlinePaths(work, targetBounds, options, layerId);
@@ -833,8 +1062,9 @@ export function traceRasterBufferToPaths(
 
   const scaleX = targetBounds.width / Math.max(1, width);
   const scaleY = targetBounds.height / Math.max(1, height);
-  // Higher pathTightness (100) => smaller tolerance (0.35px); lower (1) => looser (4.2px)
-  const eps = clamp(4.2 - (options.pathTightness / 100) * 3.85, 0.35, 4.5);
+  // Tightness 100 => 0.25px error; lower => up to 3.2px
+  const eps = clamp(3.4 - (options.pathTightness / 100) * 3.15, 0.25, 3.6);
+  const pixelStepPx = Math.max(scaleX, scaleY);
 
   const paths: VectorPath[] = [];
   const usedPalette = new Set<string>();
@@ -890,10 +1120,18 @@ export function traceRasterBufferToPaths(
         x: targetBounds.x + pt.x * scaleX,
         y: targetBounds.y + pt.y * scaleY,
       }));
-      const simplified = rdpClosedPoints(scaled, eps);
+      const relaxed =
+        options.preset === 'technicalDrawing'
+          ? scaled
+          : smoothCornerPreservingPolygon(scaled, pixelStepPx, options.corners, 2);
+      const simplified = rdpClosedPoints(relaxed, eps);
       if (simplified.length < 3) continue;
       const area = signedAreaScreen(simplified);
-      const fitted = fitAnchorsWithCorners(simplified, options.corners);
+      const fitted = fitAnchorsWithCorners(
+        simplified,
+        options.corners,
+        options.snapCurvesToLines ?? true
+      );
       if (area >= 0) {
         outers.push({ ring: fitted, area: Math.abs(area) });
       } else {
@@ -963,7 +1201,7 @@ export function traceRasterBufferToPaths(
  */
 export function loadRasterBufferFromUrl(
   src: string,
-  maxDim = 480
+  maxDim = 800
 ): Promise<{ buffer: RasterBuffer; naturalWidth: number; naturalHeight: number }> {
   return new Promise((resolve, reject) => {
     if (typeof Image === 'undefined' || typeof document === 'undefined') {

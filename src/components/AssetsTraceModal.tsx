@@ -35,6 +35,7 @@ interface ImageTraceModalProps {
   targetImage: VectorImage | null;
   layerId: string;
   artboardCenter: { x: number; y: number };
+  initialPreset?: ImageTracePreset;
   onApplyTrace: (paths: VectorPath[], replaceImageId?: string) => void;
 }
 
@@ -44,6 +45,7 @@ export const ImageTraceModal: React.FC<ImageTraceModalProps> = ({
   targetImage,
   layerId,
   artboardCenter,
+  initialPreset = 'logo',
   onApplyTrace,
 }) => {
   const fileRef = useRef<HTMLInputElement>(null);
@@ -53,16 +55,17 @@ export const ImageTraceModal: React.FC<ImageTraceModalProps> = ({
   const [naturalSize, setNaturalSize] = useState<{ w: number; h: number }>({ w: 220, h: 220 });
   const [loadError, setLoadError] = useState<string | null>(null);
   const [replaceSource, setReplaceSource] = useState<boolean>(true);
+  const [traceViewMode, setTraceViewMode] = useState<'result' | 'outlines'>('result');
   const [options, setOptions] = useState<ImageTraceOptions>({
-    preset: 'logo',
-    ...IMAGE_TRACE_PRESETS.logo.defaults,
+    preset: initialPreset,
+    ...IMAGE_TRACE_PRESETS[initialPreset].defaults,
   });
 
   const loadImageUrl = (url: string, name: string) => {
     setLoadError(null);
     setSourceUrl(url);
     setSourceName(name);
-    loadRasterBufferFromUrl(url, 480)
+    loadRasterBufferFromUrl(url, 800)
       .then(({ buffer, naturalWidth, naturalHeight }) => {
         setRasterBuffer(buffer);
         setNaturalSize({ w: naturalWidth, h: naturalHeight });
@@ -75,6 +78,12 @@ export const ImageTraceModal: React.FC<ImageTraceModalProps> = ({
 
   useEffect(() => {
     if (!isOpen) return;
+    if (initialPreset && IMAGE_TRACE_PRESETS[initialPreset]) {
+      setOptions({
+        preset: initialPreset,
+        ...IMAGE_TRACE_PRESETS[initialPreset].defaults,
+      });
+    }
     if (targetImage && targetImage.href && targetImage.linkStatus !== 'missing') {
       setReplaceSource(true);
       loadImageUrl(targetImage.href, targetImage.sourceFilename ?? targetImage.name);
@@ -86,7 +95,7 @@ export const ImageTraceModal: React.FC<ImageTraceModalProps> = ({
       }
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [isOpen, targetImage?.id]);
+  }, [isOpen, targetImage?.id, initialPreset]);
 
   const targetBounds = useMemo(() => {
     if (targetImage) {
@@ -240,24 +249,37 @@ export const ImageTraceModal: React.FC<ImageTraceModalProps> = ({
             )}
 
             <div>
-              <label className="block text-[11px] font-medium text-[#9CA3AF] mb-1.5">
-                Preset Tracing
+              <label htmlFor="trace-preset-select" className="block text-[11px] font-medium text-[#9CA3AF] mb-1.5">
+                Preset Tracing (Adobe Illustrator Style)
               </label>
-              <div className="grid grid-cols-2 gap-1.5">
-                {(Object.keys(IMAGE_TRACE_PRESETS) as ImageTracePreset[]).map((key) => {
+              <select
+                id="trace-preset-select"
+                aria-label="Preset Tracing"
+                value={options.preset}
+                onChange={(e) => handlePresetChange(e.target.value as ImageTracePreset)}
+                className="w-full mb-2 bg-[#141518] border border-[#32353D] rounded-lg px-2.5 py-1.5 text-xs text-white focus:border-[#2F80ED] focus:outline-none"
+              >
+                {(Object.keys(IMAGE_TRACE_PRESETS) as ImageTracePreset[]).map((key) => (
+                  <option key={key} value={key}>
+                    {IMAGE_TRACE_PRESETS[key].label}
+                  </option>
+                ))}
+              </select>
+              <div className="grid grid-cols-3 gap-1.5">
+                {(['colors6', 'colors3', 'colors16', 'bw', 'highFidelityPhoto', 'silhouettes'] as ImageTracePreset[]).map((key) => {
                   const active = options.preset === key;
                   return (
                     <button
                       key={key}
                       type="button"
                       onClick={() => handlePresetChange(key)}
-                      className={`px-2.5 py-2 rounded-lg text-left border transition-colors ${
+                      className={`px-2 py-1.5 rounded-lg text-left border transition-colors ${
                         active
                           ? 'bg-[#2F80ED]/20 border-[#2F80ED] text-white'
                           : 'bg-[#23252B] border-[#32353D] text-[#D1D5DB] hover:bg-[#2A2D34]'
                       }`}
                     >
-                      <div className="text-xs font-medium">{IMAGE_TRACE_PRESETS[key].label}</div>
+                      <div className="text-[11px] font-medium truncate">{IMAGE_TRACE_PRESETS[key].label}</div>
                     </button>
                   );
                 })}
@@ -268,7 +290,13 @@ export const ImageTraceModal: React.FC<ImageTraceModalProps> = ({
             </div>
 
             <div className="space-y-3 bg-[#141518] p-3.5 rounded-lg border border-[#32353D]">
-              {(options.preset === 'bw' || options.preset === 'lineart') && (
+              {(options.preset === 'bw' ||
+                options.preset === 'default' ||
+                options.preset === 'silhouettes' ||
+                options.preset === 'sketchedArt' ||
+                options.preset === 'lineart' ||
+                options.preset === 'technicalDrawing' ||
+                options.preset === 'centerline') && (
                 <div>
                   <div className="flex justify-between text-[11px] mb-1">
                     <span className="text-[#D1D5DB]">Threshold (Ambang Batas)</span>
@@ -288,7 +316,13 @@ export const ImageTraceModal: React.FC<ImageTraceModalProps> = ({
                 </div>
               )}
 
-              {options.preset !== 'bw' && options.preset !== 'lineart' && (
+              {options.preset !== 'bw' &&
+                options.preset !== 'default' &&
+                options.preset !== 'silhouettes' &&
+                options.preset !== 'sketchedArt' &&
+                options.preset !== 'lineart' &&
+                options.preset !== 'technicalDrawing' &&
+                options.preset !== 'centerline' && (
                 <div>
                   <div className="flex justify-between text-[11px] mb-1">
                     <span className="text-[#D1D5DB]">Jumlah Warna (Colors)</span>
@@ -374,6 +408,18 @@ export const ImageTraceModal: React.FC<ImageTraceModalProps> = ({
                 Abaikan Latar Putih (Ignore White)
               </label>
 
+              <label className="flex items-center gap-2 text-xs text-[#E5E7EB] cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={options.snapCurvesToLines ?? true}
+                  onChange={(e) =>
+                    setOptions((prev) => ({ ...prev, snapCurvesToLines: e.target.checked }))
+                  }
+                  className="accent-[#2F80ED]"
+                />
+                Snap Curves to Lines (Garis Lurus Rapi)
+              </label>
+
               {targetImage && (
                 <label className="flex items-center gap-2 text-xs text-[#E5E7EB] cursor-pointer">
                   <input
@@ -409,15 +455,24 @@ export const ImageTraceModal: React.FC<ImageTraceModalProps> = ({
               </div>
 
               <div className="bg-[#141518] border border-[#32353D] rounded-lg p-3 flex flex-col">
-                <div className="text-[11px] font-medium text-[#9CA3AF] mb-2 flex items-center justify-between">
+                <div className="text-[11px] font-medium text-[#9CA3AF] mb-2 flex items-center justify-between gap-2">
                   <span className="flex items-center gap-1.5">
-                    <Sparkles className="w-3.5 h-3.5 text-[#FF9A00]" /> Hasil Vektor Langsung
+                    <Sparkles className="w-3.5 h-3.5 text-[#FF9A00]" /> Hasil Vektor
                   </span>
-                  {traceResult && (
-                    <span className="font-mono-num text-[10px] text-[#60A5FA]">
-                      {traceResult.paths.length} path
-                    </span>
-                  )}
+                  <div className="flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => setTraceViewMode((m) => (m === 'result' ? 'outlines' : 'result'))}
+                      className="px-1.5 py-0.5 rounded bg-[#23252B] hover:bg-[#32353D] border border-[#3E424D] text-[10px] text-[#E5E7EB]"
+                    >
+                      {traceViewMode === 'result' ? 'Outlines' : 'Result'}
+                    </button>
+                    {traceResult && (
+                      <span className="font-mono-num text-[10px] text-[#60A5FA]">
+                        {traceResult.paths.length} path
+                      </span>
+                    )}
+                  </div>
                 </div>
                 <div className="flex-1 rounded bg-white flex items-center justify-center overflow-hidden p-2">
                   {traceResult && traceResult.paths.length > 0 ? (
@@ -429,10 +484,14 @@ export const ImageTraceModal: React.FC<ImageTraceModalProps> = ({
                         <path
                           key={p.id}
                           d={pathToSvgD(p)}
-                          fill={p.closed ? (p.fill ?? 'none') : 'none'}
+                          fill={traceViewMode === 'outlines' ? 'none' : p.closed ? (p.fill ?? 'none') : 'none'}
                           fillRule={p.fillRule ?? 'evenodd'}
-                          stroke={p.stroke ?? 'none'}
-                          strokeWidth={p.strokeWidth ?? (p.closed ? 0 : 1.5)}
+                          stroke={traceViewMode === 'outlines' ? '#2563EB' : p.stroke ?? 'none'}
+                          strokeWidth={
+                            traceViewMode === 'outlines'
+                              ? Math.max(0.6, targetBounds.width / 320)
+                              : p.strokeWidth ?? (p.closed ? 0 : 1.5)
+                          }
                           strokeLinecap="round"
                           strokeLinejoin="round"
                         />

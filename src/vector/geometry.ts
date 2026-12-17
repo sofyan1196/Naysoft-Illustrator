@@ -9,7 +9,71 @@ import {
   OffsetPathOptions,
   VectorObject,
   VectorPath,
+  VectorText,
 } from './types';
+
+export interface WheelViewportInput {
+  deltaX: number;
+  deltaY: number;
+  altKey: boolean;
+  ctrlKey: boolean;
+  metaKey: boolean;
+  shiftKey?: boolean;
+  cursorX: number;
+  cursorY: number;
+  zoom: number;
+  pan: { x: number; y: number };
+}
+
+export function computeWheelViewportUpdate(input: WheelViewportInput): {
+  zoom?: number;
+  pan: { x: number; y: number };
+} {
+  const { deltaX, deltaY, altKey, ctrlKey, metaKey, shiftKey, cursorX, cursorY, zoom, pan } = input;
+  if (altKey) {
+    const primaryDelta = Math.abs(deltaY) >= Math.abs(deltaX) ? deltaY : deltaX;
+    if (primaryDelta === 0) return { pan };
+    const factor = primaryDelta < 0 ? 1.12 : 1 / 1.12;
+    const nextZoom = Math.min(64, Math.max(0.05, +(zoom * factor).toFixed(3)));
+    if (zoom > 0) {
+      return {
+        zoom: nextZoom,
+        pan: {
+          x: round2(cursorX - ((cursorX - pan.x) * nextZoom) / zoom),
+          y: round2(cursorY - ((cursorY - pan.y) * nextZoom) / zoom),
+        },
+      };
+    }
+    return { zoom: nextZoom, pan };
+  }
+
+  if (ctrlKey || metaKey) {
+    // Ctrl + Scroll pans horizontally (left/right), matching Adobe Illustrator Windows behavior
+    const horizDelta = Math.abs(deltaX) > Math.abs(deltaY) ? deltaX : deltaY;
+    return {
+      pan: {
+        x: round2(pan.x - horizDelta),
+        y: pan.y,
+      },
+    };
+  }
+
+  if (shiftKey && Math.abs(deltaX) < 0.01) {
+    return {
+      pan: {
+        x: round2(pan.x - deltaY),
+        y: pan.y,
+      },
+    };
+  }
+
+  return {
+    pan: {
+      x: round2(pan.x - deltaX),
+      y: round2(pan.y - deltaY),
+    },
+  };
+}
 
 export function uid(prefix = 'obj'): string {
   return `${prefix}_${Math.random().toString(36).slice(2, 9)}`;
@@ -653,6 +717,14 @@ export function convertObjectToPath(obj: VectorObject): VectorPath {
   };
 }
 
+let registeredTextWidthMeasurer: ((line: string, obj: VectorText) => number) | null = null;
+
+export function setTextWidthMeasurer(
+  fn: ((line: string, obj: VectorText) => number) | null
+): void {
+  registeredTextWidthMeasurer = fn;
+}
+
 export function getObjectBounds(obj: VectorObject): BoundingBox {
   if (obj.type === 'rect' || obj.type === 'image' || obj.type === 'symbol') {
     return { x: obj.x, y: obj.y, width: obj.width, height: obj.height };
@@ -697,8 +769,14 @@ export function getObjectBounds(obj: VectorObject): BoundingBox {
       return { x: obj.x, y: obj.y - obj.fontSize * 0.9, width: round2(w), height: round2(h) };
     }
     const lines = obj.text.split('\n');
+    let measuredMaxW = 0;
+    if (registeredTextWidthMeasurer) {
+      for (const ln of lines) {
+        measuredMaxW = Math.max(measuredMaxW, registeredTextWidthMeasurer(ln, obj));
+      }
+    }
     const maxChars = Math.max(1, ...lines.map((l) => l.length));
-    const w = Math.max(24, maxChars * obj.fontSize * 0.56 * sx);
+    const w = Math.max(12, measuredMaxW > 0 ? measuredMaxW : maxChars * obj.fontSize * 0.56 * sx);
     const lh = obj.fontSize * (obj.lineHeight ?? 1.25) * sy;
     const h = Math.max(obj.fontSize * 1.15 * sy, obj.fontSize * 1.15 * sy + (lines.length - 1) * lh);
     let bx = obj.x;
@@ -1005,11 +1083,23 @@ export function scaleObjectToBounds(obj: VectorObject, newBox: BoundingBox): Vec
         pathPoints: scaledPts,
       };
     }
+    const oldHeight = Math.max(1, oldBox.height);
+    const oldWidth = Math.max(1, oldBox.width);
+    const newFontSize = Math.max(8, round2(obj.fontSize * sy));
+    let nextX = newBox.x;
+    if (obj.textAlign === 'center') nextX = newBox.x + newBox.width / 2;
+    else if (obj.textAlign === 'right') nextX = newBox.x + newBox.width;
+    const baselineOffsetRatio = clamp((obj.y - oldBox.y) / oldHeight, 0.35, 1.15);
+    const curScaleX = obj.scaleX ?? 100;
+    const stretchRatio = oldWidth > 1 && Math.abs(sx / sy - 1) > 0.02 ? sx / sy : 1;
+    const nextScaleX =
+      stretchRatio !== 1 ? clamp(round2(curScaleX * stretchRatio), 25, 400) : curScaleX;
     return {
       ...obj,
-      x: newBox.x,
-      y: newBox.y + newBox.height * 0.85,
-      fontSize: Math.max(8, round2(obj.fontSize * sy)),
+      x: round2(nextX),
+      y: round2(newBox.y + newBox.height * baselineOffsetRatio),
+      fontSize: newFontSize,
+      scaleX: nextScaleX,
     };
   }
   return {

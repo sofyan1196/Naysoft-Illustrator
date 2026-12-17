@@ -1,4 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import {
   AlignCenter,
   AlignCenterHorizontal,
@@ -32,12 +33,16 @@ import {
 } from 'lucide-react';
 import {
   AlignMode,
+  ArrowheadType,
   ColorSwatch,
   FontEntry,
+  StrokeAlign,
   ToolId,
   VectorDocument,
   VectorObject,
 } from '../vector/types';
+import type { StrokeUpdatePatch } from '../vector/windowPanels';
+import { IMAGE_TRACE_PRESETS, ImageTracePreset } from '../vector/imageTrace';
 import { getMultiBounds, round2 } from '../vector/geometry';
 import {
   REFERENCE_POINT_FACTORS,
@@ -85,6 +90,7 @@ interface ControlBarProps {
   onChangeStroke: (hex: string | null) => void;
   onChangeStrokeWidth: (w: number) => void;
   onChangeStrokeDash: (dash: 'solid' | 'dashed' | 'dotted') => void;
+  onChangeStrokeProps?: (patch: StrokeUpdatePatch) => void;
   onApplyWidthProfile?: (profileId: string) => void;
   onChangeOpacity: (op: number) => void;
   onUpdateSelectedBounds?: (patch: { x?: number; y?: number; width?: number; height?: number }) => void;
@@ -96,6 +102,9 @@ interface ControlBarProps {
   onCreateTextOutlines?: () => void;
   onExpandAppearance?: () => void;
   onOutlineStroke?: () => void;
+  onOpenImageTrace?: (preset?: ImageTracePreset) => void;
+  onQuickImageTrace?: (preset: ImageTracePreset) => void;
+  onCreateImageMask?: (imageId: string) => void;
   outlineMode: boolean;
   onToggleOutline: () => void;
   smartGuides: boolean;
@@ -132,6 +141,30 @@ interface ControlBarProps {
 
 const STROKE_WEIGHT_PRESETS = [0, 0.25, 0.5, 0.75, 1, 2, 3, 5, 8, 10, 14, 20];
 
+const ILLUSTRATOR_TRACE_CONTROL_PRESETS: Array<{ id: ImageTracePreset; label: string }> = [
+  { id: 'default', label: 'Default' },
+  { id: 'highFidelityPhoto', label: 'High Fidelity Photo' },
+  { id: 'lowFidelityPhoto', label: 'Low Fidelity Photo' },
+  { id: 'colors3', label: '3 Colors' },
+  { id: 'colors6', label: '6 Colors' },
+  { id: 'colors16', label: '16 Colors' },
+  { id: 'grayscale', label: 'Shades of Gray' },
+  { id: 'bw', label: 'Black and White Logo' },
+  { id: 'sketchedArt', label: 'Sketched Art' },
+  { id: 'silhouettes', label: 'Silhouettes' },
+  { id: 'lineart', label: 'Line Art' },
+  { id: 'technicalDrawing', label: 'Technical Drawing' },
+];
+
+const ARROWHEAD_OPTIONS: Array<{ value: ArrowheadType; label: string }> = [
+  { value: 'none', label: 'None' },
+  { value: 'triangle', label: 'Arrow (Solid)' },
+  { value: 'open', label: 'Arrow (Open)' },
+  { value: 'diamond', label: 'Diamond' },
+  { value: 'circle', label: 'Circle' },
+  { value: 'square', label: 'Square' },
+];
+
 export const ControlBar: React.FC<ControlBarProps> = ({
   documents,
   activeDocId,
@@ -156,6 +189,7 @@ export const ControlBar: React.FC<ControlBarProps> = ({
   onChangeStroke,
   onChangeStrokeWidth,
   onChangeStrokeDash,
+  onChangeStrokeProps,
   onApplyWidthProfile,
   onChangeOpacity,
   onUpdateSelectedBounds,
@@ -167,6 +201,9 @@ export const ControlBar: React.FC<ControlBarProps> = ({
   onCreateTextOutlines,
   onExpandAppearance,
   onOutlineStroke,
+  onOpenImageTrace,
+  onQuickImageTrace,
+  onCreateImageMask,
   outlineMode,
   onToggleOutline,
   smartGuides,
@@ -206,24 +243,56 @@ export const ControlBar: React.FC<ControlBarProps> = ({
   const [draggingSelection, setDraggingSelection] = useState(false);
   const [dropTargetTabId, setDropTargetTabId] = useState<string | null>(null);
   const [openColorMenu, setOpenColorMenu] = useState<'fill' | 'stroke' | null>(null);
+  const [strokePanelOpen, setStrokePanelOpen] = useState(false);
+  const [strokePopoverPos, setStrokePopoverPos] = useState<{ left: number; top: number }>({
+    left: 120,
+    top: 68,
+  });
+  const [imageTraceMenuOpen, setImageTraceMenuOpen] = useState(false);
+  const [imageTraceMenuPos, setImageTraceMenuPos] = useState<{ left: number; top: number }>({
+    left: 320,
+    top: 68,
+  });
   const [snapPopoverOpen, setSnapPopoverOpen] = useState(false);
   const [anchorCornerRadius, setAnchorCornerRadius] = useState(12);
   const swatchPopoverRef = useRef<HTMLDivElement>(null);
+  const strokeTriggerRef = useRef<HTMLButtonElement>(null);
+  const strokePanelRef = useRef<HTMLDivElement>(null);
+  const imageTraceRef = useRef<HTMLDivElement>(null);
+  const imageTracePortalRef = useRef<HTMLDivElement>(null);
   const snapPopoverRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
-    if (!openColorMenu && !snapPopoverOpen) return;
+    if (!openColorMenu && !snapPopoverOpen && !strokePanelOpen && !imageTraceMenuOpen) return;
     const handleOutside = (e: MouseEvent) => {
-      if (openColorMenu && swatchPopoverRef.current && !swatchPopoverRef.current.contains(e.target as Node)) {
+      const target = e.target as Node;
+      if (openColorMenu && swatchPopoverRef.current && !swatchPopoverRef.current.contains(target)) {
         setOpenColorMenu(null);
       }
-      if (snapPopoverOpen && snapPopoverRef.current && !snapPopoverRef.current.contains(e.target as Node)) {
+      if (
+        strokePanelOpen &&
+        strokePanelRef.current &&
+        !strokePanelRef.current.contains(target) &&
+        strokeTriggerRef.current &&
+        !strokeTriggerRef.current.contains(target)
+      ) {
+        setStrokePanelOpen(false);
+      }
+      if (
+        imageTraceMenuOpen &&
+        imageTraceRef.current &&
+        !imageTraceRef.current.contains(target) &&
+        (!imageTracePortalRef.current || !imageTracePortalRef.current.contains(target))
+      ) {
+        setImageTraceMenuOpen(false);
+      }
+      if (snapPopoverOpen && snapPopoverRef.current && !snapPopoverRef.current.contains(target)) {
         setSnapPopoverOpen(false);
       }
     };
     window.addEventListener('mousedown', handleOutside);
     return () => window.removeEventListener('mousedown', handleOutside);
-  }, [openColorMenu, snapPopoverOpen]);
+  }, [openColorMenu, snapPopoverOpen, strokePanelOpen, imageTraceMenuOpen]);
 
   const primary = selectedObjects.length === 1 ? selectedObjects[0] : null;
   const selectedTextObjects = selectedObjects.filter(
@@ -259,6 +328,16 @@ export const ControlBar: React.FC<ControlBarProps> = ({
   const displayStrokeW =
     selectedObjects.length > 0 ? selectedObjects[0].strokeWidth : activeStrokeWidth;
   const displayDash = selectedObjects.length > 0 ? selectedObjects[0].strokeDash ?? 'solid' : 'solid';
+  const displayDashArray = selectedObjects.length > 0 ? selectedObjects[0].strokeDashArray : undefined;
+  const displayCap = selectedObjects.length > 0 ? selectedObjects[0].strokeCap ?? 'butt' : 'butt';
+  const displayJoin = selectedObjects.length > 0 ? selectedObjects[0].strokeJoin ?? 'miter' : 'miter';
+  const displayMiterLimit = selectedObjects.length > 0 ? selectedObjects[0].strokeMiterLimit ?? 4 : 4;
+  const displayStrokeAlign = selectedObjects.length > 0 ? selectedObjects[0].strokeAlign ?? 'center' : 'center';
+  const displayArrowStart = selectedObjects.length > 0 ? selectedObjects[0].arrowStart ?? 'none' : 'none';
+  const displayArrowEnd = selectedObjects.length > 0 ? selectedObjects[0].arrowEnd ?? 'none' : 'none';
+  const displayArrowScalePct = Math.round(
+    (selectedObjects.length > 0 ? selectedObjects[0].arrowScale ?? 1 : 1) * 100
+  );
   const displayOpacity = selectedObjects.length > 0 ? Math.round(selectedObjects[0].opacity * 100) : 100;
   const displayRotation = selectedObjects.length > 0 ? round2(selectedObjects[0].rotation) : 0;
   const hasGroup = selectedObjects.some((o) => Boolean(o.groupId));
@@ -266,6 +345,16 @@ export const ControlBar: React.FC<ControlBarProps> = ({
     primary && 'widthProfile' in primary && Array.isArray(primary.widthProfile) && primary.widthProfile.length > 0
       ? 'custom'
       : 'uniform';
+
+  const applyStrokePatch = (patch: StrokeUpdatePatch) => {
+    if (onChangeStrokeProps) {
+      onChangeStrokeProps(patch);
+      return;
+    }
+    if (patch.stroke !== undefined) onChangeStroke(patch.stroke);
+    if (patch.strokeWidth !== undefined) onChangeStrokeWidth(patch.strokeWidth);
+    if (patch.strokeDash !== undefined) onChangeStrokeDash(patch.strokeDash);
+  };
 
   const selectionTypeLabel = getSelectionTypeLabel(
     selectedObjects,
@@ -366,9 +455,30 @@ export const ControlBar: React.FC<ControlBarProps> = ({
                 <ChevronDown className="w-2.5 h-2.5 text-[#A0A0A0]" />
               </button>
 
-              <span className={`text-[11px] text-[#B8B8B8] ml-0.5 ${showCharacterStrip || showAnchorStrip ? 'hidden 2xl:inline' : ''}`}>
+              <button
+                ref={strokeTriggerRef}
+                type="button"
+                aria-label="Buka Panel Stroke"
+                aria-expanded={strokePanelOpen}
+                title="Stroke Panel — Klik untuk atur Weight, Cap, Corner, Align Stroke, Dashed Line & Arrowheads"
+                onClick={() => {
+                  setOpenColorMenu(null);
+                  setImageTraceMenuOpen(false);
+                  if (strokeTriggerRef.current) {
+                    const r = strokeTriggerRef.current.getBoundingClientRect();
+                    setStrokePopoverPos({
+                      left: Math.max(8, Math.min(window.innerWidth - 280, Math.round(r.left))),
+                      top: Math.round(r.bottom + 6),
+                    });
+                  }
+                  setStrokePanelOpen((v) => !v);
+                }}
+                className={`text-[11px] font-medium underline decoration-[#60A5FA]/70 underline-offset-2 whitespace-nowrap ml-0.5 transition-colors ${
+                  strokePanelOpen ? 'text-white' : 'text-[#D6D6D6] hover:text-white'
+                }`}
+              >
                 Stroke:
-              </span>
+              </button>
               <select
                 aria-label="Preset Ketebalan Stroke"
                 value={STROKE_WEIGHT_PRESETS.includes(displayStrokeW) ? String(displayStrokeW) : 'custom'}
@@ -420,6 +530,417 @@ export const ControlBar: React.FC<ControlBarProps> = ({
                   )}
                 </select>
               )}
+
+              {/* Illustrator-Style Control Bar Stroke Panel Popover */}
+              {strokePanelOpen &&
+                typeof document !== 'undefined' &&
+                createPortal(
+                  <div
+                    ref={strokePanelRef}
+                    data-testid="controlbar-stroke-popover"
+                    role="dialog"
+                    aria-label="Stroke Panel"
+                    style={{ left: strokePopoverPos.left, top: strokePopoverPos.top }}
+                    className="fixed z-[9999] w-[268px] bg-[#323232] border border-[#525252] rounded shadow-[0_12px_32px_rgba(0,0,0,0.65)] text-[#EAEAEA] text-[11px] overflow-hidden"
+                  >
+                  <div className="px-2.5 py-1.5 bg-[#2A2A2A] border-b border-[#444444] flex items-center justify-between">
+                    <span className="font-semibold text-[11px] text-white">Stroke</span>
+                    <div className="flex items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => applyStrokePatch({ stroke: null, strokeWidth: 0 })}
+                        className="px-1.5 py-0.5 rounded bg-[#1E1E1E] hover:bg-red-600/80 border border-[#484848] text-[10px] text-[#D1D5DB]"
+                      >
+                        None
+                      </button>
+                      <button
+                        type="button"
+                        aria-label="Tutup Panel Stroke"
+                        onClick={() => setStrokePanelOpen(false)}
+                        className="p-0.5 rounded text-[#A0A0A0] hover:text-white hover:bg-[#444444]"
+                      >
+                        <X className="w-3 h-3" />
+                      </button>
+                    </div>
+                  </div>
+
+                  <div className="p-2.5 space-y-2.5">
+                    {/* Weight */}
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-[#CCCCCC] w-16 shrink-0">Weight:</span>
+                      <div className="flex items-center gap-1.5 flex-1">
+                        <input
+                          aria-label="Stroke Panel Weight"
+                          type="number"
+                          min={0}
+                          max={200}
+                          step={0.25}
+                          value={round2(displayStrokeW)}
+                          onChange={(e) => {
+                            const val = Math.max(0, Number(e.target.value) || 0);
+                            applyStrokePatch({ strokeWidth: val });
+                          }}
+                          className="w-16 bg-[#1E1E1E] border border-[#525252] rounded px-1.5 py-0.5 text-[11px] font-mono-num text-white focus:border-[#2680EB] focus:outline-none"
+                        />
+                        <span className="text-[10px] text-[#A0A0A0]">pt</span>
+                        <select
+                          aria-label="Stroke Panel Preset Weight"
+                          value={STROKE_WEIGHT_PRESETS.includes(displayStrokeW) ? String(displayStrokeW) : 'custom'}
+                          onChange={(e) => {
+                            const n = Number(e.target.value);
+                            if (Number.isFinite(n)) applyStrokePatch({ strokeWidth: n });
+                          }}
+                          className="flex-1 bg-[#1E1E1E] border border-[#525252] rounded px-1 py-0.5 text-[10.5px] text-white"
+                        >
+                          {STROKE_WEIGHT_PRESETS.map((pt) => (
+                            <option key={pt} value={String(pt)}>
+                              {pt} pt
+                            </option>
+                          ))}
+                          {!STROKE_WEIGHT_PRESETS.includes(displayStrokeW) && (
+                            <option value="custom">{round2(displayStrokeW)} pt</option>
+                          )}
+                        </select>
+                      </div>
+                    </div>
+
+                    {/* Cap */}
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-[#CCCCCC] w-16 shrink-0">Cap:</span>
+                      <div className="flex items-center gap-1 flex-1">
+                        {(
+                          [
+                            { id: 'butt', label: 'Butt Cap' },
+                            { id: 'round', label: 'Round Cap' },
+                            { id: 'square', label: 'Projecting Cap' },
+                          ] as const
+                        ).map((cap) => {
+                          const active = displayCap === cap.id;
+                          return (
+                            <button
+                              key={cap.id}
+                              type="button"
+                              aria-label={cap.label}
+                              title={cap.label}
+                              onClick={() => applyStrokePatch({ strokeCap: cap.id })}
+                              className={`flex-1 h-6 rounded border flex items-center justify-center transition-colors ${
+                                active
+                                  ? 'bg-[#2680EB] border-[#60A5FA] text-white'
+                                  : 'bg-[#252525] border-[#4A4A4A] text-[#CCCCCC] hover:bg-[#3A3A3A]'
+                              }`}
+                            >
+                              <svg width="16" height="10" viewBox="0 0 16 10">
+                                {cap.id === 'butt' && (
+                                  <>
+                                    <path d="M4 2 H14 V8 H4 Z" fill="currentColor" opacity="0.35" />
+                                    <line x1="4" y1="5" x2="14" y2="5" stroke="currentColor" strokeWidth="1.2" />
+                                    <circle cx="4" cy="5" r="1.3" fill="#FF9A00" />
+                                  </>
+                                )}
+                                {cap.id === 'round' && (
+                                  <>
+                                    <path d="M5 2 H14 V8 H5 A3 3 0 0 1 5 2 Z" fill="currentColor" opacity="0.35" />
+                                    <line x1="5" y1="5" x2="14" y2="5" stroke="currentColor" strokeWidth="1.2" />
+                                    <circle cx="5" cy="5" r="1.3" fill="#FF9A00" />
+                                  </>
+                                )}
+                                {cap.id === 'square' && (
+                                  <>
+                                    <path d="M2 2 H14 V8 H2 Z" fill="currentColor" opacity="0.35" />
+                                    <line x1="5" y1="5" x2="14" y2="5" stroke="currentColor" strokeWidth="1.2" />
+                                    <circle cx="5" cy="5" r="1.3" fill="#FF9A00" />
+                                  </>
+                                )}
+                              </svg>
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+
+                    {/* Corner & Miter Limit */}
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-[#CCCCCC] w-16 shrink-0">Corner:</span>
+                      <div className="flex items-center gap-1 flex-1">
+                        {(
+                          [
+                            { id: 'miter', label: 'Miter Join' },
+                            { id: 'round', label: 'Round Join' },
+                            { id: 'bevel', label: 'Bevel Join' },
+                          ] as const
+                        ).map((join) => {
+                          const active = displayJoin === join.id;
+                          return (
+                            <button
+                              key={join.id}
+                              type="button"
+                              aria-label={join.label}
+                              title={join.label}
+                              onClick={() => applyStrokePatch({ strokeJoin: join.id })}
+                              className={`flex-1 h-6 rounded border flex items-center justify-center transition-colors ${
+                                active
+                                  ? 'bg-[#2680EB] border-[#60A5FA] text-white'
+                                  : 'bg-[#252525] border-[#4A4A4A] text-[#CCCCCC] hover:bg-[#3A3A3A]'
+                              }`}
+                            >
+                              <svg width="14" height="14" viewBox="0 0 14 14">
+                                {join.id === 'miter' && (
+                                  <path d="M2 12 V2 H12 V6 H6 V12 Z" fill="currentColor" opacity="0.65" />
+                                )}
+                                {join.id === 'round' && (
+                                  <path d="M2 12 V6 A4 4 0 0 1 6 2 H12 V6 H6 V12 Z" fill="currentColor" opacity="0.65" />
+                                )}
+                                {join.id === 'bevel' && (
+                                  <path d="M2 12 V5 L5 2 H12 V6 H6 V12 Z" fill="currentColor" opacity="0.65" />
+                                )}
+                              </svg>
+                            </button>
+                          );
+                        })}
+                        <span className="text-[10px] text-[#A0A0A0] ml-1">Limit:</span>
+                        <input
+                          aria-label="Stroke Miter Limit"
+                          type="number"
+                          min={1}
+                          max={500}
+                          value={displayMiterLimit}
+                          onChange={(e) =>
+                            applyStrokePatch({
+                              strokeMiterLimit: Math.max(1, Number(e.target.value) || 4),
+                            })
+                          }
+                          className="w-10 bg-[#1E1E1E] border border-[#525252] rounded px-1 py-0.5 text-[10.5px] font-mono-num text-white text-right"
+                        />
+                      </div>
+                    </div>
+
+                    {/* Align Stroke */}
+                    <div className="flex items-center justify-between gap-2 pb-2 border-b border-[#444444]">
+                      <span className="text-[#CCCCCC] w-16 shrink-0">Align:</span>
+                      <div className="flex items-center gap-1 flex-1">
+                        {(
+                          [
+                            { id: 'center', label: 'Align Stroke to Center' },
+                            { id: 'inside', label: 'Align Stroke to Inside' },
+                            { id: 'outside', label: 'Align Stroke to Outside' },
+                          ] as Array<{ id: StrokeAlign; label: string }>
+                        ).map((al) => {
+                          const active = displayStrokeAlign === al.id;
+                          return (
+                            <button
+                              key={al.id}
+                              type="button"
+                              aria-label={al.label}
+                              title={al.label}
+                              onClick={() => applyStrokePatch({ strokeAlign: al.id })}
+                              className={`flex-1 h-6 rounded border flex items-center justify-center transition-colors ${
+                                active
+                                  ? 'bg-[#2680EB] border-[#60A5FA] text-white'
+                                  : 'bg-[#252525] border-[#4A4A4A] text-[#CCCCCC] hover:bg-[#3A3A3A]'
+                              }`}
+                            >
+                              <svg width="16" height="12" viewBox="0 0 16 12">
+                                {al.id === 'center' && (
+                                  <>
+                                    <rect x="2" y="2" width="12" height="8" fill="none" stroke="currentColor" strokeWidth="2.4" opacity="0.5" />
+                                    <rect x="2" y="2" width="12" height="8" fill="none" stroke="#FF9A00" strokeWidth="0.9" />
+                                  </>
+                                )}
+                                {al.id === 'inside' && (
+                                  <>
+                                    <rect x="3" y="3" width="10" height="6" fill="none" stroke="currentColor" strokeWidth="2" opacity="0.55" />
+                                    <rect x="2" y="2" width="12" height="8" fill="none" stroke="#FF9A00" strokeWidth="0.9" />
+                                  </>
+                                )}
+                                {al.id === 'outside' && (
+                                  <>
+                                    <rect x="1" y="1" width="14" height="10" fill="none" stroke="currentColor" strokeWidth="2" opacity="0.55" />
+                                    <rect x="3" y="3" width="10" height="6" fill="none" stroke="#FF9A00" strokeWidth="0.9" />
+                                  </>
+                                )}
+                              </svg>
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+
+                    {/* Dashed Line + 6-Slot Dash/Gap Pattern */}
+                    <div className="space-y-1.5 pb-2 border-b border-[#444444]">
+                      <div className="flex items-center justify-between">
+                        <label className="flex items-center gap-1.5 cursor-pointer text-[11px] font-medium">
+                          <input
+                            type="checkbox"
+                            checked={displayDash !== 'solid' || Boolean(displayDashArray?.length)}
+                            onChange={(e) => {
+                              if (e.target.checked) {
+                                const defArr = [12, 6];
+                                applyStrokePatch({ strokeDash: 'dashed', strokeDashArray: defArr });
+                              } else {
+                                applyStrokePatch({ strokeDash: 'solid', strokeDashArray: null });
+                              }
+                            }}
+                            className="accent-[#2680EB]"
+                          />
+                          Dashed Line
+                        </label>
+                        <div className="flex items-center gap-1">
+                          <button
+                            type="button"
+                            onClick={() => applyStrokePatch({ strokeDash: 'dashed', strokeDashArray: [12, 6] })}
+                            className="px-1.5 py-0.5 rounded bg-[#252525] hover:bg-[#3A3A3A] border border-[#484848] text-[9.5px]"
+                          >
+                            Dashed
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => applyStrokePatch({ strokeDash: 'dotted', strokeDashArray: [1, 4] })}
+                            className="px-1.5 py-0.5 rounded bg-[#252525] hover:bg-[#3A3A3A] border border-[#484848] text-[9.5px]"
+                          >
+                            Dotted
+                          </button>
+                        </div>
+                      </div>
+                      <div className="grid grid-cols-6 gap-1">
+                        {[0, 1, 2, 3, 4, 5].map((slotIdx) => {
+                          const isDashEnabled = displayDash !== 'solid' || Boolean(displayDashArray?.length);
+                          const slots = displayDashArray && displayDashArray.length > 0
+                            ? displayDashArray
+                            : displayDash === 'dotted'
+                            ? [1, 4]
+                            : displayDash === 'dashed'
+                            ? [12, 6]
+                            : [];
+                          const val = slots[slotIdx] ?? '';
+                          return (
+                            <div key={slotIdx} className="flex flex-col items-center">
+                              <input
+                                aria-label={slotIdx % 2 === 0 ? `Dash ${slotIdx / 2 + 1}` : `Gap ${Math.floor(slotIdx / 2) + 1}`}
+                                type="number"
+                                min={0}
+                                max={200}
+                                disabled={!isDashEnabled}
+                                value={val}
+                                placeholder="—"
+                                onChange={(e) => {
+                                  const nextSlots = [...slots];
+                                  const raw = e.target.value;
+                                  if (raw === '') {
+                                    nextSlots.splice(slotIdx);
+                                  } else {
+                                    const num = Math.max(0, Number(raw) || 0);
+                                    for (let k = 0; k < slotIdx; k++) {
+                                      if (nextSlots[k] === undefined) nextSlots[k] = k % 2 === 0 ? 6 : 4;
+                                    }
+                                    nextSlots[slotIdx] = num;
+                                  }
+                                  applyStrokePatch({
+                                    strokeDash: nextSlots.length > 0 ? 'dashed' : 'solid',
+                                    strokeDashArray: nextSlots.length > 0 ? nextSlots : null,
+                                  });
+                                }}
+                                className="w-full bg-[#1E1E1E] border border-[#525252] rounded px-1 py-0.5 text-[10px] font-mono-num text-center text-white disabled:opacity-40"
+                              />
+                              <span className="text-[9px] text-[#9CA3AF] mt-0.5">
+                                {slotIdx % 2 === 0 ? 'dash' : 'gap'}
+                              </span>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    </div>
+
+                    {/* Arrowheads */}
+                    <div className="space-y-1.5 pb-2 border-b border-[#444444]">
+                      <div className="flex items-center justify-between gap-1.5">
+                        <span className="text-[#CCCCCC] w-16 shrink-0">Arrowheads:</span>
+                        <select
+                          aria-label="Arrowhead Start"
+                          value={displayArrowStart}
+                          onChange={(e) =>
+                            applyStrokePatch({ arrowStart: e.target.value as ArrowheadType })
+                          }
+                          className="flex-1 min-w-0 bg-[#1E1E1E] border border-[#525252] rounded px-1 py-0.5 text-[10px] text-white"
+                        >
+                          {ARROWHEAD_OPTIONS.map((ao) => (
+                            <option key={ao.value} value={ao.value}>
+                              {ao.label}
+                            </option>
+                          ))}
+                        </select>
+                        <button
+                          type="button"
+                          title="Tukar Arrowhead Start & End"
+                          onClick={() =>
+                            applyStrokePatch({
+                              arrowStart: displayArrowEnd,
+                              arrowEnd: displayArrowStart,
+                            })
+                          }
+                          className="px-1.5 py-0.5 rounded bg-[#252525] hover:bg-[#3A3A3A] border border-[#484848] text-[10px]"
+                        >
+                          ⇄
+                        </button>
+                        <select
+                          aria-label="Arrowhead End"
+                          value={displayArrowEnd}
+                          onChange={(e) =>
+                            applyStrokePatch({ arrowEnd: e.target.value as ArrowheadType })
+                          }
+                          className="flex-1 min-w-0 bg-[#1E1E1E] border border-[#525252] rounded px-1 py-0.5 text-[10px] text-white"
+                        >
+                          {ARROWHEAD_OPTIONS.map((ao) => (
+                            <option key={ao.value} value={ao.value}>
+                              {ao.label}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-[#CCCCCC] w-16 shrink-0">Scale:</span>
+                        <div className="flex items-center gap-1.5 flex-1">
+                          <input
+                            aria-label="Arrowhead Scale Percentage"
+                            type="number"
+                            min={10}
+                            max={600}
+                            step={10}
+                            value={displayArrowScalePct}
+                            onChange={(e) =>
+                              applyStrokePatch({
+                                arrowScale: Math.max(10, Number(e.target.value) || 100) / 100,
+                              })
+                            }
+                            className="w-16 bg-[#1E1E1E] border border-[#525252] rounded px-1.5 py-0.5 text-[10.5px] font-mono-num text-white"
+                          />
+                          <span className="text-[10px] text-[#A0A0A0]">%</span>
+                        </div>
+                      </div>
+                    </div>
+
+                    {/* Profile */}
+                    {onApplyWidthProfile && (
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-[#CCCCCC] w-16 shrink-0">Profile:</span>
+                        <select
+                          aria-label="Stroke Panel Width Profile"
+                          value={activeWidthProfile}
+                          onChange={(e) => onApplyWidthProfile(e.target.value)}
+                          className="flex-1 bg-[#1E1E1E] border border-[#525252] rounded px-1.5 py-0.5 text-[10.5px] text-white"
+                        >
+                          <option value="uniform">Uniform</option>
+                          <option value="taper-both">Width Profile 1</option>
+                          <option value="taper-end">Width Profile 2</option>
+                          <option value="taper-start">Width Profile 3</option>
+                          <option value="lens">Width Profile 4</option>
+                          <option value="wave">Width Profile 5</option>
+                        </select>
+                      </div>
+                    )}
+                  </div>
+                </div>,
+                  document.body
+                )}
 
               {openColorMenu && (
                 <div className="fixed mt-9 bg-[#2B2B2B] border border-[#454545] rounded-lg shadow-2xl p-2.5 z-50 w-56">
@@ -1038,7 +1559,118 @@ export const ControlBar: React.FC<ControlBarProps> = ({
                 Outline Stroke
               </button>
             )}
-            {primary && primary.type !== 'path' && primary.type !== 'text' && (
+            {/* Linked / Embedded Image Contextual Actions (Adobe Illustrator Image Trace Bar) */}
+            {primary?.type === 'image' && (onOpenImageTrace || onQuickImageTrace) && (
+              <div ref={imageTraceRef} className="flex items-center gap-1 shrink-0">
+                <div className="h-4 w-px bg-[#454545] shrink-0 mr-0.5" />
+                <div className="flex items-center">
+                  <button
+                    type="button"
+                    data-testid="controlbar-image-trace-btn"
+                    title="Image Trace — Konversi gambar raster menjadi vektor presisi tinggi"
+                    onClick={() => {
+                      if (onQuickImageTrace) {
+                        onQuickImageTrace('colors6');
+                      } else {
+                        onOpenImageTrace?.('colors6');
+                      }
+                    }}
+                    className="px-2 py-0.5 rounded-l bg-[#323232] hover:bg-[#2680EB] border border-[#454545] text-[11px] text-[#F2F2F2] font-medium whitespace-nowrap transition-colors"
+                  >
+                    Image Trace
+                  </button>
+                  <button
+                    type="button"
+                    aria-label="Preset Image Trace"
+                    aria-expanded={imageTraceMenuOpen}
+                    title="Pilih Preset Image Trace Adobe Illustrator"
+                    onClick={(e) => {
+                      const r = e.currentTarget.getBoundingClientRect();
+                      setImageTraceMenuPos({
+                        left: Math.max(8, Math.min(window.innerWidth - 220, Math.round(r.left - 80))),
+                        top: Math.round(r.bottom + 6),
+                      });
+                      setStrokePanelOpen(false);
+                      setOpenColorMenu(null);
+                      setImageTraceMenuOpen((v) => !v);
+                    }}
+                    className="px-1 py-0.5 rounded-r bg-[#2B2B2B] hover:bg-[#3A3A3A] border border-l-0 border-[#454545] text-[#D1D5DB] flex items-center"
+                  >
+                    <ChevronDown className="w-3 h-3" />
+                  </button>
+                </div>
+
+                {onOpenImageTrace && (
+                  <button
+                    type="button"
+                    title="Buka Panel Pengaturan Image Trace (Threshold, Colors, Paths, Corners, Noise)"
+                    onClick={() => onOpenImageTrace('colors6')}
+                    className="p-1 rounded bg-[#323232] hover:bg-[#3A3A3A] border border-[#454545] text-[#D1D5DB] hover:text-white"
+                  >
+                    <SlidersHorizontal className="w-3 h-3" />
+                  </button>
+                )}
+
+                {onCreateImageMask && (
+                  <button
+                    type="button"
+                    title="Mask Gambar dengan Elips"
+                    onClick={() => onCreateImageMask(primary.id)}
+                    className="px-2 py-0.5 rounded bg-[#323232] hover:bg-[#3A3A3A] border border-[#454545] text-[11px] text-[#F2F2F2] whitespace-nowrap"
+                  >
+                    Mask
+                  </button>
+                )}
+
+                {imageTraceMenuOpen &&
+                  typeof document !== 'undefined' &&
+                  createPortal(
+                    <div
+                      ref={imageTracePortalRef}
+                      role="menu"
+                      aria-label="Preset Image Trace Illustrator"
+                      style={{ left: imageTraceMenuPos.left, top: imageTraceMenuPos.top }}
+                      className="fixed z-[9999] w-52 bg-[#2B2B2B] border border-[#525252] rounded shadow-2xl py-1 text-[11px] text-[#EAEAEA]"
+                    >
+                    <div className="px-2.5 py-1 text-[10px] font-semibold uppercase tracking-wider text-[#9CA3AF] border-b border-[#3E3E3E]">
+                      Tracing Presets
+                    </div>
+                    {ILLUSTRATOR_TRACE_CONTROL_PRESETS.map((p) => (
+                      <button
+                        key={p.id}
+                        type="button"
+                        onClick={() => {
+                          setImageTraceMenuOpen(false);
+                          if (onQuickImageTrace) onQuickImageTrace(p.id);
+                          else onOpenImageTrace?.(p.id);
+                        }}
+                        title={IMAGE_TRACE_PRESETS[p.id].description}
+                        className="w-full text-left px-3 py-1 hover:bg-[#2680EB] hover:text-white transition-colors flex items-center justify-between"
+                      >
+                        <span>{p.label}</span>
+                      </button>
+                    ))}
+                    {onOpenImageTrace && (
+                      <>
+                        <div className="my-1 border-t border-[#3E3E3E]" />
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setImageTraceMenuOpen(false);
+                            onOpenImageTrace('colors6');
+                          }}
+                          className="w-full text-left px-3 py-1 hover:bg-[#2680EB] hover:text-white font-medium text-[#93C5FD]"
+                        >
+                          Image Trace Panel / Options...
+                        </button>
+                      </>
+                    )}
+                  </div>,
+                    document.body
+                  )}
+              </div>
+            )}
+            {primary && primary.type !== 'path' && primary.type !== 'text' && primary.type !== 'image' && (
               <button
                 type="button"
                 title="Convert Shape to Bezier Path"

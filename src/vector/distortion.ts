@@ -1,8 +1,10 @@
 import {
   clamp,
   convertObjectToPath,
+  getMultiBounds,
   getObjectBounds,
   round2,
+  uid,
 } from './geometry';
 import {
   AnchorPoint,
@@ -11,18 +13,26 @@ import {
   LiquifyMode,
   VectorObject,
   VectorPath,
+  VectorText,
   WarpPresetId,
 } from './types';
 
 export const WARP_PRESETS: Array<{ id: WarpPresetId; name: string }> = [
-  { id: 'arc', name: 'Arc (Lengkung Busur)' },
-  { id: 'arch', name: 'Arch (Kubah)' },
-  { id: 'bulge', name: 'Bulge (Cembung)' },
-  { id: 'flag', name: 'Flag (Bendera)' },
-  { id: 'wave', name: 'Wave (Gelombang)' },
-  { id: 'fish', name: 'Fish (Ikan)' },
-  { id: 'rise', name: 'Rise (Menanjak)' },
-  { id: 'inflate', name: 'Inflate (Mengembang)' },
+  { id: 'arc', name: 'Arc' },
+  { id: 'arcLower', name: 'Arc Lower' },
+  { id: 'arcUpper', name: 'Arc Upper' },
+  { id: 'arch', name: 'Arch' },
+  { id: 'bulge', name: 'Bulge' },
+  { id: 'shellLower', name: 'Shell Lower' },
+  { id: 'shellUpper', name: 'Shell Upper' },
+  { id: 'flag', name: 'Flag' },
+  { id: 'wave', name: 'Wave' },
+  { id: 'fish', name: 'Fish' },
+  { id: 'rise', name: 'Rise' },
+  { id: 'fisheye', name: 'Fisheye' },
+  { id: 'inflate', name: 'Inflate' },
+  { id: 'squeeze', name: 'Squeeze' },
+  { id: 'twist', name: 'Twist' },
 ];
 
 export const LIQUIFY_MODES: Array<{ id: LiquifyMode; label: string; hint: string }> = [
@@ -431,12 +441,16 @@ function evaluateEnvelopeMeshGrid(
 
 export function evaluateWarpPresetNormalized(
   preset: WarpPresetId,
-  u: number,
-  v: number,
+  uIn: number,
+  vIn: number,
   bendPct: number,
   hDistortPct: number,
-  vDistortPct: number
+  vDistortPct: number,
+  orientation: 'horizontal' | 'vertical' = 'horizontal'
 ): { u: number; v: number } {
+  const u = orientation === 'vertical' ? vIn : uIn;
+  const v = orientation === 'vertical' ? uIn : vIn;
+
   const b = clamp(bendPct, -100, 100) / 100;
   const hd = clamp(hDistortPct, -100, 100) / 100;
   const vd = clamp(vDistortPct, -100, 100) / 100;
@@ -454,15 +468,41 @@ export function evaluateWarpPresetNormalized(
       wx = nx * (1 + b * 0.16 * (1 - ny));
       break;
     }
+    case 'arcLower': {
+      const bottomWeight = clamp((ny + 1) / 2, 0, 1);
+      const archCurve = 1 - nx * nx;
+      wy = ny + b * 0.72 * archCurve * bottomWeight;
+      break;
+    }
+    case 'arcUpper': {
+      const topWeight = clamp((1 - ny) / 2, 0, 1);
+      const archCurve = 1 - nx * nx;
+      wy = ny - b * 0.72 * archCurve * topWeight;
+      break;
+    }
     case 'arch': {
       wy = ny - b * 0.55 * Math.cos((nx * Math.PI) / 2);
       break;
     }
     case 'bulge': {
-      const factor = 1 + b * 0.55 * (1 - nx * nx);
-      const factorX = 1 + b * 0.35 * (1 - ny * ny);
+      const factorY = 1 + b * 0.55 * (1 - nx * nx);
+      const factorX = 1 + b * 0.28 * (1 - ny * ny);
       wx = nx * factorX;
-      wy = ny * factor;
+      wy = ny * factorY;
+      break;
+    }
+    case 'shellLower': {
+      const bottomWeight = clamp((ny + 1) / 2, 0, 1);
+      const dome = Math.cos((nx * Math.PI) / 2);
+      wy = ny + b * 0.68 * dome * bottomWeight;
+      wx = nx * (1 + b * 0.24 * bottomWeight * (1 - Math.abs(nx) * 0.35));
+      break;
+    }
+    case 'shellUpper': {
+      const topWeight = clamp((1 - ny) / 2, 0, 1);
+      const dome = Math.cos((nx * Math.PI) / 2);
+      wy = ny - b * 0.68 * dome * topWeight;
+      wx = nx * (1 + b * 0.24 * topWeight * (1 - Math.abs(nx) * 0.35));
       break;
     }
     case 'flag': {
@@ -476,11 +516,21 @@ export function evaluateWarpPresetNormalized(
     }
     case 'fish': {
       const squeeze = 1 - Math.abs(nx) * 0.65 * b;
-      wy = ny * Math.max(0.25, squeeze) + b * 0.12 * Math.sin(nx * Math.PI);
+      wy = ny * Math.max(0.22, squeeze) + b * 0.14 * Math.sin(nx * Math.PI);
       break;
     }
     case 'rise': {
       wy = ny - b * 0.45 * ((nx + 1) / 2 - 0.5);
+      break;
+    }
+    case 'fisheye': {
+      const r = Math.hypot(nx, ny);
+      if (r > 1e-4) {
+        const factor = Math.pow(clamp(r / Math.SQRT2, 0, 1.4), 1 - b * 0.65) * Math.SQRT2 / r;
+        const mix = 1 + (factor - 1) * clamp(Math.abs(b) * 1.15, 0, 1);
+        wx = nx * mix;
+        wy = ny * mix;
+      }
       break;
     }
     case 'inflate': {
@@ -489,15 +539,34 @@ export function evaluateWarpPresetNormalized(
       wy = ny * (1 + b * 0.55 * r2);
       break;
     }
+    case 'squeeze': {
+      const midPinch = 1 - b * 0.58 * (1 - nx * nx);
+      const xFlare = 1 + b * 0.24 * Math.abs(nx);
+      wx = nx * xFlare;
+      wy = ny * Math.max(0.18, midPinch);
+      break;
+    }
+    case 'twist': {
+      const r = Math.hypot(nx, ny);
+      const falloff = Math.max(0, 1 - r * 0.42);
+      const angle = b * 1.35 * falloff;
+      const cos = Math.cos(angle);
+      const sin = Math.sin(angle);
+      wx = nx * cos - ny * sin;
+      wy = nx * sin + ny * cos;
+      break;
+    }
   }
 
   wx = wx * (1 + vd * 0.35 * ny) + hd * 0.35 * ny;
   wy = wy * (1 + hd * 0.35 * nx) + vd * 0.25 * nx;
 
-  return {
-    u: (wx + 1) / 2,
-    v: (wy + 1) / 2,
-  };
+  const outU = (wx + 1) / 2;
+  const outV = (wy + 1) / 2;
+
+  return orientation === 'vertical'
+    ? { u: outV, v: outU }
+    : { u: outU, v: outV };
 }
 
 export function applyEnvelopeToObject(
@@ -529,6 +598,7 @@ export function applyEnvelopeToObject(
     config.controlPoints && config.controlPoints.length === rows * cols
       ? config.controlPoints
       : createDefaultEnvelopeMeshPoints(sourceBounds, rows, cols);
+  const orientation = config.orientation ?? 'horizontal';
 
   const mapper =
     config.mode === 'mesh'
@@ -546,7 +616,8 @@ export function applyEnvelopeToObject(
             v,
             config.bend,
             config.hDistort,
-            config.vDistort
+            config.vDistort,
+            orientation
           );
           return {
             x: sourceBounds.x + warped.u * w,
@@ -576,6 +647,7 @@ export function applyEnvelopeToObject(
     envelope: {
       mode: config.mode,
       preset: config.preset,
+      orientation,
       bend: config.bend,
       hDistort: config.hDistort,
       vDistort: config.vDistort,
@@ -588,8 +660,138 @@ export function applyEnvelopeToObject(
   };
 }
 
+export function applyEnvelopeWarpToObjects(
+  objects: VectorObject[],
+  selectedIds: string[],
+  config: {
+    preset: WarpPresetId;
+    orientation?: 'horizontal' | 'vertical';
+    bend: number;
+    hDistort: number;
+    vDistort: number;
+  },
+  outlineTextFn?: (textObj: VectorText, allObjects: VectorObject[]) => VectorPath[]
+): { objects: VectorObject[]; newSelectedIds: string[] } {
+  if (selectedIds.length === 0) {
+    return { objects, newSelectedIds: selectedIds };
+  }
+  const selSet = new Set(selectedIds);
+  const selectedTargets = objects.filter((o) => selSet.has(o.id) && o.type !== 'image' && o.type !== 'symbol');
+  if (selectedTargets.length === 0) {
+    return { objects, newSelectedIds: selectedIds };
+  }
+
+  // Compute unified bounds across the selection using stored unwarped sourceBounds if re-warping
+  const sourceBoundsList = selectedTargets.map(
+    (o) => o.envelope?.sourceBounds ?? getObjectBounds(o)
+  );
+  const unifiedBounds: BoundingBox | null =
+    sourceBoundsList.length === 1
+      ? sourceBoundsList[0]
+      : sourceBoundsList.reduce<BoundingBox | null>((acc, b) => {
+          if (!acc) return { ...b };
+          const minX = Math.min(acc.x, b.x);
+          const minY = Math.min(acc.y, b.y);
+          const maxX = Math.max(acc.x + acc.width, b.x + b.width);
+          const maxY = Math.max(acc.y + acc.height, b.y + b.height);
+          return { x: minX, y: minY, width: maxX - minX, height: maxY - minY };
+        }, null) ?? getMultiBounds(selectedTargets);
+
+  const nextSelectedIds: string[] = [];
+  const nextObjects: VectorObject[] = [];
+
+  for (const o of objects) {
+    if (!selSet.has(o.id) || o.type === 'image' || o.type === 'symbol') {
+      nextObjects.push(o);
+      continue;
+    }
+
+    if (o.type === 'text') {
+      if (!outlineTextFn) {
+        nextObjects.push(o);
+        nextSelectedIds.push(o.id);
+        continue;
+      }
+      const textBounds = getObjectBounds(o);
+      const glyphPaths = outlineTextFn(o, objects);
+      if (glyphPaths.length === 0) {
+        nextObjects.push(o);
+        nextSelectedIds.push(o.id);
+        continue;
+      }
+      const warpGroupId = o.groupId ?? uid('warp_txt_grp');
+      const targetBox = selectedTargets.length === 1 ? textBounds : unifiedBounds ?? textBounds;
+      glyphPaths.forEach((glyph, gIdx) => {
+        const cleanGlyph: VectorPath = {
+          ...glyph,
+          groupId: warpGroupId,
+          envelope: null,
+        };
+        const warpedGlyph = applyEnvelopeToObject(cleanGlyph, {
+          mode: 'warp',
+          preset: config.preset,
+          orientation: config.orientation ?? 'horizontal',
+          bend: config.bend,
+          hDistort: config.hDistort,
+          vDistort: config.vDistort,
+          rows: 3,
+          cols: 3,
+          controlPoints: [],
+          sourceBounds: targetBox,
+          sourceObject: cleanGlyph,
+        });
+        nextObjects.push({
+          ...warpedGlyph,
+          groupId: warpGroupId,
+          metadata: {
+            ...(warpedGlyph.metadata ?? {}),
+            ...(gIdx === 0 ? { envelopeOriginText: { ...o, envelope: null } } : {}),
+            envelopeTextBatchId: warpGroupId,
+          },
+        });
+        nextSelectedIds.push(warpedGlyph.id);
+      });
+      continue;
+    }
+
+    const baseBounds =
+      selectedTargets.length > 1
+        ? unifiedBounds
+        : o.envelope?.sourceBounds ?? getObjectBounds(o.envelope?.sourceObject ?? o);
+    const warped = applyEnvelopeToObject(o, {
+      mode: 'warp',
+      preset: config.preset,
+      orientation: config.orientation ?? 'horizontal',
+      bend: config.bend,
+      hDistort: config.hDistort,
+      vDistort: config.vDistort,
+      rows: o.envelope?.rows ?? 3,
+      cols: o.envelope?.cols ?? 3,
+      controlPoints: [],
+      sourceBounds: baseBounds ?? undefined,
+    });
+    nextObjects.push(warped);
+    nextSelectedIds.push(warped.id);
+  }
+
+  return {
+    objects: nextObjects,
+    newSelectedIds: nextSelectedIds,
+  };
+}
+
 export function expandEnvelopeObject(obj: VectorObject): VectorObject {
   if (!obj.envelope) return obj;
+  if (obj.metadata && ('envelopeOriginText' in obj.metadata || 'envelopeTextBatchId' in obj.metadata)) {
+    const cleanMeta = { ...obj.metadata };
+    delete cleanMeta.envelopeOriginText;
+    delete cleanMeta.envelopeTextBatchId;
+    return {
+      ...obj,
+      envelope: null,
+      metadata: Object.keys(cleanMeta).length > 0 ? cleanMeta : undefined,
+    };
+  }
   return { ...obj, envelope: null };
 }
 
@@ -606,6 +808,47 @@ export function releaseEnvelopeObject(obj: VectorObject): VectorObject {
     };
   }
   return { ...obj, envelope: null };
+}
+
+export function releaseEnvelopeObjects(
+  objects: VectorObject[],
+  selectedIds: string[]
+): { objects: VectorObject[]; newSelectedIds: string[] } {
+  const selSet = new Set(selectedIds);
+  const selectedTextBatches = new Set<string>();
+  for (const o of objects) {
+    if (selSet.has(o.id) && typeof o.metadata?.envelopeTextBatchId === 'string') {
+      selectedTextBatches.add(o.metadata.envelopeTextBatchId);
+    }
+  }
+  const emittedBatches = new Set<string>();
+  const nextObjects: VectorObject[] = [];
+  const nextSel: string[] = [];
+
+  for (const o of objects) {
+    const batchId =
+      typeof o.metadata?.envelopeTextBatchId === 'string'
+        ? o.metadata.envelopeTextBatchId
+        : null;
+    if (batchId && selectedTextBatches.has(batchId)) {
+      if (o.metadata?.envelopeOriginText && !emittedBatches.has(batchId)) {
+        emittedBatches.add(batchId);
+        const orig = o.metadata.envelopeOriginText as VectorText;
+        nextObjects.push({ ...orig, envelope: null });
+        nextSel.push(orig.id);
+      }
+      continue;
+    }
+    if (selSet.has(o.id) && o.envelope) {
+      const released = releaseEnvelopeObject(o);
+      nextObjects.push(released);
+      nextSel.push(released.id);
+    } else {
+      nextObjects.push(o);
+      if (selSet.has(o.id)) nextSel.push(o.id);
+    }
+  }
+  return { objects: nextObjects, newSelectedIds: nextSel };
 }
 
 function deformPointByLiquify(

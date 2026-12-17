@@ -85,8 +85,14 @@ export interface StrokeUpdatePatch {
   stroke?: string | null;
   strokeWidth?: number;
   strokeDash?: 'solid' | 'dashed' | 'dotted';
+  strokeDashArray?: number[] | null;
   strokeCap?: 'butt' | 'round' | 'square';
   strokeJoin?: 'miter' | 'round' | 'bevel';
+  strokeMiterLimit?: number;
+  strokeAlign?: 'center' | 'inside' | 'outside';
+  arrowStart?: 'none' | 'triangle' | 'open' | 'diamond' | 'circle' | 'square';
+  arrowEnd?: 'none' | 'triangle' | 'open' | 'diamond' | 'circle' | 'square';
+  arrowScale?: number;
 }
 
 export function applyStrokePatchToObjects(
@@ -118,13 +124,34 @@ export function applyStrokePatchToObjects(
         ? Math.max(1, obj.strokeWidth || 1)
         : 0;
 
+    const nextDashArray =
+      patch.strokeDashArray === null
+        ? undefined
+        : patch.strokeDashArray !== undefined
+        ? patch.strokeDashArray
+        : patch.strokeDash === 'solid'
+        ? undefined
+        : obj.strokeDashArray;
+
     const updated: VectorObject = {
       ...obj,
       stroke: nextWidth <= 0 ? null : nextStroke,
       strokeWidth: nextStroke === null ? 0 : nextWidth,
       strokeDash: patch.strokeDash ?? obj.strokeDash,
+      strokeDashArray: nextDashArray,
       strokeCap: patch.strokeCap ?? obj.strokeCap,
       strokeJoin: patch.strokeJoin ?? obj.strokeJoin,
+      strokeMiterLimit:
+        patch.strokeMiterLimit !== undefined
+          ? Math.max(1, Math.min(500, patch.strokeMiterLimit))
+          : obj.strokeMiterLimit,
+      strokeAlign: patch.strokeAlign ?? obj.strokeAlign,
+      arrowStart: patch.arrowStart ?? obj.arrowStart,
+      arrowEnd: patch.arrowEnd ?? obj.arrowEnd,
+      arrowScale:
+        patch.arrowScale !== undefined
+          ? Math.max(0.1, Math.min(10, patch.arrowScale))
+          : obj.arrowScale,
       strokeSwatchId: patch.stroke !== undefined ? null : obj.strokeSwatchId,
     };
     changed = true;

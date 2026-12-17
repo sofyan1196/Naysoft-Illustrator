@@ -4,6 +4,7 @@ import {
   convertObjectToPath,
   getObjectBounds,
   round2,
+  setTextWidthMeasurer,
   uid,
 } from './geometry';
 import { getGlyphAdvanceRatio, getGlyphDefinition } from './glyphOutlines';
@@ -21,7 +22,46 @@ import { samplePathWithArcLength } from './variableStroke';
 // OpenType (.ttf / .otf / .woff) Runtime Cache & Curve Conversion
 // ============================================================================
 
-const registeredOpenTypeFonts = new Map<string, opentype.Font>();
+interface RegisteredOpenTypeEntry {
+  font: opentype.Font;
+  weight: number;
+  style: 'normal' | 'italic';
+}
+
+const registeredOpenTypeFonts = new Map<string, RegisteredOpenTypeEntry>();
+
+export function normalizeFontWeightNum(weight?: string | number): number {
+  if (typeof weight === 'number' && Number.isFinite(weight)) {
+    return clamp(Math.round(weight / 100) * 100, 100, 900);
+  }
+  const s = String(weight ?? '400').trim().toLowerCase();
+  if (!s || s === 'normal' || s === 'regular' || s === 'book') return 400;
+  if (s === 'bold') return 700;
+  if (s.includes('extrabold') || s.includes('ultrabold') || s.includes('heavy')) return 800;
+  if (s.includes('semibold') || s.includes('demibold')) return 600;
+  if (s.includes('medium')) return 500;
+  if (s.includes('light')) return 300;
+  if (s.includes('black')) return 900;
+  const num = parseInt(s, 10);
+  if (Number.isFinite(num) && num >= 100 && num <= 900) {
+    return Math.round(num / 100) * 100;
+  }
+  return 400;
+}
+
+export function normalizeFontStyleVal(style?: string): 'normal' | 'italic' {
+  const s = String(style ?? 'normal').trim().toLowerCase();
+  return s.includes('italic') || s.includes('oblique') ? 'italic' : 'normal';
+}
+
+function fontVariantKey(
+  family: string,
+  weight?: string | number,
+  style?: string
+): string {
+  const fam = family.trim().toLowerCase();
+  return `${fam}::${normalizeFontWeightNum(weight)}::${normalizeFontStyleVal(style)}`;
+}
 
 function uint8ToBase64(bytes: Uint8Array): string {
   if (typeof Buffer !== 'undefined') {
@@ -49,18 +89,115 @@ function base64ToArrayBuffer(b64: string): ArrayBuffer {
   return bytes.buffer;
 }
 
-export function getRegisteredOpenTypeFont(family: string): opentype.Font | undefined {
-  return registeredOpenTypeFonts.get(family.trim().toLowerCase());
+function detectFontMetadata(
+  font: opentype.Font,
+  fallbackWeight?: string | number,
+  fallbackStyle?: string
+): { weight: number; style: 'normal' | 'italic' } {
+  const tables = font.tables as unknown as { os2?: { usWeightClass?: number; fsSelection?: number } };
+  const names = font.names as unknown as Record<string, Record<string, string>>;
+  const sub = String(
+    names?.fontSubfamily?.en || Object.values(names?.fontSubfamily ?? {})[0] || ''
+  ).toLowerCase();
+  const os2Weight = tables?.os2?.usWeightClass;
+  const weight =
+    typeof os2Weight === 'number' && os2Weight >= 100 && os2Weight <= 900
+      ? Math.round(os2Weight / 100) * 100
+      : sub
+      ? normalizeFontWeightNum(sub)
+      : normalizeFontWeightNum(fallbackWeight);
+  const fsSel = tables?.os2?.fsSelection ?? 0;
+  const isItalicFromFs = Boolean(fsSel & 1);
+  const style: 'normal' | 'italic' =
+    isItalicFromFs || sub.includes('italic') || sub.includes('oblique')
+      ? 'italic'
+      : normalizeFontStyleVal(fallbackStyle);
+  return { weight, style };
+}
+
+function storeRegisteredFont(
+  family: string,
+  font: opentype.Font,
+  weight?: string | number,
+  style?: string
+): void {
+  const fam = family.trim().toLowerCase();
+  if (!fam) return;
+  const meta = detectFontMetadata(font, weight, style);
+  const entry: RegisteredOpenTypeEntry = {
+    font,
+    weight: meta.weight,
+    style: meta.style,
+  };
+  registeredOpenTypeFonts.set(fontVariantKey(fam, meta.weight, meta.style), entry);
+  if (weight !== undefined || style !== undefined) {
+    registeredOpenTypeFonts.set(fontVariantKey(fam, weight, style), entry);
+  }
+  if (!registeredOpenTypeFonts.has(fam) || (meta.weight === 400 && meta.style === 'normal')) {
+    registeredOpenTypeFonts.set(fam, entry);
+  }
+}
+
+export function getRegisteredOpenTypeFontEntry(
+  family: string,
+  weight: string | number = '400',
+  style: 'normal' | 'italic' = 'normal'
+): (RegisteredOpenTypeEntry & { exactWeight: boolean; exactStyle: boolean }) | undefined {
+  const fam = family.trim().toLowerCase();
+  if (!fam) return undefined;
+  const targetW = normalizeFontWeightNum(weight);
+  const targetS = normalizeFontStyleVal(style);
+
+  const exact = registeredOpenTypeFonts.get(fontVariantKey(fam, targetW, targetS));
+  if (exact) {
+    return {
+      ...exact,
+      exactWeight: Math.abs(exact.weight - targetW) <= 50,
+      exactStyle: exact.style === targetS,
+    };
+  }
+
+  // Search closest registered variant for this family
+  const prefix = `${fam}::`;
+  let bestEntry: RegisteredOpenTypeEntry | undefined;
+  let bestScore = Infinity;
+  for (const [k, entry] of registeredOpenTypeFonts.entries()) {
+    if (!k.startsWith(prefix)) continue;
+    const stylePenalty = entry.style === targetS ? 0 : 10000;
+    const weightPenalty = Math.abs(entry.weight - targetW);
+    const score = stylePenalty + weightPenalty;
+    if (score < bestScore) {
+      bestScore = score;
+      bestEntry = entry;
+    }
+  }
+  const resolved = bestEntry ?? registeredOpenTypeFonts.get(fam);
+  if (!resolved) return undefined;
+  return {
+    ...resolved,
+    exactWeight: Math.abs(resolved.weight - targetW) <= 50,
+    exactStyle: resolved.style === targetS,
+  };
+}
+
+export function getRegisteredOpenTypeFont(
+  family: string,
+  weight?: string | number,
+  style?: 'normal' | 'italic'
+): opentype.Font | undefined {
+  return getRegisteredOpenTypeFontEntry(family, weight, style)?.font;
 }
 
 export function registerOpenTypeFontFromBase64(
   family: string,
-  base64: string
+  base64: string,
+  weight?: string | number,
+  style?: string
 ): opentype.Font | null {
   try {
     const buf = base64ToArrayBuffer(base64);
     const font = opentype.parse(buf);
-    registeredOpenTypeFonts.set(family.trim().toLowerCase(), font);
+    storeRegisteredFont(family, font, weight, style);
     return font;
   } catch {
     return null;
@@ -94,7 +231,7 @@ export function parseFontBufferInfo(
       ? 'Display'
       : 'Sans';
   const base64 = uint8ToBase64(new Uint8Array(buffer));
-  registeredOpenTypeFonts.set(family.toLowerCase(), font);
+  storeRegisteredFont(family, font);
   return {
     family,
     category,
@@ -537,11 +674,20 @@ export async function loadBrowserLocalFonts(): Promise<{
       const family = String(item?.family || '').trim();
       if (!family || family.startsWith('.')) continue;
       const key = family.toLowerCase();
-      const styleLower = String(item?.style || '').toLowerCase();
+      const styleRaw = String(item?.style || '');
+      const styleLower = styleRaw.toLowerCase();
+      const wNum = normalizeFontWeightNum(styleRaw);
+      const stNorm = normalizeFontStyleVal(styleRaw);
       const isRegular =
         !styleLower || styleLower === 'regular' || styleLower === 'normal' || styleLower === 'book';
-      if (typeof item?.blob === 'function' && (!localFontBlobLoaders.has(key) || isRegular)) {
-        localFontBlobLoaders.set(key, item.blob);
+      if (typeof item?.blob === 'function') {
+        const varKey = fontVariantKey(key, wNum, stNorm);
+        if (!localFontBlobLoaders.has(varKey)) {
+          localFontBlobLoaders.set(varKey, item.blob);
+        }
+        if (!localFontBlobLoaders.has(key) || isRegular) {
+          localFontBlobLoaders.set(key, item.blob);
+        }
       }
       if (!byFamily.has(key)) {
         byFamily.set(key, {
@@ -570,36 +716,142 @@ export async function loadBrowserLocalFonts(): Promise<{
   }
 }
 
-export async function ensureLocalOpenTypeFontLoaded(family: string): Promise<boolean> {
+const pendingFontLoads = new Map<string, Promise<boolean>>();
+
+async function tryFetchGoogleFontTtf(
+  family: string,
+  weight: number,
+  style: 'normal' | 'italic'
+): Promise<boolean> {
+  if (typeof fetch !== 'function' || typeof window === 'undefined') return false;
+  try {
+    const url = `/api/fonts/ttf?family=${encodeURIComponent(family)}&weight=${weight}&style=${style}`;
+    const res = await fetch(url);
+    if (!res.ok) return false;
+    const buf = await res.arrayBuffer();
+    if (!buf || buf.byteLength < 256) return false;
+    const parsed = opentype.parse(buf);
+    if (!parsed || !parsed.glyphs || parsed.glyphs.length === 0) return false;
+    storeRegisteredFont(family, parsed, weight, style);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export async function ensureLocalOpenTypeFontLoaded(
+  family: string,
+  weight: string | number = '400',
+  style: 'normal' | 'italic' = 'normal'
+): Promise<boolean> {
   const clean = family.trim();
   if (!clean) return false;
   const key = clean.toLowerCase();
-  if (registeredOpenTypeFonts.has(key)) return true;
+  const targetWeight = normalizeFontWeightNum(weight);
+  const targetStyle = normalizeFontStyleVal(style);
+  const variantK = fontVariantKey(key, targetWeight, targetStyle);
 
-  const blobLoader = localFontBlobLoaders.get(key);
-  if (blobLoader) {
-    try {
-      const blob = await blobLoader();
-      const buf = await blob.arrayBuffer();
-      const parsed = opentype.parse(buf);
-      registeredOpenTypeFonts.set(key, parsed);
-      return true;
-    } catch {
-      // fall through to Electron IPC
-    }
-  }
+  const existing = registeredOpenTypeFonts.get(variantK);
+  if (existing) return true;
 
-  if (typeof window !== 'undefined' && window.vektorDesktop?.readSystemFont) {
-    try {
-      const res = await window.vektorDesktop.readSystemFont(clean);
-      if (res?.base64) {
-        return Boolean(registerOpenTypeFontFromBase64(clean, res.base64));
+  const inflight = pendingFontLoads.get(variantK);
+  if (inflight) return inflight;
+
+  const task = (async (): Promise<boolean> => {
+    const isGoogleFont = DEFAULT_FONT_LIBRARY.some(
+      (f) => f.family.toLowerCase() === key && Boolean(f.googleUrl)
+    );
+
+    // 1. Prefer Google Fonts proxy first for curated Google Fonts so exact weight/italic matches SVG preview
+    let triedGoogleProxy = false;
+    if (isGoogleFont) {
+      triedGoogleProxy = true;
+      if (await tryFetchGoogleFontTtf(clean, targetWeight, targetStyle)) {
+        return true;
       }
-    } catch {
-      // ignore
+    }
+
+    // 2. Check Browser Local Font Access API blobs (auto-populate silently if permission already granted)
+    if (
+      localFontBlobLoaders.size === 0 &&
+      typeof window !== 'undefined' &&
+      (await checkLocalFontsPermission()) === 'granted'
+    ) {
+      await loadBrowserLocalFonts();
+    }
+
+    const blobLoader =
+      localFontBlobLoaders.get(variantK) ??
+      localFontBlobLoaders.get(fontVariantKey(key, 400, targetStyle)) ??
+      localFontBlobLoaders.get(key);
+    if (blobLoader) {
+      try {
+        const blob = await blobLoader();
+        const buf = await blob.arrayBuffer();
+        const parsed = opentype.parse(buf);
+        storeRegisteredFont(clean, parsed, targetWeight, targetStyle);
+        return true;
+      } catch {
+        // fall through to Electron IPC / Google Fonts proxy
+      }
+    }
+
+    // 3. Electron Desktop local OS fonts
+    if (typeof window !== 'undefined' && window.vektorDesktop?.readSystemFont) {
+      try {
+        const res = await window.vektorDesktop.readSystemFont(clean);
+        if (res?.base64) {
+          const parsed = registerOpenTypeFontFromBase64(clean, res.base64, targetWeight, targetStyle);
+          if (parsed) return true;
+        }
+      } catch {
+        // ignore
+      }
+    }
+
+    // 4. Google Fonts proxy fallback for custom or uncached web fonts
+    if (!triedGoogleProxy) {
+      if (await tryFetchGoogleFontTtf(clean, targetWeight, targetStyle)) {
+        return true;
+      }
+    }
+
+    return registeredOpenTypeFonts.has(variantK) || registeredOpenTypeFonts.has(key);
+  })();
+
+  pendingFontLoads.set(variantK, task);
+  try {
+    return await task;
+  } finally {
+    pendingFontLoads.delete(variantK);
+  }
+}
+
+export async function ensureOpenTypeFontsLoadedForObjects(
+  objects: VectorObject[],
+  targetIds?: string[]
+): Promise<number> {
+  const targetSet = targetIds && targetIds.length > 0 ? new Set(targetIds) : null;
+  const uniqueSpecs = new Map<string, { family: string; weight: string; style: 'normal' | 'italic' }>();
+  for (const obj of objects) {
+    if (obj.type !== 'text') continue;
+    if (targetSet && !targetSet.has(obj.id)) continue;
+    const fam = obj.fontFamily?.trim();
+    if (!fam) continue;
+    const w = obj.fontWeight || '400';
+    const st = obj.fontStyle ?? 'normal';
+    const k = fontVariantKey(fam, w, st);
+    if (!uniqueSpecs.has(k)) {
+      uniqueSpecs.set(k, { family: fam, weight: w, style: st });
     }
   }
-  return false;
+  if (uniqueSpecs.size === 0) return 0;
+  const results = await Promise.all(
+    Array.from(uniqueSpecs.values()).map((spec) =>
+      ensureLocalOpenTypeFontLoaded(spec.family, spec.weight, spec.style)
+    )
+  );
+  return results.filter(Boolean).length;
 }
 
 export function applyOpenTypeCase(
@@ -635,32 +887,83 @@ export function getEffectiveTextDecoration(obj: VectorText): string {
 export function measureCharAdvance(ch: string, obj: VectorText): number {
   const sx = Math.max(0.25, (obj.scaleX ?? 100) / 100);
   const isSmallCaps = obj.openTypeCase === 'small-caps';
-  const weightFactor = Number(obj.fontWeight) >= 700 ? 1.05 : 1;
-  const otFont = getRegisteredOpenTypeFont(obj.fontFamily);
-  if (otFont) {
+  const otEntry = getRegisteredOpenTypeFontEntry(
+    obj.fontFamily,
+    obj.fontWeight,
+    obj.fontStyle ?? 'normal'
+  );
+  const hasBoldFace = Boolean(otEntry && otEntry.weight >= 600);
+  const weightFactor = normalizeFontWeightNum(obj.fontWeight) >= 700 && !hasBoldFace ? 1.05 : 1;
+  if (otEntry) {
     const chMeasured = isSmallCaps && ch >= 'a' && ch <= 'z' ? ch.toUpperCase() : ch;
     const scaleFactor = isSmallCaps && ch >= 'a' && ch <= 'z' ? 0.74 : 1;
-    const adv = otFont.getAdvanceWidth(chMeasured, obj.fontSize * scaleFactor);
+    const adv = otEntry.font.getAdvanceWidth(chMeasured, obj.fontSize * scaleFactor);
     if (Number.isFinite(adv) && adv > 0) {
-      return adv * sx * weightFactor + (obj.letterSpacing ?? 0) + (obj.kerning ?? 0);
+      return adv * sx * weightFactor + ((obj.letterSpacing ?? 0) + (obj.kerning ?? 0)) * sx;
     }
   }
+  const fallbackWidthRatio = 0.84;
   const base =
     obj.openTypeTabularNums && ch >= '0' && ch <= '9'
       ? 0.62
-      : getGlyphAdvanceRatio(ch, isSmallCaps);
-  return obj.fontSize * base * sx * weightFactor + (obj.letterSpacing ?? 0) + (obj.kerning ?? 0);
+      : getGlyphAdvanceRatio(ch, isSmallCaps) * fallbackWidthRatio;
+  return (
+    obj.fontSize * base * sx * weightFactor +
+    ((obj.letterSpacing ?? 0) + (obj.kerning ?? 0)) * sx
+  );
+}
+
+function measurePairKerningPx(
+  otFont: opentype.Font | undefined,
+  prevChar: string | null,
+  currChar: string,
+  obj: VectorText,
+  weightFactor: number
+): number {
+  if (!otFont || !prevChar || !currChar || otFont.unitsPerEm <= 0) return 0;
+  const isSmallCaps = obj.openTypeCase === 'small-caps';
+  const prevCh = isSmallCaps && prevChar >= 'a' && prevChar <= 'z' ? prevChar.toUpperCase() : prevChar;
+  const currCh = isSmallCaps && currChar >= 'a' && currChar <= 'z' ? currChar.toUpperCase() : currChar;
+  const prevScale = isSmallCaps && prevChar >= 'a' && prevChar <= 'z' ? 0.74 : 1;
+  const currScale = isSmallCaps && currChar >= 'a' && currChar <= 'z' ? 0.74 : 1;
+  const g1 = otFont.charToGlyph(prevCh);
+  const g2 = otFont.charToGlyph(currCh);
+  const kernUnits = otFont.getKerningValue(g1, g2);
+  if (!kernUnits) return 0;
+  const sx = Math.max(0.25, (obj.scaleX ?? 100) / 100);
+  return (
+    (kernUnits / otFont.unitsPerEm) *
+    obj.fontSize *
+    Math.min(prevScale, currScale) *
+    sx *
+    weightFactor
+  );
 }
 
 export function measureStringAdvance(str: string, obj: VectorText): number {
   if (!str) return 0;
+  const sx = Math.max(0.25, (obj.scaleX ?? 100) / 100);
+  const otEntry = getRegisteredOpenTypeFontEntry(
+    obj.fontFamily,
+    obj.fontWeight,
+    obj.fontStyle ?? 'normal'
+  );
+  const hasBoldFace = Boolean(otEntry && otEntry.weight >= 600);
+  const weightFactor = normalizeFontWeightNum(obj.fontWeight) >= 700 && !hasBoldFace ? 1.05 : 1;
   let total = 0;
   const chars = Array.from(str);
   for (let i = 0; i < chars.length; i++) {
+    if (i > 0 && otEntry) {
+      total += measurePairKerningPx(otEntry.font, chars[i - 1], chars[i], obj, weightFactor);
+    }
     total += measureCharAdvance(chars[i], obj);
   }
-  return Math.max(0, total - (obj.letterSpacing ?? 0) - (obj.kerning ?? 0));
+  return Math.max(0, total - ((obj.letterSpacing ?? 0) + (obj.kerning ?? 0)) * sx);
 }
+
+setTextWidthMeasurer((line, obj) =>
+  measureStringAdvance(applyOpenTypeCase(line, obj.openTypeCase), obj)
+);
 
 export interface WrappedAreaLine {
   text: string;
@@ -989,11 +1292,21 @@ export function convertTextToOutlines(obj: VectorText, allObjects?: VectorObject
   const mode = obj.typeMode ?? 'point';
   const sx = Math.max(0.25, (obj.scaleX ?? 100) / 100);
   const sy = Math.max(0.25, (obj.scaleY ?? 100) / 100);
-  const italicSkew = obj.fontStyle === 'italic' ? -0.2 : 0;
   const isSmallCaps = obj.openTypeCase === 'small-caps';
   const bShift = obj.baselineShift ?? 0;
   const outlineGroupId = uid('outlines');
-  const otFont = getRegisteredOpenTypeFont(obj.fontFamily);
+  const otEntry = getRegisteredOpenTypeFontEntry(
+    obj.fontFamily,
+    obj.fontWeight,
+    obj.fontStyle ?? 'normal'
+  );
+  const otFont = otEntry?.font;
+  const hasExactItalicFace = Boolean(
+    otEntry && (obj.fontStyle ?? 'normal') === 'italic' && otEntry.exactStyle
+  );
+  const italicSkew = (obj.fontStyle ?? 'normal') === 'italic' && !hasExactItalicFace ? -0.2 : 0;
+  const hasBoldFace = Boolean(otEntry && otEntry.weight >= 600);
+  const weightFactor = normalizeFontWeightNum(obj.fontWeight) >= 700 && !hasBoldFace ? 1.05 : 1;
   const effectiveText =
     mode === 'area' && allObjects ? getThreadedTextDisplayText(obj, allObjects) : obj.text;
 
@@ -1019,13 +1332,13 @@ export function convertTextToOutlines(obj: VectorText, allObjects?: VectorObject
       const contours = parseSvgPathDataToContours(d);
       if (contours.length > 0) {
         const transformPt = (p: AnchorPoint): AnchorPoint => {
-          const lx = p.x * sx + -p.y * italicSkew;
+          const lx = p.x * sx * weightFactor + -p.y * italicSkew;
           const ly = p.y * sy;
           const wx = baselineX + lx;
-          const wy = baselineY - bShift + ly;
+          const wy = baselineY - bShift * sy + ly;
           const rotVec = (v?: { dx: number; dy: number }) => {
             if (!v) return undefined;
-            const vx = v.dx * sx + -v.dy * italicSkew;
+            const vx = v.dx * sx * weightFactor + -v.dy * italicSkew;
             const vy = v.dy * sy;
             if (!angleDeg) return { dx: round2(vx), dy: round2(vy) };
             const r = rotatePtAround(vx, vy, 0, 0, angleDeg);
@@ -1100,9 +1413,9 @@ export function convertTextToOutlines(obj: VectorText, allObjects?: VectorObject
     if (def.outer.length === 0) return;
 
     const effScale = charScale * scale;
-    const glyphW = obj.fontSize * sx * effScale;
-    const glyphH = obj.fontSize * sy * effScale;
-    const originY = baselineY - bShift - glyphH;
+    const glyphW = obj.fontSize * 0.84 * sx * effScale;
+    const glyphH = obj.fontSize * 0.727 * sy * effScale;
+    const originY = baselineY - bShift * sy - glyphH;
 
     const mapPoint = (nx: number, ny: number): AnchorPoint => {
       const localX = nx * glyphW + (1 - ny) * glyphH * italicSkew;
@@ -1175,12 +1488,16 @@ export function convertTextToOutlines(obj: VectorText, allObjects?: VectorObject
 
   if (mode === 'onPath' && obj.pathPoints && obj.pathPoints.length >= 2) {
     const { glyphs } = computePathTextGlyphPlacements(obj);
+    const trackingOffset = ((obj.letterSpacing ?? 0) + (obj.kerning ?? 0)) * sx;
     for (const gp of glyphs) {
-      const halfW = gp.advance * 0.42;
+      const glyphAdv = otFont
+        ? otFont.getAdvanceWidth(gp.char, obj.fontSize * gp.scaleFactor) * sx * weightFactor
+        : Math.max(0, gp.advance - trackingOffset);
+      const halfW = (glyphAdv > 0 ? glyphAdv : gp.advance) * 0.5;
       const rad = (gp.angleDeg * Math.PI) / 180;
       const bx = gp.x - Math.cos(rad) * halfW;
       const by = gp.y - Math.sin(rad) * halfW;
-      emitGlyphAt(gp.char, bx, by, gp.angleDeg, 1);
+      emitGlyphAt(gp.char, bx, by, gp.angleDeg, gp.scaleFactor);
     }
   } else if (obj.verticalText) {
     const transformed = applyOpenTypeCase(obj.text, obj.openTypeCase).replace(/\n/g, ' ');
@@ -1203,7 +1520,7 @@ export function convertTextToOutlines(obj: VectorText, allObjects?: VectorObject
         startX = obj.x + Math.max(0, boxW - ln.lineWidth);
       }
 
-      const baselineY = obj.y + obj.fontSize * 0.92 + ln.yOffset;
+      const baselineY = obj.y + (obj.fontSize * 0.92 + ln.yOffset) * sy;
       let cursorX = startX;
 
       if (obj.textAlign === 'justify' && !ln.isParaEnd && ln.text.includes(' ')) {
@@ -1212,24 +1529,34 @@ export function convertTextToOutlines(obj: VectorText, allObjects?: VectorObject
         const gaps = Math.max(1, words.length - 1);
         const spaceGap = Math.max(obj.fontSize * 0.25, (boxW - ln.indentX - wordsW) / gaps);
         for (let wi = 0; wi < words.length; wi++) {
-          for (const ch of Array.from(words[wi])) {
+          const wChars = Array.from(words[wi]);
+          for (let ci = 0; ci < wChars.length; ci++) {
+            const ch = wChars[ci];
+            if (ci > 0 && otFont) {
+              cursorX += measurePairKerningPx(otFont, wChars[ci - 1], ch, obj, weightFactor);
+            }
             emitGlyphAt(ch, cursorX, baselineY, 0, 1);
             cursorX += measureCharAdvance(ch, obj);
           }
           if (wi < words.length - 1) cursorX += spaceGap;
         }
       } else {
-        for (const ch of Array.from(ln.text)) {
+        const lChars = Array.from(ln.text);
+        for (let ci = 0; ci < lChars.length; ci++) {
+          const ch = lChars[ci];
+          if (ci > 0 && otFont) {
+            cursorX += measurePairKerningPx(otFont, lChars[ci - 1], ch, obj, weightFactor);
+          }
           emitGlyphAt(ch, cursorX, baselineY, 0, 1);
           cursorX += measureCharAdvance(ch, obj);
         }
       }
 
       if (underlineOn) {
-        emitDecorationBar(startX, baselineY - bShift + obj.fontSize * 0.12, ln.lineWidth, Math.max(1.5, obj.fontSize * 0.07), 'Underline');
+        emitDecorationBar(startX, baselineY - bShift * sy + obj.fontSize * 0.12 * sy, ln.lineWidth, Math.max(1.5, obj.fontSize * 0.07 * sy), 'Underline');
       }
       if (strikeOn) {
-        emitDecorationBar(startX, baselineY - bShift - obj.fontSize * 0.34, ln.lineWidth, Math.max(1.5, obj.fontSize * 0.07), 'Strikethrough');
+        emitDecorationBar(startX, baselineY - bShift * sy - obj.fontSize * 0.34 * sy, ln.lineWidth, Math.max(1.5, obj.fontSize * 0.07 * sy), 'Strikethrough');
       }
     }
   } else {
@@ -1245,17 +1572,22 @@ export function convertTextToOutlines(obj: VectorText, allObjects?: VectorObject
       let startX = obj.x;
       if (obj.textAlign === 'center') startX = obj.x - lineW / 2;
       else if (obj.textAlign === 'right') startX = obj.x - lineW;
-      const baselineY = obj.y + idx * lh;
+      const baselineY = obj.y + idx * lh * sy;
       let cursorX = startX;
-      for (const ch of Array.from(ln)) {
+      const chars = Array.from(ln);
+      for (let ci = 0; ci < chars.length; ci++) {
+        const ch = chars[ci];
+        if (ci > 0 && otFont) {
+          cursorX += measurePairKerningPx(otFont, chars[ci - 1], ch, obj, weightFactor);
+        }
         emitGlyphAt(ch, cursorX, baselineY, 0, 1);
         cursorX += measureCharAdvance(ch, obj);
       }
       if (underlineOn) {
-        emitDecorationBar(startX, baselineY - bShift + obj.fontSize * 0.12, lineW, Math.max(1.5, obj.fontSize * 0.07), 'Underline');
+        emitDecorationBar(startX, baselineY - bShift * sy + obj.fontSize * 0.12 * sy, lineW, Math.max(1.5, obj.fontSize * 0.07 * sy), 'Underline');
       }
       if (strikeOn) {
-        emitDecorationBar(startX, baselineY - bShift - obj.fontSize * 0.34, lineW, Math.max(1.5, obj.fontSize * 0.07), 'Strikethrough');
+        emitDecorationBar(startX, baselineY - bShift * sy - obj.fontSize * 0.34 * sy, lineW, Math.max(1.5, obj.fontSize * 0.07 * sy), 'Strikethrough');
       }
     });
   }

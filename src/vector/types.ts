@@ -140,17 +140,25 @@ export type LiquifyMode =
 
 export type WarpPresetId =
   | 'arc'
+  | 'arcLower'
+  | 'arcUpper'
   | 'arch'
   | 'bulge'
+  | 'shellLower'
+  | 'shellUpper'
   | 'flag'
   | 'wave'
   | 'fish'
   | 'rise'
-  | 'inflate';
+  | 'fisheye'
+  | 'inflate'
+  | 'squeeze'
+  | 'twist';
 
 export interface EnvelopeDistortConfig {
   mode: 'warp' | 'mesh';
   preset?: WarpPresetId;
+  orientation?: 'horizontal' | 'vertical';
   bend: number; // -100..100
   hDistort: number; // -100..100
   vDistort: number; // -100..100
@@ -222,8 +230,10 @@ export interface AppearanceStrokeLayer {
   strokeGradient?: GradientFill | null;
   strokeWidth: number;
   strokeDash?: 'solid' | 'dashed' | 'dotted';
+  strokeDashArray?: number[];
   strokeCap?: 'butt' | 'round' | 'square';
   strokeJoin?: 'miter' | 'round' | 'bevel';
+  strokeMiterLimit?: number;
   strokeAlign?: StrokeAlign;
   arrowStart?: ArrowheadType;
   arrowEnd?: ArrowheadType;
@@ -460,8 +470,10 @@ export interface BaseVectorObject {
   strokeGradient?: GradientFill | null;
   strokeWidth: number;
   strokeDash?: 'solid' | 'dashed' | 'dotted';
+  strokeDashArray?: number[];
   strokeCap?: 'butt' | 'round' | 'square';
   strokeJoin?: 'miter' | 'round' | 'bevel';
+  strokeMiterLimit?: number;
   strokeAlign?: StrokeAlign;
   arrowStart?: ArrowheadType;
   arrowEnd?: ArrowheadType;
