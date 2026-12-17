@@ -395,11 +395,13 @@ html.theme-medium-dark .ruler-artboard-band {
 
 html.theme-illustrator .footer-zoom-menu,
 html.theme-illustrator .nv-tool-portal-flyout,
+html.theme-illustrator .nv-swatch-popover,
 html.theme-illustrator .nv-tool-portal-card,
 html.theme-illustrator .nv-font-picker-popover,
 html.theme-illustrator header [class*="bg-[#2B2B2B]"],
 html.theme-medium-dark .footer-zoom-menu,
 html.theme-medium-dark .nv-tool-portal-flyout,
+html.theme-medium-dark .nv-swatch-popover,
 html.theme-medium-dark .nv-tool-portal-card,
 html.theme-medium-dark .nv-font-picker-popover,
 html.theme-medium-dark header [class*="bg-[#2B2B2B]"] {
@@ -475,6 +477,7 @@ html.theme-light aside .bg-\[\#23252B\],
 html.theme-light aside .bg-\[\#2B2B2B\],
 html.theme-light aside .bg-\[\#252525\]\/95,
 html.theme-light .nv-tool-portal-flyout,
+html.theme-light .nv-swatch-popover,
 html.theme-light .nv-tool-portal-card,
 html.theme-light .nv-font-picker-popover,
 html.theme-light footer .footer-zoom-menu,
@@ -664,5 +667,52 @@ html.theme-light .nv-panel-tab-idle {
   -moz-appearance: textfield;
   appearance: textfield;
   text-align: right;
+}
+
+/* Integrated Frameless Window Titlebar (Adobe Illustrator Desktop Chrome) */
+.nv-titlebar-drag {
+  -webkit-app-region: drag;
+  app-region: drag;
+}
+
+.nv-titlebar-drag button,
+.nv-titlebar-drag input,
+.nv-titlebar-drag select,
+.nv-titlebar-drag a,
+.nv-titlebar-drag [role="menu"],
+.nv-titlebar-drag [role="menuitem"],
+.nv-titlebar-nodrag {
+  -webkit-app-region: no-drag;
+  app-region: no-drag;
+}
+
+html.theme-illustrator header[data-tour="topbar"] {
+  background-color: #1F1F1F !important;
+  border-color: #363636 !important;
+}
+
+html.theme-medium-dark header[data-tour="topbar"] {
+  background-color: #464646 !important;
+  border-color: #636363 !important;
+}
+
+html.theme-light header[data-tour="topbar"] {
+  background-color: #F3F3F3 !important;
+  border-color: #D4D4D4 !important;
+}
+
+html.theme-light header .nv-win-btn {
+  color: #333333 !important;
+}
+
+html.theme-light header .nv-win-btn:hover {
+  background-color: rgba(0, 0, 0, 0.08) !important;
+  color: #111111 !important;
+}
+
+header .nv-win-close:hover,
+html.theme-light header .nv-win-close:hover {
+  background-color: #E81123 !important;
+  color: #FFFFFF !important;
 }
 

@@ -136,15 +136,25 @@ async function startServer(): Promise<void> {
     } catch {
       // fallback
     }
-    return '1.5.0';
+    return '1.6.0';
+  };
+
+  const deriveBuildNumber = (version: string): string => {
+    const parts = String(version || '0.0.0')
+      .replace(/^v/i, '')
+      .split('-')[0]
+      .split('.')
+      .map((n) => parseInt(n, 10) || 0);
+    return String((parts[0] || 0) * 1000 + (parts[1] || 0) * 100 + (parts[2] || 0));
   };
 
   app.get('/api/health', (_req, res) => {
+    const version = readAppVersion();
     res.json({
       ok: true,
       service: 'NAYSOFT VECTA Collaboration Server',
-      version: readAppVersion(),
-      build: '1500',
+      version,
+      build: deriveBuildNumber(version),
       aiConfigured: Boolean((process.env.GEMINI_API_KEY || '').trim()),
       activeRooms: rooms.size,
       timestamp: Date.now(),
@@ -160,7 +170,7 @@ async function startServer(): Promise<void> {
       brand: 'NAYSOFT',
       developer: 'Sofyan Hadi',
       version,
-      build: '1500',
+      build: deriveBuildNumber(version),
       releaseTag: `v${version}`,
       timestamp: Date.now(),
     });

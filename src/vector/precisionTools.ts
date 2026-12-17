@@ -1373,6 +1373,9 @@ export function executeOffsetPathObjects(
   const copies = Math.max(1, Math.min(12, Math.round(options.copies ?? 1)));
   const joins = options.joins ?? 'miter';
   const miterLimit = Math.max(1, options.miterLimit ?? 4);
+  const outlineStyle: OffsetOutlineStyle = options.outlineStyle ?? 'preserve';
+  const outlineColor = options.outlineColor || '#000000';
+  const outlineStrokeWidth = Math.max(0.5, options.outlineStrokeWidth ?? 4);
 
   const nextObjects: VectorObject[] = [];
   const newIds: string[] = [];
@@ -1400,8 +1403,20 @@ export function executeOffsetPathObjects(
           const cleanedEffects = p.effects?.liveOffsetPath
             ? { ...p.effects, liveOffsetPath: undefined }
             : p.effects;
-          perObjOffsets.push({ ...p, effects: cleanedEffects });
-          newIds.push(p.id);
+          const basePath: VectorPath = { ...p, effects: cleanedEffects };
+          const styled =
+            outlineStyle === 'preserve'
+              ? basePath
+              : applyOutlineAppearance(
+                  basePath,
+                  src,
+                  outlineStyle,
+                  outlineColor,
+                  outlineStrokeWidth,
+                  joins
+                );
+          perObjOffsets.push(styled);
+          newIds.push(styled.id);
         }
       }
     }
@@ -1434,7 +1449,8 @@ export function pasteObjectsAtTarget(
   clipboard: VectorObject[],
   mode: PasteTargetMode,
   activeLayerId: string,
-  selectedIds: string[] = []
+  selectedIds: string[] = [],
+  validLayerIds?: string[]
 ): { objects: VectorObject[]; newIds: string[] } {
   if (clipboard.length === 0) return { objects, newIds: [] };
   const offset = mode === 'normal' ? 24 : 0;
@@ -1464,15 +1480,50 @@ export function pasteObjectsAtTarget(
     }
   }
 
+  const groupIdMap = new Map<string, string>();
+  const clipGroupIdMap = new Map<string, string>();
+  const knownLayers = new Set(
+    validLayerIds && validLayerIds.length > 0
+      ? validLayerIds
+      : [activeLayerId, ...objects.map((o) => o.layerId)]
+  );
+
   const newIds: string[] = [];
   const pasted: VectorObject[] = clipboard.map((o) => {
     const id = uid('paste');
     newIds.push(id);
+
+    let nextGroupId: string | null | undefined = null;
+    if (o.groupId) {
+      let mapped = groupIdMap.get(o.groupId);
+      if (!mapped) {
+        mapped = uid('grp');
+        groupIdMap.set(o.groupId, mapped);
+      }
+      nextGroupId = mapped;
+    }
+
+    let nextClipGroupId = o.clipGroupId;
+    if (o.clipGroupId) {
+      let mappedClip = clipGroupIdMap.get(o.clipGroupId);
+      if (!mappedClip) {
+        mappedClip = uid('clip');
+        clipGroupIdMap.set(o.clipGroupId, mappedClip);
+      }
+      nextClipGroupId = mappedClip;
+    }
+
+    const resolvedLayerId =
+      mode === 'place' && o.layerId && knownLayers.has(o.layerId)
+        ? o.layerId
+        : targetLayerId;
+
     return {
       ...translateObject(o, offset, offset),
       id,
-      layerId: targetLayerId,
-      groupId: null,
+      layerId: resolvedLayerId,
+      groupId: nextGroupId,
+      ...(nextClipGroupId !== undefined ? { clipGroupId: nextClipGroupId } : {}),
     };
   });
 

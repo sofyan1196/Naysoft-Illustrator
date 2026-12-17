@@ -255,8 +255,10 @@ import {
   APP_BUILD,
   APP_VERSION,
   compareSemver,
+  deriveBuildNumber,
   parseGitHubRepoSlug,
   pickWindowsInstallerAsset,
+  resolveDesktopTitlebarLayout,
 } from './appUpdater';
 import {
   BRAND_INFO,
@@ -315,6 +317,7 @@ import {
 import {
   createMacroRecord,
   createMacroStep,
+  executeMacroPlayback,
   generateVectorGraphObjects,
   parseMacrosJson,
   serializeMacrosJson,
@@ -3789,10 +3792,12 @@ test('NAYSOFT VECTA brand identity, SVG variants, and Windows .ICO builder produ
   assert.equal(BRAND_INFO.brandName, 'NAYSOFT');
   assert.equal(BRAND_INFO.productName, 'NAYSOFT VECTA');
   assert.equal(BRAND_INFO.developer, 'Sofyan Hadi');
-  assert.equal(BRAND_INFO.version, '1.5.0');
-  assert.equal(BRAND_INFO.build, '1500');
-  assert.equal(APP_VERSION, '1.5.0');
-  assert.equal(APP_BUILD, '1500');
+  assert.equal(deriveBuildNumber('1.6.0'), '1600');
+  assert.equal(deriveBuildNumber('v1.6.2-beta.1'), '1602');
+  assert.equal(BRAND_INFO.version, '1.6.0');
+  assert.equal(BRAND_INFO.build, '1600');
+  assert.equal(APP_VERSION, '1.6.0');
+  assert.equal(APP_BUILD, '1600');
 
   const iconDark = buildBrandLogoSvg('icon-dark');
   const iconLight = buildBrandLogoSvg('icon-light');
@@ -6929,5 +6934,298 @@ test('parseVectorFile handles real Adobe Illustrator PDF/AI files with AIPrivate
       'Digit 0 in EST. 2012 must preserve its inner counter hole'
     );
   }
+});
+
+test('Adobe Illustrator Shortcuts: Ctrl+X (Cut), Ctrl+Shift+V (Paste in Place), and Ctrl+S resolve reliably via physical Key codes', () => {
+  const aiShortcuts = buildShortcutPresetMap('illustrator_cc');
+  // Even under control/IME key chars, KeyX / KeyV / KeyS resolve cleanly
+  assert.equal(
+    matchEventToShortcutAction(
+      { key: '\u0018', code: 'KeyX', ctrlKey: true, metaKey: false, altKey: false, shiftKey: false },
+      aiShortcuts
+    ),
+    'cmd_edit_cut'
+  );
+  assert.equal(
+    matchEventToShortcutAction(
+      { key: 'v', code: 'KeyV', ctrlKey: true, metaKey: false, altKey: false, shiftKey: true },
+      aiShortcuts
+    ),
+    'cmd_edit_pastePlace'
+  );
+  assert.equal(
+    matchEventToShortcutAction(
+      { key: '\u0013', code: 'KeyS', ctrlKey: true, metaKey: false, altKey: false, shiftKey: false },
+      aiShortcuts
+    ),
+    'cmd_file_save'
+  );
+});
+
+test('Paste in Place after Cut/Copy preserves exact coordinates, valid original layer, and group membership', () => {
+  const layer1Obj: VectorObject = {
+    id: 'r_orig_1',
+    name: 'Cut Box',
+    type: 'rect',
+    x: 135,
+    y: 210,
+    width: 90,
+    height: 50,
+    rx: 4,
+    fill: '#FF9A00',
+    stroke: null,
+    strokeWidth: 0,
+    opacity: 1,
+    rotation: 0,
+    visible: true,
+    locked: false,
+    layerId: 'layer_art',
+    groupId: 'grp_orig',
+  };
+  const layer1Obj2: VectorObject = {
+    ...layer1Obj,
+    id: 'r_orig_2',
+    x: 245,
+  };
+  const remainingStack: VectorObject[] = [
+    {
+      ...layer1Obj,
+      id: 'bg_obj',
+      x: 10,
+      y: 10,
+      layerId: 'layer_bg',
+      groupId: null,
+    },
+  ];
+
+  // Paste in Place into active layer 'layer_bg' when 'layer_art' still exists in validLayerIds
+  const placeRes = pasteObjectsAtTarget(
+    remainingStack,
+    [layer1Obj, layer1Obj2],
+    'place',
+    'layer_bg',
+    [],
+    ['layer_bg', 'layer_art']
+  );
+  assert.equal(placeRes.newIds.length, 2);
+  const pastedA = placeRes.objects.find((o) => o.id === placeRes.newIds[0])!;
+  const pastedB = placeRes.objects.find((o) => o.id === placeRes.newIds[1])!;
+  assert.equal((pastedA as any).x, 135, 'Paste in Place must keep exact original X');
+  assert.equal((pastedA as any).y, 210, 'Paste in Place must keep exact original Y');
+  assert.equal(pastedA.layerId, 'layer_art', 'Paste in Place preserves original valid layer');
+  assert.ok(pastedA.groupId && pastedA.groupId === pastedB.groupId, 'Grouped items keep shared remapped groupId');
+  assert.notEqual(pastedA.groupId, 'grp_orig', 'Remapped groupId avoids collision');
+});
+
+test('Image Trace planar boundary sharing & speckle absorption yield zero-gap touching shapes without pinholes', () => {
+  // 120x120 synthetic 2-color adjacent split disc (left #2563EB, right #F97316) + 2px internal noise speck
+  const size = 120;
+  const data = new Uint8ClampedArray(size * size * 4);
+  for (let y = 0; y < size; y++) {
+    for (let x = 0; x < size; x++) {
+      const idx = (y * size + x) * 4;
+      const dist = Math.hypot(x - 60, y - 60);
+      if (dist <= 46) {
+        // S-curve divider so boundary is curved across junction vertices at top & bottom of disc
+        const splitX = 60 + Math.sin((y - 60) * 0.08) * 10;
+        const isSpeck = x >= 35 && x <= 36 && y >= 58 && y <= 58; // 2x1 noise speck inside blue half
+        if (x < splitX && !isSpeck) {
+          data[idx] = 37;
+          data[idx + 1] = 99;
+          data[idx + 2] = 235;
+          data[idx + 3] = 255;
+        } else {
+          data[idx] = 249;
+          data[idx + 1] = 115;
+          data[idx + 2] = 22;
+          data[idx + 3] = 255;
+        }
+      } else {
+        data[idx] = 255;
+        data[idx + 1] = 255;
+        data[idx + 2] = 255;
+        data[idx + 3] = 255;
+      }
+    }
+  }
+
+  const res = traceRasterBufferToPaths(
+    { width: size, height: size, data },
+    { x: 0, y: 0, width: 120, height: 120 },
+    {
+      preset: 'logo',
+      ...IMAGE_TRACE_PRESETS.logo.defaults,
+      noiseMinArea: 6,
+    },
+    'l1'
+  );
+
+  assert.equal(res.paths.length, 2, 'Touching left/right halves should yield 2 clean paths with zero pinhole paths');
+  assert.ok(
+    !res.paths[0].holes?.length && !res.paths[1].holes?.length,
+    '2px speckle inside blue half must be absorbed into blue region rather than leaving a pinhole'
+  );
+
+  // Verify both paths share exact boundary coordinates along their touching S-curve seam
+  const ptsA = res.paths[0].points;
+  const ptsB = res.paths[1].points;
+  let exactSharedAnchors = 0;
+  for (const a of ptsA) {
+    if (ptsB.some((b) => Math.abs(b.x - a.x) < 0.02 && Math.abs(b.y - a.y) < 0.02)) {
+      exactSharedAnchors++;
+    }
+  }
+  assert.ok(
+    exactSharedAnchors >= 3,
+    `Adjacent traced shapes must share exact boundary seam anchors (found ${exactSharedAnchors})`
+  );
+});
+
+test('executeOffsetPathObjects applies custom solid fill or stroke outline color in regular Offset Path mode', () => {
+  const rect: VectorObject = {
+    id: 'rect_offset_col',
+    type: 'rect',
+    name: 'Box',
+    x: 100,
+    y: 100,
+    width: 80,
+    height: 50,
+    rx: 0,
+    fill: '#2680EB',
+    stroke: '#111111',
+    strokeWidth: 2,
+    opacity: 1,
+    rotation: 0,
+    visible: true,
+    locked: false,
+    layerId: 'l1',
+    groupId: null,
+  };
+
+  const solidRes = executeOffsetPathObjects([rect], [rect.id], 10, {
+    joins: 'round',
+    outlineStyle: 'solid',
+    outlineColor: '#FF5A1F',
+  });
+  assert.equal(solidRes.newIds.length, 1);
+  const solidOffsetObj = solidRes.objects.find((o) => o.id === solidRes.newIds[0])!;
+  assert.equal(solidOffsetObj.fill, '#FF5A1F');
+  assert.equal(solidOffsetObj.stroke, null);
+
+  const strokeRes = executeOffsetPathObjects([rect], [rect.id], 12, {
+    joins: 'bevel',
+    outlineStyle: 'stroke',
+    outlineColor: '#10B981',
+    outlineStrokeWidth: 6,
+  });
+  assert.equal(strokeRes.newIds.length, 1);
+  const strokeOffsetObj = strokeRes.objects.find((o) => o.id === strokeRes.newIds[0])!;
+  assert.equal(strokeOffsetObj.fill, null);
+  assert.equal(strokeOffsetObj.stroke, '#10B981');
+  assert.equal(strokeOffsetObj.strokeWidth, 6);
+});
+
+test('executeMacroPlayback replays recorded style, transform dialogs, and offsetPath reliably and warns on empty selection', () => {
+  const target: VectorObject = {
+    id: 'm_rect',
+    type: 'rect',
+    name: 'Target Rect',
+    x: 200,
+    y: 200,
+    width: 100,
+    height: 60,
+    rx: 0,
+    fill: '#FFFFFF',
+    stroke: '#000000',
+    strokeWidth: 1,
+    opacity: 1,
+    rotation: 0,
+    visible: true,
+    locked: false,
+    layerId: 'l1',
+    groupId: null,
+  };
+  const artboard = { name: 'Artboard 1', width: 800, height: 600, background: '#FFFFFF' };
+
+  const macro = createMacroRecord('Kartu Aksi', [
+    createMacroStep('style', 'Fill #FF9A00', { fill: '#FF9A00' }),
+    createMacroStep('style', 'Opasitas 80%', { opacity: 0.8 }),
+    createMacroStep('transform', 'Move', { kind: 'move', dx: 40, dy: -20, copy: false }),
+    createMacroStep('transform', 'Scale 150%', {
+      kind: 'scale',
+      uniform: true,
+      uniformPct: 150,
+      scaleXPct: 150,
+      scaleYPct: 150,
+      scaleStrokesAndEffects: true,
+      copy: false,
+    }),
+    createMacroStep('transform', 'Putar 30°', { angle: 30 }),
+  ]);
+
+  const emptyWarn = executeMacroPlayback([target], [], macro, artboard);
+  assert.equal(emptyWarn.appliedSteps, 0);
+  assert.ok(emptyWarn.warning && emptyWarn.warning.includes('Pilih minimal 1 objek'));
+
+  const played = executeMacroPlayback([target], [target.id], macro, artboard);
+  assert.equal(played.appliedSteps, 5);
+  assert.equal(played.warning, null);
+  const updated = played.objects.find((o) => o.id === target.id)! as Extract<VectorObject, { type: 'rect' }>;
+  assert.equal(updated.fill, '#FF9A00');
+  assert.equal(updated.opacity, 0.8);
+  assert.ok(updated.width > 140, `Expected scaled width ~150, got ${updated.width}`);
+  assert.equal(updated.rotation, 30);
+});
+
+test('resolveDesktopTitlebarLayout and Electron frameless chrome configuration match Adobe Illustrator desktop bar', () => {
+  const winRestored = resolveDesktopTitlebarLayout({
+    isDesktop: true,
+    platform: 'win32',
+    isMaximized: false,
+  });
+  assert.equal(winRestored.isDesktop, true);
+  assert.equal(winRestored.showCaptionButtons, true);
+  assert.equal(winRestored.showMacTrafficInset, false);
+  assert.equal(winRestored.enableWindowDrag, true);
+  assert.equal(winRestored.maximizeTitle, 'Maximize');
+
+  const winMax = resolveDesktopTitlebarLayout({
+    isDesktop: true,
+    platform: 'win32',
+    isMaximized: true,
+  });
+  assert.equal(winMax.maximizeTitle, 'Restore Down');
+
+  const macLayout = resolveDesktopTitlebarLayout({
+    isDesktop: true,
+    platform: 'darwin',
+    isMaximized: false,
+  });
+  assert.equal(macLayout.showCaptionButtons, false);
+  assert.equal(macLayout.showMacTrafficInset, true);
+  assert.equal(macLayout.enableWindowDrag, true);
+
+  const webLayout = resolveDesktopTitlebarLayout({
+    isDesktop: false,
+    platform: 'win32',
+    isMaximized: false,
+  });
+  assert.equal(webLayout.showCaptionButtons, false);
+  assert.equal(webLayout.showMacTrafficInset, false);
+  assert.equal(webLayout.enableWindowDrag, false);
+
+  const mainCjs = readFileSync(resolve(process.cwd(), 'electron/main.cjs'), 'utf8');
+  assert.ok(mainCjs.includes('frame: isMac ? true : false'));
+  assert.ok(mainCjs.includes("titleBarStyle: 'hiddenInset'"));
+  assert.ok(mainCjs.includes("'desktop:window-minimize'"));
+  assert.ok(mainCjs.includes("'desktop:window-toggle-maximize'"));
+  assert.ok(mainCjs.includes("'desktop:window-close'"));
+  assert.ok(mainCjs.includes("'desktop:window-is-maximized'"));
+
+  const preloadCjs = readFileSync(resolve(process.cwd(), 'electron/preload.cjs'), 'utf8');
+  assert.ok(preloadCjs.includes('minimizeWindow'));
+  assert.ok(preloadCjs.includes('toggleMaximizeWindow'));
+  assert.ok(preloadCjs.includes('closeWindow'));
+  assert.ok(preloadCjs.includes('onWindowStateChange'));
 });
 

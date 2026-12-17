@@ -1,6 +1,31 @@
-import { round2, uid } from './geometry';
 import {
+  alignObjects,
+  arrangeObjects,
+  flipObjects,
+  getMultiBounds,
+  round2,
+  translateObject,
+  uid,
+} from './geometry';
+import { applyPathfinder } from './pathfinder';
+import {
+  applyMoveTransformDialog,
+  applyReflectTransformDialog,
+  applyScaleTransformDialog,
+  applyShearTransformDialog,
+  executeOffsetPathObjects,
+  TransformEachOptions,
+  transformEachObjects,
+} from './precisionTools';
+import {
+  AlignMode,
+  ArrangeMode,
+  Artboard,
+  GradientFill,
   MacroActionStep,
+  OffsetJoinType,
+  OffsetOutlineStyle,
+  PathfinderOp,
   VectorGroup,
   VectorMacro,
   VectorObject,
@@ -627,4 +652,340 @@ export function parseMacrosJson(raw: string): VectorMacro[] {
         timestamp: Number(s.timestamp) || Date.now(),
       })),
     }));
+}
+
+export interface MacroPlaybackResult {
+  objects: VectorObject[];
+  selectedIds: string[];
+  appliedSteps: number;
+  skippedSteps: string[];
+  warning: string | null;
+}
+
+export function executeMacroPlayback(
+  objects: VectorObject[],
+  selectedIds: string[],
+  macro: VectorMacro,
+  artboard: Artboard
+): MacroPlaybackResult {
+  if (macro.steps.length === 0) {
+    return {
+      objects,
+      selectedIds,
+      appliedSteps: 0,
+      skippedSteps: [],
+      warning: `Makro "${macro.name}" tidak memiliki langkah untuk dijalankan.`,
+    };
+  }
+  if (selectedIds.length === 0) {
+    return {
+      objects,
+      selectedIds,
+      appliedSteps: 0,
+      skippedSteps: macro.steps.map((s) => s.label),
+      warning: `Pilih minimal 1 objek di kanvas terlebih dahulu sebelum menjalankan "${macro.name}".`,
+    };
+  }
+
+  let curObjects = [...objects];
+  let curSel = [...selectedIds];
+  let appliedSteps = 0;
+  const skippedSteps: string[] = [];
+
+  const getSelectionCenter = () => {
+    const selObjs = curObjects.filter((o) => curSel.includes(o.id));
+    if (selObjs.length === 0) return { x: artboard.width / 2, y: artboard.height / 2 };
+    const b = getMultiBounds(selObjs);
+    if (!b) return { x: artboard.width / 2, y: artboard.height / 2 };
+    return { x: b.x + b.width / 2, y: b.y + b.height / 2 };
+  };
+
+  for (const step of macro.steps) {
+    const p = step.payload ?? {};
+
+    if (step.type === 'duplicate') {
+      if (curSel.length === 0) {
+        skippedSteps.push(step.label);
+        continue;
+      }
+      const dx = typeof p.dx === 'number' ? p.dx : 24;
+      const dy = typeof p.dy === 'number' ? p.dy : 24;
+      const clones: VectorObject[] = [];
+      const newIds: string[] = [];
+      for (const o of curObjects) {
+        if (curSel.includes(o.id)) {
+          const id = uid('mdup');
+          newIds.push(id);
+          clones.push({ ...translateObject(o, dx, dy), id, name: `${o.name} Salinan`, groupId: null });
+        }
+      }
+      if (clones.length > 0) {
+        curObjects = [...curObjects, ...clones];
+        curSel = newIds;
+        appliedSteps += 1;
+      }
+    } else if (step.type === 'flip') {
+      if (curSel.length === 0) {
+        skippedSteps.push(step.label);
+        continue;
+      }
+      const axis = p.axis === 'vertical' ? 'vertical' : 'horizontal';
+      curObjects = flipObjects(curObjects, curSel, axis);
+      appliedSteps += 1;
+    } else if (step.type === 'transform') {
+      if (curSel.length === 0) {
+        skippedSteps.push(step.label);
+        continue;
+      }
+      if (p.flip === 'horizontal' || p.flip === 'vertical') {
+        curObjects = flipObjects(curObjects, curSel, p.flip);
+        appliedSteps += 1;
+      } else if (p.kind === 'move') {
+        const res = applyMoveTransformDialog(curObjects, curSel, {
+          dx: typeof p.dx === 'number' ? p.dx : 0,
+          dy: typeof p.dy === 'number' ? p.dy : 0,
+          copy: Boolean(p.copy),
+        });
+        curObjects = res.objects;
+        if (p.copy && res.selectedIds.length > 0) curSel = res.selectedIds;
+        appliedSteps += 1;
+      } else if (p.kind === 'scale') {
+        const piv = getSelectionCenter();
+        const res = applyScaleTransformDialog(curObjects, curSel, {
+          uniform: p.uniform !== false,
+          uniformPct: typeof p.uniformPct === 'number' ? p.uniformPct : 100,
+          scaleXPct: typeof p.scaleXPct === 'number' ? p.scaleXPct : 100,
+          scaleYPct: typeof p.scaleYPct === 'number' ? p.scaleYPct : 100,
+          scaleStrokesAndEffects: p.scaleStrokesAndEffects !== false,
+          pivot: piv,
+          copy: Boolean(p.copy),
+        });
+        curObjects = res.objects;
+        if (p.copy && res.selectedIds.length > 0) curSel = res.selectedIds;
+        appliedSteps += 1;
+      } else if (p.kind === 'reflect') {
+        const piv = getSelectionCenter();
+        const res = applyReflectTransformDialog(curObjects, curSel, {
+          axis: p.axis === 'horizontal' || p.axis === 'angle' ? p.axis : 'vertical',
+          angleDeg: typeof p.angleDeg === 'number' ? p.angleDeg : 0,
+          pivot: piv,
+          copy: Boolean(p.copy),
+        });
+        curObjects = res.objects;
+        if (p.copy && res.selectedIds.length > 0) curSel = res.selectedIds;
+        appliedSteps += 1;
+      } else if (p.kind === 'shear') {
+        const piv = getSelectionCenter();
+        const res = applyShearTransformDialog(curObjects, curSel, {
+          shearAngleDeg: typeof p.shearAngleDeg === 'number' ? p.shearAngleDeg : 0,
+          axis: p.axis === 'vertical' || p.axis === 'angle' ? p.axis : 'horizontal',
+          axisAngleDeg: typeof p.axisAngleDeg === 'number' ? p.axisAngleDeg : 0,
+          pivot: piv,
+          copy: Boolean(p.copy),
+        });
+        curObjects = res.objects;
+        if (p.copy && res.selectedIds.length > 0) curSel = res.selectedIds;
+        appliedSteps += 1;
+      } else {
+        const scaleXPercent =
+          typeof p.scaleXPercent === 'number'
+            ? p.scaleXPercent
+            : typeof p.scaleX === 'number'
+            ? p.scaleX
+            : 100;
+        const scaleYPercent =
+          typeof p.scaleYPercent === 'number'
+            ? p.scaleYPercent
+            : typeof p.scaleY === 'number'
+            ? p.scaleY
+            : 100;
+        const moveX =
+          typeof p.moveX === 'number' ? p.moveX : typeof p.dx === 'number' ? p.dx : 0;
+        const moveY =
+          typeof p.moveY === 'number' ? p.moveY : typeof p.dy === 'number' ? p.dy : 0;
+        const rotateDeg =
+          typeof p.rotateDeg === 'number'
+            ? p.rotateDeg
+            : typeof p.angle === 'number'
+            ? p.angle
+            : typeof p.rotation === 'number'
+            ? p.rotation
+            : 0;
+        const opts: TransformEachOptions = {
+          scaleXPercent,
+          scaleYPercent,
+          moveX,
+          moveY,
+          rotateDeg,
+          reflectX: Boolean(p.reflectX),
+          reflectY: Boolean(p.reflectY),
+          copy: Boolean(p.copy),
+        };
+        const res = transformEachObjects(curObjects, curSel, opts);
+        curObjects = res.objects;
+        curSel = res.selectedIds;
+        appliedSteps += 1;
+      }
+    } else if (step.type === 'style') {
+      if (curSel.length === 0) {
+        skippedSteps.push(step.label);
+        continue;
+      }
+      curObjects = curObjects.map((o) => {
+        if (!curSel.includes(o.id)) return o;
+        const nextFill = p.fill !== undefined ? (p.fill as string | null) : o.fill;
+        const nextGrad =
+          p.gradient !== undefined
+            ? (p.gradient as GradientFill | null)
+            : p.fill !== undefined
+            ? null
+            : o.gradient;
+        const nextStroke = p.stroke !== undefined ? (p.stroke as string | null) : o.stroke;
+        const nextStrokeW =
+          typeof p.strokeWidth === 'number'
+            ? p.strokeWidth
+            : p.stroke !== undefined
+            ? p.stroke
+              ? Math.max(1, o.strokeWidth)
+              : 0
+            : o.strokeWidth;
+        const nextDash =
+          p.strokeDash === 'solid' || p.strokeDash === 'dashed' || p.strokeDash === 'dotted'
+            ? p.strokeDash
+            : o.strokeDash;
+        return {
+          ...o,
+          fill: nextFill,
+          gradient: nextGrad,
+          patternId: p.fill !== undefined || p.gradient !== undefined ? null : o.patternId,
+          stroke: nextStroke,
+          strokeWidth: nextStrokeW,
+          strokeDash: nextDash,
+          opacity: typeof p.opacity === 'number' ? p.opacity : o.opacity,
+        };
+      });
+      appliedSteps += 1;
+    } else if (step.type === 'offsetPath') {
+      if (curSel.length === 0) {
+        skippedSteps.push(step.label);
+        continue;
+      }
+      const offsetPx = typeof p.offsetPx === 'number' ? p.offsetPx : 10;
+      const res = executeOffsetPathObjects(curObjects, curSel, offsetPx, {
+        joins: (p.joins as OffsetJoinType) ?? 'miter',
+        miterLimit: typeof p.miterLimit === 'number' ? p.miterLimit : 4,
+        copies: typeof p.copies === 'number' ? p.copies : 1,
+        uniteSilhouette: Boolean(p.uniteSilhouette),
+        outlineStyle: (p.outlineStyle as OffsetOutlineStyle) ?? 'preserve',
+        outlineColor: typeof p.outlineColor === 'string' ? p.outlineColor : undefined,
+        outlineStrokeWidth:
+          typeof p.outlineStrokeWidth === 'number' ? p.outlineStrokeWidth : undefined,
+        groupResult: Boolean(p.groupResult),
+      });
+      if (res.newIds.length > 0) {
+        curObjects = res.objects;
+        curSel = res.newIds;
+        appliedSteps += 1;
+      } else {
+        skippedSteps.push(step.label);
+      }
+    } else if (step.type === 'pathfinder') {
+      if (curSel.length < 2) {
+        skippedSteps.push(`${step.label} (butuh ≥2 objek)`);
+        continue;
+      }
+      const op = (p.op as PathfinderOp) ?? 'unite';
+      const res = applyPathfinder(curObjects, curSel, op);
+      curObjects = res.objects;
+      curSel = res.newSelectedIds;
+      appliedSteps += 1;
+    } else if (step.type === 'arrange') {
+      if (curSel.length === 0) {
+        skippedSteps.push(step.label);
+        continue;
+      }
+      const mode = (p.mode as ArrangeMode) ?? 'front';
+      curObjects = arrangeObjects(curObjects, curSel, mode);
+      appliedSteps += 1;
+    } else if (step.type === 'align') {
+      if (curSel.length === 0) {
+        skippedSteps.push(step.label);
+        continue;
+      }
+      const mode = (p.mode as AlignMode) ?? 'center';
+      curObjects = alignObjects(curObjects, curSel, mode, artboard, {
+        x: 0,
+        y: 0,
+        width: artboard.width,
+        height: artboard.height,
+      });
+      appliedSteps += 1;
+    } else if (step.type === 'effect') {
+      if (curSel.length === 0) {
+        skippedSteps.push(step.label);
+        continue;
+      }
+      curObjects = curObjects.map((o) => {
+        if (!curSel.includes(o.id)) return o;
+        if (p.effect === 'dropShadow') {
+          return {
+            ...o,
+            effects: {
+              ...o.effects,
+              dropShadow: { enabled: true, dx: 4, dy: 6, blur: 8, color: '#000000', opacity: 0.35 },
+            },
+          };
+        }
+        if (p.effect === 'blur') {
+          return { ...o, effects: { ...o.effects, blur: typeof p.blur === 'number' ? p.blur : 6 } };
+        }
+        if (p.effect === 'repeater') {
+          return {
+            ...o,
+            effects: {
+              ...o.effects,
+              repeater: { mode: 'radial', count: 6, radius: 80, angleSpan: 360, enabled: p.enabled !== false },
+            },
+          };
+        }
+        if (p.effect === 'extrude3d') {
+          return {
+            ...o,
+            effects: {
+              ...o.effects,
+              extrude3d: {
+                extrudeDepth: 28,
+                rotateX: 20,
+                rotateY: -24,
+                rotateZ: 0,
+                bevelSize: 2,
+                shadingIntensity: 0.65,
+                enabled: p.enabled !== false,
+              },
+            },
+          };
+        }
+        return o;
+      });
+      appliedSteps += 1;
+    }
+  }
+
+  let warning: string | null = null;
+  if (appliedSteps === 0) {
+    warning =
+      skippedSteps.length > 0
+        ? `Makro "${macro.name}" tidak dapat dijalankan pada seleksi saat ini (${skippedSteps.join(', ')}).`
+        : `Tidak ada langkah yang berubah saat menjalankan "${macro.name}".`;
+  } else if (skippedSteps.length > 0) {
+    warning = `Sebagian langkah dilewati: ${skippedSteps.join(', ')}.`;
+  }
+
+  return {
+    objects: curObjects,
+    selectedIds: curSel,
+    appliedSteps,
+    skippedSteps,
+    warning,
+  };
 }

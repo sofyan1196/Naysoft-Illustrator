@@ -2,7 +2,7 @@
   "name": "naysoft-vecta",
   "productName": "NAYSOFT VECTA",
   "private": true,
-  "version": "1.5.0",
+  "version": "1.6.0",
   "description": "NAYSOFT VECTA — Professional Vector Graphics Editor. Design Without Limits.",
   "author": "Sofyan Hadi",
   "main": "electron/main.cjs",

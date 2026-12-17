@@ -5,7 +5,7 @@ import path from 'path';
 import {defineConfig} from 'vite';
 
 export default defineConfig(() => {
-  let appVersion = '1.5.0';
+  let appVersion = '1.6.0';
   try {
     const pkg = JSON.parse(fs.readFileSync(path.resolve(__dirname, 'package.json'), 'utf8'));
     if (pkg?.version) appVersion = String(pkg.version);
@@ -13,9 +13,17 @@ export default defineConfig(() => {
     // ignore fallback
   }
 
+  const verParts = appVersion
+    .replace(/^v/i, '')
+    .split('-')[0]
+    .split('.')
+    .map((n) => parseInt(n, 10) || 0);
+  const appBuild = String((verParts[0] || 0) * 1000 + (verParts[1] || 0) * 100 + (verParts[2] || 0));
+
   return {
     define: {
       'import.meta.env.VITE_APP_VERSION': JSON.stringify(appVersion),
+      'import.meta.env.VITE_APP_BUILD': JSON.stringify(appBuild),
     },
     plugins: [
       react(),

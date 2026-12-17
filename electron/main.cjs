@@ -409,14 +409,14 @@ function initAutoUpdater() {
   }
 }
 
-function fetchGitHubLatestReleaseHttps(owner, repo) {
+function fetchGitHubJsonHttps(requestPath, userAgentVersion) {
   return new Promise((resolve, reject) => {
     const req = https.get(
       {
         hostname: 'api.github.com',
-        path: `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/releases/latest`,
+        path: requestPath,
         headers: {
-          'User-Agent': `NAYSOFT-VECTA/${app.getVersion()}`,
+          'User-Agent': `NAYSOFT-VECTA/${userAgentVersion}`,
           Accept: 'application/vnd.github+json',
         },
         timeout: 12000,
@@ -448,6 +448,21 @@ function fetchGitHubLatestReleaseHttps(owner, repo) {
       req.destroy(new Error('Koneksi ke GitHub Releases timeout.'));
     });
   });
+}
+
+async function fetchGitHubLatestReleaseHttps(owner, repo) {
+  const ver = app.getVersion();
+  const base = `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}`;
+  const latest = await fetchGitHubJsonHttps(`${base}/releases/latest`, ver);
+  if (latest) return latest;
+
+  // Fallback: check recent non-draft releases if /releases/latest returned 404
+  const list = await fetchGitHubJsonHttps(`${base}/releases?per_page=5`, ver).catch(() => null);
+  if (Array.isArray(list)) {
+    const nonDraft = list.find((item) => item && !item.draft && item.tag_name);
+    if (nonDraft) return nonDraft;
+  }
+  return null;
 }
 
 async function performUpdateCheck() {
@@ -507,9 +522,13 @@ async function performUpdateCheck() {
         error: undefined,
       });
     }
+    const isLocalAhead = Boolean(latestTag && compareSemver(latestTag, current) < 0);
     return emitUpdaterState({
       status: 'not-available',
-      latestVersion: latestTag || current,
+      latestVersion: isLocalAhead ? current : latestTag || current,
+      infoMessage: isLocalAhead
+        ? `Rilis publik GitHub saat ini v${latestTag}; versi aplikasi lokal Anda (v${current}) sudah lebih baru.`
+        : undefined,
       releaseUrl: rel?.html_url || baseReleasesUrl,
       error: undefined,
     });
@@ -532,13 +551,17 @@ function startStaticDistServer() {
         const pathname = decodeURIComponent(reqUrl.pathname);
 
         if (pathname === '/api/health') {
+          const ver = app.getVersion();
+          const verParts = String(ver || '0.0.0').replace(/^v/i, '').split('-')[0].split('.').map((n) => parseInt(n, 10) || 0);
+          const build = String((verParts[0] || 0) * 1000 + (verParts[1] || 0) * 100 + (verParts[2] || 0));
           res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
           res.end(
             JSON.stringify({
               ok: true,
               desktop: true,
               service: 'NAYSOFT VECTA Desktop',
-              version: app.getVersion(),
+              version: ver,
+              build,
               aiConfigured: Boolean((process.env.GEMINI_API_KEY || '').trim()),
               timestamp: Date.now(),
             })
@@ -547,11 +570,16 @@ function startStaticDistServer() {
         }
 
         if (pathname === '/api/version') {
+          const ver = app.getVersion();
+          const verParts = String(ver || '0.0.0').replace(/^v/i, '').split('-')[0].split('.').map((n) => parseInt(n, 10) || 0);
+          const build = String((verParts[0] || 0) * 1000 + (verParts[1] || 0) * 100 + (verParts[2] || 0));
           res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
           res.end(
             JSON.stringify({
               name: app.getName(),
-              version: app.getVersion(),
+              version: ver,
+              build,
+              releaseTag: `v${ver}`,
               desktop: true,
               timestamp: Date.now(),
             })
@@ -639,13 +667,22 @@ async function createWindow() {
 
   Menu.setApplicationMenu(null);
 
+  const isMac = process.platform === 'darwin';
+
   mainWindow = new BrowserWindow({
     width: 1440,
     height: 900,
     minWidth: 1024,
     minHeight: 680,
     title: `NAYSOFT VECTA v${app.getVersion()}`,
-    backgroundColor: '#1C1D21',
+    backgroundColor: '#1E1E1E',
+    frame: isMac ? true : false,
+    ...(isMac
+      ? {
+          titleBarStyle: 'hiddenInset',
+          trafficLightPosition: { x: 10, y: 10 },
+        }
+      : {}),
     icon: path.join(__dirname, 'icon.png'),
     webPreferences: {
       preload: path.join(__dirname, 'preload.cjs'),
@@ -654,6 +691,19 @@ async function createWindow() {
       sandbox: true,
     },
   });
+
+  const emitWindowState = () => {
+    if (!mainWindow || mainWindow.isDestroyed()) return;
+    mainWindow.webContents.send('desktop:window-state', {
+      isMaximized: mainWindow.isMaximized() || mainWindow.isFullScreen(),
+      isFullScreen: mainWindow.isFullScreen(),
+    });
+  };
+
+  mainWindow.on('maximize', emitWindowState);
+  mainWindow.on('unmaximize', emitWindowState);
+  mainWindow.on('enter-full-screen', emitWindowState);
+  mainWindow.on('leave-full-screen', emitWindowState);
 
   mainWindow.webContents.setWindowOpenHandler(({ url }) => {
     try {
@@ -674,6 +724,7 @@ async function createWindow() {
   });
 
   await mainWindow.loadURL(serverUrl);
+  emitWindowState();
 
   mainWindow.on('closed', () => {
     mainWindow = null;
@@ -753,6 +804,44 @@ if (!gotSingleInstanceLock) {
         canAutoUpdate: canUseNativeAutoUpdater(),
         updaterState: lastUpdaterState,
       };
+    });
+
+    ipcMain.handle('desktop:window-minimize', () => {
+      if (mainWindow && !mainWindow.isDestroyed()) {
+        mainWindow.minimize();
+        return { ok: true };
+      }
+      return { ok: false };
+    });
+
+    ipcMain.handle('desktop:window-toggle-maximize', () => {
+      if (!mainWindow || mainWindow.isDestroyed()) {
+        return { ok: false, isMaximized: false };
+      }
+      if (mainWindow.isFullScreen()) {
+        mainWindow.setFullScreen(false);
+      } else if (mainWindow.isMaximized()) {
+        mainWindow.unmaximize();
+      } else {
+        mainWindow.maximize();
+      }
+      return {
+        ok: true,
+        isMaximized: mainWindow.isMaximized() || mainWindow.isFullScreen(),
+      };
+    });
+
+    ipcMain.handle('desktop:window-close', () => {
+      if (mainWindow && !mainWindow.isDestroyed()) {
+        mainWindow.close();
+        return { ok: true };
+      }
+      return { ok: false };
+    });
+
+    ipcMain.handle('desktop:window-is-maximized', () => {
+      if (!mainWindow || mainWindow.isDestroyed()) return false;
+      return Boolean(mainWindow.isMaximized() || mainWindow.isFullScreen());
     });
 
     ipcMain.handle('updater:check', async () => {

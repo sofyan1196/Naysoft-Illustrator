@@ -165,6 +165,7 @@ import {
   GraphConfig,
   createMacroRecord,
   createMacroStep,
+  executeMacroPlayback,
   generateVectorGraphObjects,
 } from './vector/graphAndMacro';
 import { createDefaultPerspectiveGrid } from './vector/advancedEffects';
@@ -569,6 +570,8 @@ export default function App() {
   });
   const [isRecordingMacro, setIsRecordingMacro] = useState(false);
   const [recordingSteps, setRecordingSteps] = useState<MacroActionStep[]>([]);
+  const [pendingMacroName, setPendingMacroName] = useState<string>('Aksi Cepat 1');
+  const [lastSavedMacroId, setLastSavedMacroId] = useState<string | null>(null);
   const [magicWandTolerance, setMagicWandTolerance] = useState<number>(32);
   const [clipboard, setClipboard] = useState<VectorObject[]>([]);
   const [activeLayerId, setActiveLayerId] = useState<string>(
@@ -1916,10 +1919,16 @@ export default function App() {
       });
       if (res.newIds.length > 0) {
         commitObjects(res.objects, res.newIds, `Offset Path (${offsetPx >= 0 ? '+' : ''}${offsetPx} px)`);
+        appendMacroStep('offsetPath', `Offset Path ${offsetPx >= 0 ? '+' : ''}${offsetPx}px`, {
+          offsetPx,
+          joins,
+          miterLimit,
+          copies,
+        });
         setNoticeBanner(`Offset Path (${offsetPx >= 0 ? '+' : ''}${offsetPx} px · ${joins}) diterapkan.`);
       }
     },
-    [doc.objects, selectedIds, commitObjects]
+    [doc.objects, selectedIds, commitObjects, appendMacroStep]
   );
 
   const handleOpenOffsetPathModal = useCallback(
@@ -2055,6 +2064,23 @@ export default function App() {
               : `Offset Path (${payload.offsetPx >= 0 ? '+' : ''}${payload.offsetPx}px)`
           );
         }
+        appendMacroStep(
+          'offsetPath',
+          payload.uniteSilhouette
+            ? `Outer Outline (${payload.offsetPx >= 0 ? '+' : ''}${payload.offsetPx}px)`
+            : `Offset Path (${payload.offsetPx >= 0 ? '+' : ''}${payload.offsetPx}px)`,
+          {
+            offsetPx: payload.offsetPx,
+            joins: payload.joins,
+            miterLimit: payload.miterLimit,
+            copies: payload.copies,
+            uniteSilhouette: payload.uniteSilhouette,
+            outlineStyle: payload.outlineStyle,
+            outlineColor: payload.outlineColor,
+            outlineStrokeWidth: payload.outlineStrokeWidth,
+            groupResult: payload.groupResult,
+          }
+        );
         setNoticeBanner(
           payload.uniteSilhouette
             ? `Outer Outline 1 siluet (${payload.outlineColor ?? '#000000'}) dibuat di belakang ${curSelected.length} objek${payload.groupResult ? ' & digrup jadi 1' : ''}.`
@@ -2065,7 +2091,7 @@ export default function App() {
         setNoticeBanner('Offset negatif terlalu besar sehingga path menyusut habis.');
       }
     },
-    [activeLayerId, isolatedGroupId, commitDocumentSnapshot, commitObjects, previewObjects]
+    [activeLayerId, isolatedGroupId, commitDocumentSnapshot, commitObjects, previewObjects, appendMacroStep]
   );
 
   const countPathAnchors = (objs: VectorObject[], ids: string[]) =>
@@ -2584,10 +2610,15 @@ export default function App() {
           undefined,
           target === 'fill' ? 'Color Picker (Fill)' : 'Color Picker (Stroke)'
         );
+        appendMacroStep(
+          'style',
+          target === 'fill' ? `Fill ${hex}` : `Stroke ${hex}`,
+          target === 'fill' ? { fill: hex } : { stroke: hex }
+        );
       }
       setColorPickerTarget(null);
     },
-    [selectedIds, doc.objects, commitObjects]
+    [selectedIds, doc.objects, commitObjects, appendMacroStep]
   );
 
   useEffect(() => {
@@ -3431,14 +3462,22 @@ export default function App() {
   const handleCopySelected = useCallback(() => {
     if (selectedIds.length === 0) return;
     const copied = doc.objects.filter((o) => selectedIds.includes(o.id));
+    if (copied.length === 0) return;
     setClipboard(copied);
+    setNoticeBanner(`${copied.length} objek disalin (Copy) ke clipboard.`);
   }, [doc.objects, selectedIds]);
 
   const handleCutSelected = useCallback(() => {
     if (selectedIds.length === 0) return;
     const copied = doc.objects.filter((o) => selectedIds.includes(o.id));
+    if (copied.length === 0) return;
     setClipboard(copied);
-    commitObjects(doc.objects.filter((o) => !selectedIds.includes(o.id)), [], 'Potong Objek');
+    commitObjects(
+      doc.objects.filter((o) => !selectedIds.includes(o.id)),
+      [],
+      'Potong Objek (Cut)'
+    );
+    setNoticeBanner(`${copied.length} objek dipotong (Cut) — tekan Ctrl+Shift+V untuk Paste in Place.`);
   }, [doc.objects, selectedIds, commitObjects]);
 
   const handlePaste = useCallback(
@@ -3451,7 +3490,8 @@ export default function App() {
         clipboard,
         resolvedMode,
         activeLayerId,
-        selectedIds
+        selectedIds,
+        doc.layers.map((l) => l.id)
       );
       if (res.newIds.length > 0) {
         const label =
@@ -3463,9 +3503,12 @@ export default function App() {
             ? 'Paste in Place'
             : 'Tempel Objek';
         commitObjects(res.objects, res.newIds, label);
+        if (resolvedMode === 'place') {
+          setNoticeBanner(`Paste in Place: ${res.newIds.length} objek ditempel di posisi asal.`);
+        }
       }
     },
-    [clipboard, activeLayerId, doc.objects, selectedIds, commitObjects]
+    [clipboard, activeLayerId, doc.objects, doc.layers, selectedIds, commitObjects]
   );
 
   const handleSelectAll = useCallback(() => {
@@ -3958,6 +4001,7 @@ export default function App() {
             selectedIds.includes(o.id) ? { ...o, fill: null, gradient: null } : o
           )
         );
+        appendMacroStep('style', 'Hapus Fill (None)', { fill: null });
       }
     } else {
       setActiveStroke(null);
@@ -3967,9 +4011,10 @@ export default function App() {
             selectedIds.includes(o.id) ? { ...o, stroke: null, strokeWidth: 0 } : o
           )
         );
+        appendMacroStep('style', 'Hapus Stroke (None)', { stroke: null, strokeWidth: 0 });
       }
     }
-  }, [activeColorTarget, activeTool, selectedIds, doc.objects, commitObjects]);
+  }, [activeColorTarget, activeTool, selectedIds, doc.objects, commitObjects, appendMacroStep]);
 
   const handleApplySolidColor = useCallback(() => {
     if (activeColorTarget === 'fill') {
@@ -3983,6 +4028,7 @@ export default function App() {
           undefined,
           'Terapkan Warna Fill Solid'
         );
+        appendMacroStep('style', `Fill ${nextHex}`, { fill: nextHex });
       }
     } else {
       const nextHex = activeStroke ?? '#111111';
@@ -3997,9 +4043,55 @@ export default function App() {
           undefined,
           'Terapkan Warna Stroke Solid'
         );
+        appendMacroStep('style', `Stroke ${nextHex}`, { stroke: nextHex });
       }
     }
-  }, [activeColorTarget, activeFill, activeStroke, activeTool, selectedIds, doc.objects, commitObjects]);
+  }, [activeColorTarget, activeFill, activeStroke, activeTool, selectedIds, doc.objects, commitObjects, appendMacroStep]);
+
+  const handleToolRailColorChange = useCallback(
+    (hex: string | null, target: 'fill' | 'stroke') => {
+      setActiveColorTarget(target);
+      if (target === 'fill') {
+        setActiveFill(hex);
+        if (selectedIds.length > 0 && activeTool !== 'livePaint') {
+          commitObjects(
+            doc.objects.map((o) =>
+              selectedIds.includes(o.id)
+                ? { ...o, fill: hex, fillSwatchId: null, gradient: null, patternId: null }
+                : o
+            ),
+            undefined,
+            hex ? `Toolbar Fill (${hex})` : 'Hapus Fill (None)'
+          );
+          appendMacroStep('style', hex ? `Fill ${hex}` : 'Hapus Fill', { fill: hex });
+        }
+      } else {
+        setActiveStroke(hex);
+        if (selectedIds.length > 0) {
+          commitObjects(
+            doc.objects.map((o) =>
+              selectedIds.includes(o.id)
+                ? {
+                    ...o,
+                    stroke: hex,
+                    strokeSwatchId: null,
+                    strokeWidth: hex ? Math.max(1, o.strokeWidth) : 0,
+                  }
+                : o
+            ),
+            undefined,
+            hex ? `Toolbar Stroke (${hex})` : 'Hapus Stroke (None)'
+          );
+          appendMacroStep(
+            'style',
+            hex ? `Stroke ${hex}` : 'Hapus Stroke',
+            hex ? { stroke: hex } : { stroke: null, strokeWidth: 0 }
+          );
+        }
+      }
+    },
+    [activeTool, selectedIds, doc.objects, commitObjects, appendMacroStep]
+  );
 
   const handleApplyGradientColor = useCallback(() => {
     const startHex = activeFill ?? '#FFFFFF';
@@ -4021,8 +4113,9 @@ export default function App() {
         undefined,
         'Terapkan Gradien Linear'
       );
+      appendMacroStep('style', 'Gradien Linear', { fill: startHex, gradient: grad });
     }
-  }, [activeFill, activeTool, selectedIds, doc.objects, commitObjects]);
+  }, [activeFill, activeTool, selectedIds, doc.objects, commitObjects, appendMacroStep]);
 
   const handleToggleDrawMode = useCallback(() => {
     const selObjs = docRef.current.objects.filter((o) => selectedIdsRef.current.includes(o.id));
@@ -4071,9 +4164,14 @@ export default function App() {
           return { ...o, stroke: hex, strokeSwatchId: null, strokeWidth: Math.max(1, o.strokeWidth) };
         });
         commitObjects(next);
+        appendMacroStep(
+          'style',
+          targetFill ? `Fill ${hex}` : `Stroke ${hex}`,
+          targetFill ? { fill: hex } : { stroke: hex }
+        );
       }
     },
-    [activeColorTarget, activeTool, selectedIds, doc.objects, commitObjects]
+    [activeColorTarget, activeTool, selectedIds, doc.objects, commitObjects, appendMacroStep]
   );
 
   const handleApplyColorSwatch = useCallback(
@@ -4104,9 +4202,14 @@ export default function App() {
           };
         });
         commitObjects(next);
+        appendMacroStep(
+          'style',
+          targetFill ? `Fill ${sw.hex}` : `Stroke ${sw.hex}`,
+          targetFill ? { fill: sw.hex } : { stroke: sw.hex }
+        );
       }
     },
-    [activeColorTarget, activeTool, selectedIds, doc.objects, commitObjects]
+    [activeColorTarget, activeTool, selectedIds, doc.objects, commitObjects, appendMacroStep]
   );
 
   const handleAddColorSwatch = useCallback(
@@ -5489,117 +5592,18 @@ export default function App() {
 
   const handlePlayMacro = useCallback(
     (macro: VectorMacro) => {
-      if (macro.steps.length === 0) return;
-      let curObjects = [...doc.objects];
-      let curSel = [...selectedIds];
-
-      for (const step of macro.steps) {
-        const p = step.payload ?? {};
-        if (step.type === 'duplicate' && curSel.length > 0) {
-          const clones: VectorObject[] = [];
-          const newIds: string[] = [];
-          for (const o of curObjects) {
-            if (curSel.includes(o.id)) {
-              const id = uid('mdup');
-              newIds.push(id);
-              clones.push({ ...translateObject(o, 24, 24), id, name: `${o.name} Salinan`, groupId: null });
-            }
-          }
-          curObjects = [...curObjects, ...clones];
-          curSel = newIds;
-        } else if (step.type === 'transform' && curSel.length > 0) {
-          if (p.flip === 'horizontal' || p.flip === 'vertical') {
-            curObjects = flipObjects(curObjects, curSel, p.flip);
-          } else {
-            const opts: TransformEachOptions = {
-              scaleXPercent: typeof p.scaleX === 'number' ? p.scaleX : 100,
-              scaleYPercent: typeof p.scaleY === 'number' ? p.scaleY : 100,
-              moveX: typeof p.moveX === 'number' ? p.moveX : typeof p.dx === 'number' ? p.dx : 0,
-              moveY: typeof p.moveY === 'number' ? p.moveY : typeof p.dy === 'number' ? p.dy : 0,
-              rotateDeg: typeof p.rotateDeg === 'number' ? p.rotateDeg : typeof p.rotation === 'number' ? p.rotation : 0,
-              reflectX: Boolean(p.reflectX),
-              reflectY: Boolean(p.reflectY),
-              copy: Boolean(p.copy),
-            };
-            const res = transformEachObjects(curObjects, curSel, opts);
-            curObjects = res.objects;
-            curSel = res.selectedIds;
-          }
-        } else if (step.type === 'style' && curSel.length > 0) {
-          curObjects = curObjects.map((o) => {
-            if (!curSel.includes(o.id)) return o;
-            return {
-              ...o,
-              fill: p.fill !== undefined ? (p.fill as string | null) : o.fill,
-              stroke: p.stroke !== undefined ? (p.stroke as string | null) : o.stroke,
-              strokeWidth: typeof p.strokeWidth === 'number' ? p.strokeWidth : o.strokeWidth,
-              opacity: typeof p.opacity === 'number' ? p.opacity : o.opacity,
-            };
-          });
-        } else if (step.type === 'pathfinder' && curSel.length >= 2) {
-          const op = (p.op as PathfinderOp) ?? 'unite';
-          const res = applyPathfinder(curObjects, curSel, op);
-          curObjects = res.objects;
-          curSel = res.newSelectedIds;
-        } else if (step.type === 'arrange' && curSel.length > 0) {
-          const mode = (p.mode as ArrangeMode) ?? 'front';
-          curObjects = arrangeObjects(curObjects, curSel, mode);
-        } else if (step.type === 'align' && curSel.length > 0) {
-          const mode = (p.mode as AlignMode) ?? 'center';
-          curObjects = alignObjects(curObjects, curSel, mode, activeArtboardItem, {
-            x: activeArtboardItem.x,
-            y: activeArtboardItem.y,
-            width: activeArtboardItem.width,
-            height: activeArtboardItem.height,
-          });
-        } else if (step.type === 'effect' && curSel.length > 0) {
-          curObjects = curObjects.map((o) => {
-            if (!curSel.includes(o.id)) return o;
-            if (p.effect === 'dropShadow') {
-              return {
-                ...o,
-                effects: {
-                  ...o.effects,
-                  dropShadow: { enabled: true, dx: 4, dy: 6, blur: 8, color: '#000000', opacity: 0.35 },
-                },
-              };
-            }
-            if (p.effect === 'blur') {
-              return { ...o, effects: { ...o.effects, blur: typeof p.blur === 'number' ? p.blur : 6 } };
-            }
-            if (p.effect === 'repeater') {
-              return {
-                ...o,
-                effects: {
-                  ...o.effects,
-                  repeater: { mode: 'radial', count: 6, radius: 80, angleSpan: 360, enabled: p.enabled !== false },
-                },
-              };
-            }
-            if (p.effect === 'extrude3d') {
-              return {
-                ...o,
-                effects: {
-                  ...o.effects,
-                  extrude3d: {
-                    extrudeDepth: 28,
-                    rotateX: 20,
-                    rotateY: -24,
-                    rotateZ: 0,
-                    bevelSize: 2,
-                    shadingIntensity: 0.65,
-                    enabled: p.enabled !== false,
-                  },
-                },
-              };
-            }
-            return o;
-          });
-        }
+      const res = executeMacroPlayback(doc.objects, selectedIds, macro, activeArtboardItem);
+      if (res.appliedSteps === 0) {
+        setNoticeBanner(res.warning ?? `Makro "${macro.name}" tidak dapat dijalankan.`);
+        return;
       }
-
-      commitObjects(curObjects, curSel, `Jalankan Makro: ${macro.name}`);
-      setNoticeBanner(`Makro "${macro.name}" (${macro.steps.length} langkah) selesai dijalankan.`);
+      commitObjects(res.objects, res.selectedIds, `Jalankan Makro: ${macro.name}`);
+      setMacroModalOpen(false);
+      setNoticeBanner(
+        res.warning
+          ? `Makro "${macro.name}" selesai (${res.appliedSteps} langkah). ${res.warning}`
+          : `Makro "${macro.name}" (${res.appliedSteps} langkah) selesai dijalankan.`
+      );
     },
     [doc.objects, selectedIds, activeArtboardItem, commitObjects]
   );
@@ -5621,7 +5625,7 @@ export default function App() {
     { id: 'cmd_open', label: 'Buka File (.AI, .SVG, .PDF, .DXF, .JSON)', category: 'File', shortcut: 'Ctrl+O', action: () => setOpenFileModal(true) },
     { id: 'cmd_showcase_gallery', label: 'Galeri Karya Contoh (6 Proyek Vektor)', category: 'File', action: () => setShowcaseGalleryOpen(true) },
     { id: 'cmd_tutorial_tour', label: 'Mulai Tur Tutorial Interaktif Studio', category: 'Bantuan', action: () => { setShowTourPrompt(false); setTutorialTourOpen(true); } },
-    { id: 'cmd_save', label: 'Simpan Cepat Proyek (.vektor.json)', category: 'File', shortcut: 'Ctrl+S', action: () => handleExport('json') },
+    { id: 'cmd_save', label: 'Simpan Langsung ke Format Adobe Illustrator (.ai)', category: 'File', shortcut: 'Ctrl+S', action: () => handleExport('ai') },
     { id: 'cmd_export', label: 'Ekspor Dokumen (AI / EPS / PDF/X / DXF / PLT / TIFF)', category: 'File', shortcut: 'Ctrl+E', action: () => setExportModal(true) },
     { id: 'cmd_export_eps', label: 'Ekspor Cepat ke PostScript (.eps)', category: 'Ekspor', action: () => handleExport('eps') },
     { id: 'cmd_export_dxf', label: 'Ekspor Cepat ke AutoCAD (.dxf)', category: 'Ekspor', action: () => handleExport('dxf') },
@@ -5964,7 +5968,7 @@ export default function App() {
             return;
           case 'cmd_file_save':
             e.preventDefault();
-            handleExport('json');
+            handleExport('ai');
             return;
           case 'cmd_file_saveAs':
           case 'cmd_file_saveCopy':
@@ -6382,6 +6386,15 @@ export default function App() {
     [doc.objects, selectedIds]
   );
 
+  const toolDisplayFill =
+    activeTool === 'livePaint'
+      ? activeFill
+      : selectedObjects.length > 0
+      ? selectedObjects[0].fill
+      : activeFill;
+  const toolDisplayStroke =
+    selectedObjects.length > 0 ? selectedObjects[0].stroke : activeStroke;
+
   const drawInsideEligible = useMemo(() => {
     if (selectedObjects.length !== 1) return false;
     const target = selectedObjects[0];
@@ -6652,6 +6665,7 @@ export default function App() {
         onToggle3DExtrude={handleToggle3DExtrude}
         viewRotationDeg={viewRotationDeg}
         onResetViewRotation={() => setViewRotationDeg(0)}
+        desktopPlatform={desktopInfo?.platform ?? null}
         onOpenUpdateModal={() => {
           setUpdateModalOpen(true);
           if (
@@ -6807,6 +6821,7 @@ export default function App() {
                 selectedIds.includes(o.id) ? { ...o, fill: hex, gradient: null, patternId: null } : o
               )
             );
+            appendMacroStep('style', hex ? `Fill ${hex}` : 'Hapus Fill', { fill: hex });
           }
         }}
         onChangeStroke={(hex) => {
@@ -6818,6 +6833,11 @@ export default function App() {
                   ? { ...o, stroke: hex, strokeWidth: hex ? Math.max(1, o.strokeWidth) : 0 }
                   : o
               )
+            );
+            appendMacroStep(
+              'style',
+              hex ? `Stroke ${hex}` : 'Hapus Stroke',
+              hex ? { stroke: hex } : { stroke: null, strokeWidth: 0 }
             );
           }
         }}
@@ -6831,6 +6851,7 @@ export default function App() {
                   : o
               )
             );
+            appendMacroStep('style', `Tebal Stroke ${w}pt`, { strokeWidth: w });
           }
         }}
         onChangeStrokeDash={(dash) => {
@@ -6846,6 +6867,7 @@ export default function App() {
                   : o
               )
             );
+            appendMacroStep('style', `Gaya Garis ${dash}`, { strokeDash: dash });
           }
         }}
         onChangeStrokeProps={(patch) => {
@@ -6860,6 +6882,11 @@ export default function App() {
             );
             if (next !== doc.objects) {
               commitObjects(next, undefined, 'Ubah Properti Stroke');
+              appendMacroStep('style', 'Ubah Properti Stroke', {
+                ...(patch.stroke !== undefined ? { stroke: patch.stroke } : {}),
+                ...(patch.strokeWidth !== undefined ? { strokeWidth: patch.strokeWidth } : {}),
+                ...(patch.strokeDash !== undefined ? { strokeDash: patch.strokeDash } : {}),
+              });
             }
           }
         }}
@@ -6870,6 +6897,7 @@ export default function App() {
                 selectedIds.includes(o.id) ? { ...o, opacity: pct / 100 } : o
               )
             );
+            appendMacroStep('style', `Opasitas ${pct}%`, { opacity: pct / 100 });
           }
         }}
         onUpdateSelectedBounds={(patch) => {
@@ -7001,11 +7029,13 @@ export default function App() {
               handleOpenTransformDialog('shear');
             }
           }}
-          activeFill={activeFill}
-          activeStroke={activeStroke}
+          activeFill={toolDisplayFill}
+          activeStroke={toolDisplayStroke}
           activeColorTarget={activeColorTarget}
           onSetColorTarget={setActiveColorTarget}
           onOpenColorPicker={(target) => setColorPickerTarget(target)}
+          swatches={doc.swatches ?? DEFAULT_SWATCHES}
+          onChangeColorHex={handleToolRailColorChange}
           onSwapFillStroke={handleSwapFillStroke}
           onResetColors={handleResetColors}
           onClearActiveColor={handleClearActiveColor}
@@ -7030,6 +7060,65 @@ export default function App() {
             >
               Keluar Mode Presentasi (Esc / Shift+F)
             </button>
+          )}
+          {isRecordingMacro && !macroModalOpen && (
+            <div
+              role="region"
+              aria-label="Kontrol Rekam Makro Aktif"
+              className="absolute top-9 left-1/2 -translate-x-1/2 z-40 bg-[#1C1D21]/95 border border-[#EF4444]/60 rounded-lg px-3 py-1.5 text-xs text-white shadow-2xl flex items-center gap-2.5"
+            >
+              <span className="w-2.5 h-2.5 rounded-full bg-[#EF4444] animate-pulse shrink-0" />
+              <span className="font-medium whitespace-nowrap">
+                REC Makro ({recordingSteps.length} langkah)
+              </span>
+              {recordingSteps.length > 0 && (
+                <span className="text-[11px] text-[#FCA5A5] max-w-[180px] truncate hidden sm:inline">
+                  · Terakhir: {recordingSteps[recordingSteps.length - 1].label}
+                </span>
+              )}
+              <button
+                type="button"
+                onClick={() => {
+                  setIsRecordingMacro(false);
+                  if (recordingSteps.length > 0) {
+                    const created = createMacroRecord(pendingMacroName, recordingSteps);
+                    setMacros((prev) => [created, ...prev]);
+                    setLastSavedMacroId(created.id);
+                    setRecordingSteps([]);
+                    setMacroModalOpen(true);
+                    setNoticeBanner(
+                      `Makro "${created.name}" (${created.steps.length} langkah) disimpan di Daftar Makro Aplikasi.`
+                    );
+                  } else {
+                    setMacroModalOpen(true);
+                    setNoticeBanner(
+                      'Belum ada aksi yang terekam — pilih objek lalu ubah warna, transformasi, atau efek sebelum Stop.'
+                    );
+                  }
+                }}
+                className="px-2.5 py-1 rounded bg-[#10B981] hover:bg-[#059669] text-[#052E16] font-semibold text-[11px] whitespace-nowrap"
+              >
+                Stop &amp; Simpan
+              </button>
+              <button
+                type="button"
+                onClick={() => setMacroModalOpen(true)}
+                className="px-2 py-1 rounded bg-[#2A2D34] hover:bg-[#374151] text-[#E5E7EB] text-[11px] whitespace-nowrap"
+              >
+                Panel
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setIsRecordingMacro(false);
+                  setRecordingSteps([]);
+                  setNoticeBanner('Perekaman makro dibatalkan.');
+                }}
+                className="px-2 py-1 rounded text-[#9CA3AF] hover:text-white text-[11px]"
+              >
+                Batal
+              </button>
+            </div>
           )}
           {noticeBanner && (
             <div
@@ -7494,6 +7583,16 @@ export default function App() {
             onDropFiles={(files, dropPoint) => void handleDropFiles(files, dropPoint)}
             onGroupSelected={handleGroupSelected}
             onUngroupSelected={handleUngroupSelected}
+            onCutSelected={handleCutSelected}
+            onCopySelected={handleCopySelected}
+            canUndo={penHistoryState.canUndo || activeHist.idx > 0}
+            canRedo={penHistoryState.canRedo || activeHist.idx < activeHist.stack.length - 1}
+            canPaste={clipboard.length > 0}
+            onUndo={handleUndo}
+            onRedo={handleRedo}
+            onPaste={(inPlace) => handlePaste(inPlace ? 'place' : 'normal')}
+            onSelectAll={handleSelectAll}
+            onFitArtboard={() => fitArtboard(doc.artboard)}
             onDuplicateSelected={handleDuplicateSelected}
             onDeleteSelected={handleDeleteSelected}
             onArrange={handleArrange}
@@ -8699,7 +8798,7 @@ export default function App() {
       <ColorPickerModal
         isOpen={colorPickerTarget !== null}
         target={colorPickerTarget ?? 'fill'}
-        initialColor={colorPickerTarget === 'stroke' ? activeStroke : activeFill}
+        initialColor={colorPickerTarget === 'stroke' ? toolDisplayStroke : toolDisplayFill}
         iccProfileId={docPrintSettings.iccProfileId}
         renderingIntent={docPrintSettings.renderingIntent}
         customIccProfiles={doc.customIccProfiles ?? []}
@@ -8738,18 +8837,29 @@ export default function App() {
         isRecording={isRecordingMacro}
         recordingSteps={recordingSteps}
         macros={macros}
-        onStartRecording={() => {
+        selectionCount={selectedIds.length}
+        lastSavedMacroId={lastSavedMacroId}
+        onStartRecording={(name) => {
           setRecordingSteps([]);
+          setLastSavedMacroId(null);
+          setPendingMacroName(name?.trim() || `Aksi Cepat ${macros.length + 1}`);
           setIsRecordingMacro(true);
-          setNoticeBanner('Perekaman Makro aktif — lakukan aksi transformasi, gaya, atau efek pada kanvas.');
+          setNoticeBanner('Perekaman Makro aktif — edit objek di kanvas, lalu klik "Stop & Simpan" pada panel REC.');
         }}
         onStopAndSaveRecording={(name) => {
           setIsRecordingMacro(false);
           if (recordingSteps.length > 0) {
             const created = createMacroRecord(name, recordingSteps);
             setMacros((prev) => [created, ...prev]);
+            setLastSavedMacroId(created.id);
             setRecordingSteps([]);
-            setNoticeBanner(`Makro "${created.name}" (${created.steps.length} langkah) disimpan.`);
+            setNoticeBanner(
+              `Makro "${created.name}" (${created.steps.length} langkah) disimpan di Daftar Makro Aplikasi.`
+            );
+          } else {
+            setNoticeBanner(
+              'Belum ada aksi yang terekam — pilih objek lalu ubah warna, transformasi, atau efek sebelum Stop.'
+            );
           }
         }}
         onPlayMacro={handlePlayMacro}

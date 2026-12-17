@@ -33,6 +33,7 @@ import { WORKSPACE_PRESETS, WorkspacePresetId } from './WorkspaceModals';
 import { BrandLogo } from './BrandLogo';
 import type { FloatingPanelId, FloatingPanelsMap } from '../vector/windowPanels';
 import type { ShortcutActionId } from '../vector/shortcuts';
+import { resolveDesktopTitlebarLayout } from '../vector/appUpdater';
 
 interface TopBarProps {
   title: string;
@@ -226,6 +227,7 @@ interface TopBarProps {
   onConvertToTargetShape?: (shape: 'rect' | 'roundedRect' | 'ellipse') => void;
   onOpenCititexMockup?: () => void;
   shortcuts?: Partial<Record<ShortcutActionId, string>>;
+  desktopPlatform?: string | null;
 }
 
 type MenuKey =
@@ -583,6 +585,7 @@ export const TopBar: React.FC<TopBarProps> = ({
   lastEffectLabel = null,
   onConvertToTargetShape,
   shortcuts,
+  desktopPlatform = null,
 }) => {
   const sc = (id: ShortcutActionId, fallback?: string): string | undefined => {
     if (!shortcuts) return fallback;
@@ -593,6 +596,11 @@ export const TopBar: React.FC<TopBarProps> = ({
   const [openMenu, setOpenMenu] = useState<MenuKey>(null);
   const [editingTitle, setEditingTitle] = useState(false);
   const [draftTitle, setDraftTitle] = useState(title);
+  const [bridgePlatform, setBridgePlatform] = useState<string | null>(desktopPlatform ?? null);
+  const [isWindowMaximized, setIsWindowMaximized] = useState(false);
+  const [hasDesktopBridge, setHasDesktopBridge] = useState<boolean>(
+    () => typeof window !== 'undefined' && Boolean(window.vektorDesktop)
+  );
   const menuRef = useRef<HTMLDivElement>(null);
   const workspaceRef = useRef<HTMLDivElement>(null);
   const imageInputRef = useRef<HTMLInputElement>(null);
@@ -600,6 +608,50 @@ export const TopBar: React.FC<TopBarProps> = ({
   useEffect(() => {
     setDraftTitle(title);
   }, [title]);
+
+  useEffect(() => {
+    if (desktopPlatform) {
+      setBridgePlatform(desktopPlatform);
+    }
+  }, [desktopPlatform]);
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const bridge = window.vektorDesktop;
+    if (!bridge) {
+      setHasDesktopBridge(false);
+      return;
+    }
+    setHasDesktopBridge(true);
+    let active = true;
+    if (!desktopPlatform && bridge.getInfo) {
+      bridge
+        .getInfo()
+        .then((info) => {
+          if (active && info?.platform) setBridgePlatform(info.platform);
+        })
+        .catch(() => {});
+    }
+    bridge
+      .isWindowMaximized?.()
+      .then((maxed) => {
+        if (active) setIsWindowMaximized(Boolean(maxed));
+      })
+      .catch(() => {});
+    const unsubWinState = bridge.onWindowStateChange?.((st) => {
+      if (active) setIsWindowMaximized(Boolean(st?.isMaximized));
+    });
+    return () => {
+      active = false;
+      unsubWinState?.();
+    };
+  }, [desktopPlatform]);
+
+  const chromeLayout = resolveDesktopTitlebarLayout({
+    isDesktop: hasDesktopBridge,
+    platform: desktopPlatform ?? bridgePlatform,
+    isMaximized: isWindowMaximized,
+  });
 
   useEffect(() => {
     const handleOutside = (e: MouseEvent) => {
@@ -631,9 +683,19 @@ export const TopBar: React.FC<TopBarProps> = ({
   };
 
   return (
-    <header data-tour="topbar" className="h-8 bg-[#2C2C2C] border-b border-[#1E1E1E] px-2 flex items-center justify-between gap-2 select-none shrink-0 z-30">
+    <header
+      data-tour="topbar"
+      data-desktop-chrome={chromeLayout.isDesktop ? 'desktop' : 'web'}
+      className={`h-[34px] bg-[#1F1F1F] border-b border-[#343434] flex items-center justify-between gap-1.5 select-none shrink-0 z-30 ${
+        chromeLayout.showCaptionButtons
+          ? 'pl-2 pr-0'
+          : chromeLayout.showMacTrafficInset
+            ? 'pl-[74px] pr-2'
+            : 'px-2'
+      } ${chromeLayout.enableWindowDrag ? 'nv-titlebar-drag' : ''}`}
+    >
       {/* Left: Home + Ai Badge + Illustrator 9-Menu Bar + Arrange */}
-      <div className="flex items-center gap-0.5 shrink-0" ref={menuRef}>
+      <div className="flex items-center gap-0.5 shrink-0 nv-titlebar-nodrag" ref={menuRef}>
         {onOpenShowcaseGallery && (
           <button
             type="button"
@@ -1360,43 +1422,53 @@ export const TopBar: React.FC<TopBarProps> = ({
         </nav>
       </div>
 
-      {/* Center: Document Title (2xl+ since ControlBar already displays full doc tabs) */}
-      <div className="hidden 2xl:flex flex-1 justify-center items-center gap-2 min-w-0 overflow-hidden">
-        {editingTitle ? (
-          <input
-            aria-label="Nama Dokumen"
-            value={draftTitle}
-            onChange={(e) => setDraftTitle(e.target.value)}
-            onBlur={commitTitle}
-            onKeyDown={(e) => {
-              if (e.key === 'Enter') commitTitle();
-              if (e.key === 'Escape') {
-                setDraftTitle(title);
-                setEditingTitle(false);
-              }
-            }}
-            autoFocus
-            className="bg-[#141518] border border-[#2F80ED] rounded px-2 py-0.5 text-xs text-white focus:outline-none w-52"
-          />
-        ) : (
-          <button
-            type="button"
-            onClick={() => setEditingTitle(true)}
-            title="Klik untuk mengganti nama dokumen"
-            className="text-xs font-medium text-[#E5E7EB] hover:text-white truncate max-w-[240px] px-2 py-1 rounded hover:bg-[#25272C] transition-colors"
-          >
-            {title}
-          </button>
-        )}
-        {sourceFormat && (
-          <span className="text-[11px] text-[#9CA3AF] whitespace-nowrap">
-            · {sourceFormat}
-          </span>
-        )}
+      {/* Center: Draggable Titlebar Spacer + Document Title (2xl+ since ControlBar already displays doc tabs) */}
+      <div
+        data-testid="topbar-drag-region"
+        onDoubleClick={() => {
+          if (chromeLayout.enableWindowDrag) {
+            void window.vektorDesktop?.toggleMaximizeWindow?.();
+          }
+        }}
+        className="flex-1 h-full min-w-[24px] flex justify-center items-center gap-2 overflow-hidden"
+      >
+        <div className="hidden 2xl:flex items-center gap-2 min-w-0 nv-titlebar-nodrag">
+          {editingTitle ? (
+            <input
+              aria-label="Nama Dokumen"
+              value={draftTitle}
+              onChange={(e) => setDraftTitle(e.target.value)}
+              onBlur={commitTitle}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') commitTitle();
+                if (e.key === 'Escape') {
+                  setDraftTitle(title);
+                  setEditingTitle(false);
+                }
+              }}
+              autoFocus
+              className="bg-[#141518] border border-[#2F80ED] rounded px-2 py-0.5 text-xs text-white focus:outline-none w-52"
+            />
+          ) : (
+            <button
+              type="button"
+              onClick={() => setEditingTitle(true)}
+              title="Klik untuk mengganti nama dokumen"
+              className="text-xs font-medium text-[#E5E7EB] hover:text-white truncate max-w-[240px] px-2 py-1 rounded hover:bg-[#25272C] transition-colors"
+            >
+              {title}
+            </button>
+          )}
+          {sourceFormat && (
+            <span className="text-[11px] text-[#9CA3AF] whitespace-nowrap">
+              · {sourceFormat}
+            </span>
+          )}
+        </div>
       </div>
 
-      {/* Right: Workspace Switcher, Search, & Clean Monochrome Illustrator Controls */}
-      <div className="flex items-center gap-1 shrink-0">
+      {/* Right: Workspace Switcher, Search, Clean Illustrator Controls & Native Window Caption */}
+      <div className="flex items-center gap-1 h-full shrink-0 nv-titlebar-nodrag">
         {onApplyWorkspacePreset && (
           <div className="relative hidden lg:block" ref={workspaceRef}>
             <button
@@ -1634,6 +1706,68 @@ export const TopBar: React.FC<TopBarProps> = ({
           >
             <SlidersHorizontal className="w-4 h-4" />
           </button>
+        )}
+
+        {chromeLayout.showCaptionButtons && (
+          <div
+            data-testid="desktop-window-controls"
+            className="flex items-stretch h-full shrink-0 ml-1"
+          >
+            <div className="w-px h-4 self-center bg-[#3A3A3A] mr-0.5" />
+            <button
+              type="button"
+              aria-label="Minimize"
+              title="Minimize"
+              onClick={() => void window.vektorDesktop?.minimizeWindow?.()}
+              className="nv-win-btn w-[40px] h-full flex items-center justify-center text-[#CFCFCF] hover:bg-white/10 hover:text-white transition-colors"
+            >
+              <svg width="10" height="10" viewBox="0 0 10 10" fill="none" aria-hidden="true">
+                <line x1="1" y1="5" x2="9" y2="5" stroke="currentColor" strokeWidth="1.15" />
+              </svg>
+            </button>
+            <button
+              type="button"
+              aria-label={chromeLayout.maximizeTitle}
+              title={chromeLayout.maximizeTitle}
+              onClick={() => {
+                void window.vektorDesktop?.toggleMaximizeWindow?.().then((res) => {
+                  if (res && typeof res.isMaximized === 'boolean') {
+                    setIsWindowMaximized(res.isMaximized);
+                  }
+                });
+              }}
+              className="nv-win-btn w-[40px] h-full flex items-center justify-center text-[#CFCFCF] hover:bg-white/10 hover:text-white transition-colors"
+            >
+              {isWindowMaximized ? (
+                <svg width="10" height="10" viewBox="0 0 10 10" fill="none" aria-hidden="true">
+                  <path
+                    d="M3 3V1.5H8.5V7H7M1.5 3H7V8.5H1.5V3Z"
+                    stroke="currentColor"
+                    strokeWidth="1.1"
+                  />
+                </svg>
+              ) : (
+                <svg width="10" height="10" viewBox="0 0 10 10" fill="none" aria-hidden="true">
+                  <rect x="1.5" y="1.5" width="7" height="7" stroke="currentColor" strokeWidth="1.1" />
+                </svg>
+              )}
+            </button>
+            <button
+              type="button"
+              aria-label="Close"
+              title="Close"
+              onClick={() => void window.vektorDesktop?.closeWindow?.()}
+              className="nv-win-btn nv-win-close w-[44px] h-full flex items-center justify-center text-[#CFCFCF] hover:bg-[#E81123] hover:text-white transition-colors"
+            >
+              <svg width="10" height="10" viewBox="0 0 10 10" fill="none" aria-hidden="true">
+                <path
+                  d="M1.5 1.5L8.5 8.5M8.5 1.5L1.5 8.5"
+                  stroke="currentColor"
+                  strokeWidth="1.15"
+                />
+              </svg>
+            </button>
+          </div>
         )}
       </div>
 

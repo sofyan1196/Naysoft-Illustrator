@@ -278,6 +278,8 @@ interface ArtboardCanvasProps {
   canPaste?: boolean;
   onUndo?: () => void;
   onRedo?: () => void;
+  onCutSelected?: () => void;
+  onCopySelected?: () => void;
   onPaste?: (inPlace?: boolean) => void;
   onSelectAll?: () => void;
   onFitArtboard?: () => void;
@@ -721,6 +723,8 @@ export const ArtboardCanvas: React.FC<ArtboardCanvasProps> = ({
   canPaste = false,
   onUndo,
   onRedo,
+  onCutSelected,
+  onCopySelected,
   onPaste,
   onSelectAll,
   onFitArtboard,
@@ -923,6 +927,19 @@ export const ArtboardCanvas: React.FC<ArtboardCanvasProps> = ({
     },
     []
   );
+  useEffect(() => {
+    if (!contextMenu) return;
+    const dismissOnOutside = () => setContextMenu(null);
+    const dismissOnEsc = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setContextMenu(null);
+    };
+    window.addEventListener('mousedown', dismissOnOutside);
+    window.addEventListener('keydown', dismissOnEsc, { capture: true });
+    return () => {
+      window.removeEventListener('mousedown', dismissOnOutside);
+      window.removeEventListener('keydown', dismissOnEsc, { capture: true });
+    };
+  }, [contextMenu]);
   const [hudBadge, setHudBadge] = useState<{ clientX: number; clientY: number; label: string } | null>(null);
   const [rotateGuide, setRotateGuide] = useState<{
     cx: number;
@@ -9275,15 +9292,75 @@ export const ArtboardCanvas: React.FC<ArtboardCanvasProps> = ({
                 (singleSelected && singleSelected.type !== 'path' && singleSelected.type !== 'text')) && (
                 <div className="my-1 border-t border-[#454545]" />
               )}
+              {(onCutSelected || onCopySelected || onPaste) && (
+                <>
+                  {onCutSelected && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setContextMenu(null);
+                        onCutSelected();
+                      }}
+                      className="w-full px-3 py-1.5 text-left hover:bg-[#2680EB] hover:text-white flex items-center justify-between"
+                    >
+                      <span>Cut</span>
+                      <span className="text-[10px] text-[#A0A0A0]">Ctrl+X</span>
+                    </button>
+                  )}
+                  {onCopySelected && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setContextMenu(null);
+                        onCopySelected();
+                      }}
+                      className="w-full px-3 py-1.5 text-left hover:bg-[#2680EB] hover:text-white flex items-center justify-between"
+                    >
+                      <span>Copy</span>
+                      <span className="text-[10px] text-[#A0A0A0]">Ctrl+C</span>
+                    </button>
+                  )}
+                  {onPaste && (
+                    <>
+                      <button
+                        type="button"
+                        disabled={!canPaste}
+                        onClick={() => {
+                          setContextMenu(null);
+                          onPaste(false);
+                        }}
+                        className="w-full px-3 py-1.5 text-left hover:bg-[#2680EB] hover:text-white disabled:opacity-40 disabled:pointer-events-none flex items-center justify-between"
+                      >
+                        <span>Paste</span>
+                        <span className="text-[10px] text-[#A0A0A0]">Ctrl+V</span>
+                      </button>
+                      <button
+                        type="button"
+                        disabled={!canPaste}
+                        onClick={() => {
+                          setContextMenu(null);
+                          onPaste(true);
+                        }}
+                        className="w-full px-3 py-1.5 text-left hover:bg-[#2680EB] hover:text-white disabled:opacity-40 disabled:pointer-events-none flex items-center justify-between"
+                      >
+                        <span>Paste in Place</span>
+                        <span className="text-[10px] text-[#A0A0A0]">Ctrl+Shift+V</span>
+                      </button>
+                    </>
+                  )}
+                  <div className="my-1 border-t border-[#454545]" />
+                </>
+              )}
               <button
                 type="button"
                 onClick={() => {
                   setContextMenu(null);
                   onDuplicateSelected();
                 }}
-                className="w-full px-3 py-1.5 text-left hover:bg-[#2680EB] hover:text-white"
+                className="w-full px-3 py-1.5 text-left hover:bg-[#2680EB] hover:text-white flex items-center justify-between"
               >
-                Duplikat (Ctrl+D)
+                <span>Duplikat</span>
+                <span className="text-[10px] text-[#A0A0A0]">Ctrl+D</span>
               </button>
               {selectedIds.length >= 2 && (
                 <>

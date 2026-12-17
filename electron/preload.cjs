@@ -10,6 +10,24 @@ contextBridge.exposeInMainWorld('vektorDesktop', {
   listSystemFonts: () => ipcRenderer.invoke('desktop:list-system-fonts'),
   readSystemFont: (family) => ipcRenderer.invoke('desktop:read-system-font', family),
   pickMockupFolder: () => ipcRenderer.invoke('desktop:pick-mockup-folder'),
+  minimizeWindow: () => ipcRenderer.invoke('desktop:window-minimize'),
+  toggleMaximizeWindow: () => ipcRenderer.invoke('desktop:window-toggle-maximize'),
+  closeWindow: () => ipcRenderer.invoke('desktop:window-close'),
+  isWindowMaximized: () => ipcRenderer.invoke('desktop:window-is-maximized'),
+  onWindowStateChange: (callback) => {
+    if (typeof callback !== 'function') return () => {};
+    const handler = (_event, payload) => {
+      try {
+        callback(payload);
+      } catch {
+        // ignore listener errors
+      }
+    };
+    ipcRenderer.on('desktop:window-state', handler);
+    return () => {
+      ipcRenderer.removeListener('desktop:window-state', handler);
+    };
+  },
   onUpdaterStatus: (callback) => {
     if (typeof callback !== 'function') return () => {};
     const handler = (_event, payload) => {

@@ -508,6 +508,8 @@ export function formatEventCombo(
   else if (e.key === 'Delete') keyPart = 'Del';
   else if (e.key === '+' && !hasCtrl && !hasAlt) keyPart = '=';
   else if (e.key === '+' && hasCtrl) keyPart = '=';
+  else if (/^Key[A-Z]$/.test(e.code) && (hasCtrl || hasAlt)) keyPart = e.code.slice(3);
+  else if (/^Digit[0-9]$/.test(e.code) && (hasCtrl || hasAlt)) keyPart = e.code.slice(5);
   else if (e.key.length === 1) keyPart = e.key.toUpperCase();
   else if (/^F\d+$/i.test(e.key)) keyPart = e.key.toUpperCase();
   else keyPart = e.key;

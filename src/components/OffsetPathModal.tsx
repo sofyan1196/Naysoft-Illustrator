@@ -101,7 +101,9 @@ export const OffsetPathModal: React.FC<OffsetPathModalProps> = ({
   const [miterLimitText, setMiterLimitText] = useState<string>(String(initialMiterLimit));
   const [copiesText, setCopiesText] = useState<string>('1');
   const [uniteSilhouette, setUniteSilhouette] = useState<boolean>(initialPreset === 'silhouette');
-  const [outlineStyle, setOutlineStyle] = useState<OffsetOutlineStyle>('stroke');
+  const [outlineStyle, setOutlineStyle] = useState<OffsetOutlineStyle>(
+    initialPreset === 'silhouette' ? 'stroke' : 'preserve'
+  );
   const [outlineColor, setOutlineColor] = useState<string>('#000000');
   const [outlineStrokeWidthText, setOutlineStrokeWidthText] = useState<string>('4');
   const [groupResult, setGroupResult] = useState<boolean>(true);
@@ -117,7 +119,7 @@ export const OffsetPathModal: React.FC<OffsetPathModalProps> = ({
     setMiterLimitText(String(initialMiterLimit));
     setCopiesText('1');
     setUniteSilhouette(isSil);
-    setOutlineStyle('stroke');
+    setOutlineStyle(isSil ? 'stroke' : 'preserve');
     setOutlineColor('#000000');
     setOutlineStrokeWidthText('4');
     setGroupResult(true);
@@ -138,10 +140,16 @@ export const OffsetPathModal: React.FC<OffsetPathModalProps> = ({
     ...(mode === 'path' && uniteSilhouette
       ? {
           uniteSilhouette: true,
-          outlineStyle,
+          outlineStyle: outlineStyle === 'preserve' ? 'stroke' : outlineStyle,
           outlineColor,
           outlineStrokeWidth,
           groupResult,
+        }
+      : mode === 'path' && outlineStyle !== 'preserve'
+      ? {
+          outlineStyle,
+          outlineColor,
+          outlineStrokeWidth,
         }
       : {}),
   });
@@ -367,7 +375,7 @@ export const OffsetPathModal: React.FC<OffsetPathModalProps> = ({
             )}
           </div>
 
-          {/* Unified Outer Silhouette (Multi-Color Objects -> 1 Single-Color Outline) */}
+          {/* Appearance Color & Unified Outer Silhouette */}
           {mode === 'path' && (
             <div className="pt-2 border-t border-[#383838] space-y-2.5">
               <label className="flex items-center justify-between cursor-pointer">
@@ -379,7 +387,12 @@ export const OffsetPathModal: React.FC<OffsetPathModalProps> = ({
                     onChange={(e) => {
                       const checked = e.target.checked;
                       setUniteSilhouette(checked);
-                      if (checked && joins === 'miter') setJoins('round');
+                      if (checked) {
+                        if (joins === 'miter') setJoins('round');
+                        if (outlineStyle === 'preserve') setOutlineStyle('stroke');
+                      } else if (!checked) {
+                        setOutlineStyle('preserve');
+                      }
                     }}
                     className="accent-[#FF9A00]"
                   />
@@ -387,84 +400,104 @@ export const OffsetPathModal: React.FC<OffsetPathModalProps> = ({
                 </span>
               </label>
 
-              {uniteSilhouette && (
-                <div className="p-2.5 rounded-lg bg-[#1E1E1E] border border-[#3E3E3E] space-y-2.5">
-                  <div className="grid grid-cols-2 gap-1.5">
+              <div className="p-2.5 rounded-lg bg-[#1E1E1E] border border-[#3E3E3E] space-y-2.5">
+                <div className="flex items-center justify-between">
+                  <span className="text-[10.5px] text-[#A0A0A0]">Warna &amp; Gaya Hasil Offset</span>
+                </div>
+                <div className={`grid gap-1.5 ${uniteSilhouette ? 'grid-cols-2' : 'grid-cols-3'}`}>
+                  {!uniteSilhouette && (
                     <button
                       type="button"
-                      onClick={() => setOutlineStyle('stroke')}
-                      className={`py-1 px-2 rounded border text-[10.5px] font-medium transition-colors ${
-                        outlineStyle === 'stroke'
+                      onClick={() => setOutlineStyle('preserve')}
+                      className={`py-1 px-1.5 rounded border text-[10.5px] font-medium transition-colors ${
+                        outlineStyle === 'preserve'
                           ? 'bg-[#FF9A00]/15 border-[#FF9A00] text-white'
                           : 'bg-[#252525] border-[#454545] text-[#A0A0A0] hover:text-white'
                       }`}
                     >
-                      Garis (Stroke)
+                      Ikuti Asli
                     </button>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setOutlineStyle('solid');
-                        if (Math.abs(offsetPx) < 0.05) {
-                          setOffsetText(String(round2(pxToUnit(10, unit))));
-                        }
-                      }}
-                      className={`py-1 px-2 rounded border text-[10.5px] font-medium transition-colors ${
-                        outlineStyle === 'solid'
-                          ? 'bg-[#FF9A00]/15 border-[#FF9A00] text-white'
-                          : 'bg-[#252525] border-[#454545] text-[#A0A0A0] hover:text-white'
-                      }`}
-                    >
-                      Blok Siluet (Sticker)
-                    </button>
-                  </div>
-
-                  <div className="flex items-center gap-2">
-                    <label className="flex items-center gap-1.5 flex-1">
-                      <span className="text-[10.5px] text-[#A0A0A0] whitespace-nowrap">Warna:</span>
-                      <input
-                        type="color"
-                        aria-label="Warna Outline Siluet"
-                        value={outlineColor}
-                        onChange={(e) => setOutlineColor(e.target.value.toUpperCase())}
-                        className="w-7 h-6 rounded bg-transparent border border-[#454545] cursor-pointer"
-                      />
-                      <span className="font-mono-num text-[10.5px] text-[#E5E7EB]">{outlineColor}</span>
-                    </label>
-                    <div className="flex items-center gap-1">
-                      {['#000000', '#FFFFFF', '#FF9A00', '#2680EB', '#EF4444'].map((sw) => (
-                        <button
-                          key={sw}
-                          type="button"
-                          aria-label={`Pilih warna ${sw}`}
-                          onClick={() => setOutlineColor(sw)}
-                          className={`w-4 h-4 rounded-sm border ${
-                            outlineColor.toUpperCase() === sw
-                              ? 'border-[#FF9A00] scale-110'
-                              : 'border-[#555555]'
-                          }`}
-                          style={{ backgroundColor: sw }}
-                        />
-                      ))}
-                    </div>
-                  </div>
-
-                  {outlineStyle === 'stroke' && (
-                    <label className="flex items-center justify-between gap-2">
-                      <span className="text-[10.5px] text-[#A0A0A0]">Tebal Garis Outline (px)</span>
-                      <input
-                        type="number"
-                        aria-label="Tebal Garis Outline"
-                        min={0.5}
-                        max={60}
-                        step={0.5}
-                        value={outlineStrokeWidthText}
-                        onChange={(e) => setOutlineStrokeWidthText(e.target.value)}
-                        className="w-20 bg-[#252525] border border-[#454545] rounded px-2 py-1 font-mono-num text-white text-right"
-                      />
-                    </label>
                   )}
+                  <button
+                    type="button"
+                    onClick={() => setOutlineStyle('stroke')}
+                    className={`py-1 px-1.5 rounded border text-[10.5px] font-medium transition-colors ${
+                      outlineStyle === 'stroke'
+                        ? 'bg-[#FF9A00]/15 border-[#FF9A00] text-white'
+                        : 'bg-[#252525] border-[#454545] text-[#A0A0A0] hover:text-white'
+                    }`}
+                  >
+                    Garis (Stroke)
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setOutlineStyle('solid');
+                      if (uniteSilhouette && Math.abs(offsetPx) < 0.05) {
+                        setOffsetText(String(round2(pxToUnit(10, unit))));
+                      }
+                    }}
+                    className={`py-1 px-1.5 rounded border text-[10.5px] font-medium transition-colors ${
+                      outlineStyle === 'solid'
+                        ? 'bg-[#FF9A00]/15 border-[#FF9A00] text-white'
+                        : 'bg-[#252525] border-[#454545] text-[#A0A0A0] hover:text-white'
+                    }`}
+                  >
+                    {uniteSilhouette ? 'Blok Siluet' : 'Blok Warna (Fill)'}
+                  </button>
+                </div>
 
+                {outlineStyle !== 'preserve' && (
+                  <>
+                    <div className="flex items-center gap-2">
+                      <label className="flex items-center gap-1.5 flex-1">
+                        <span className="text-[10.5px] text-[#A0A0A0] whitespace-nowrap">Warna:</span>
+                        <input
+                          type="color"
+                          aria-label="Warna Offset Path"
+                          value={outlineColor}
+                          onChange={(e) => setOutlineColor(e.target.value.toUpperCase())}
+                          className="w-7 h-6 rounded bg-transparent border border-[#454545] cursor-pointer"
+                        />
+                        <span className="font-mono-num text-[10.5px] text-[#E5E7EB]">{outlineColor}</span>
+                      </label>
+                      <div className="flex items-center gap-1">
+                        {['#000000', '#FFFFFF', '#FF9A00', '#2680EB', '#EF4444'].map((sw) => (
+                          <button
+                            key={sw}
+                            type="button"
+                            aria-label={`Pilih warna ${sw}`}
+                            onClick={() => setOutlineColor(sw)}
+                            className={`w-4 h-4 rounded-sm border ${
+                              outlineColor.toUpperCase() === sw
+                                ? 'border-[#FF9A00] scale-110'
+                                : 'border-[#555555]'
+                            }`}
+                            style={{ backgroundColor: sw }}
+                          />
+                        ))}
+                      </div>
+                    </div>
+
+                    {outlineStyle === 'stroke' && (
+                      <label className="flex items-center justify-between gap-2">
+                        <span className="text-[10.5px] text-[#A0A0A0]">Tebal Garis Outline (px)</span>
+                        <input
+                          type="number"
+                          aria-label="Tebal Garis Outline"
+                          min={0.5}
+                          max={60}
+                          step={0.5}
+                          value={outlineStrokeWidthText}
+                          onChange={(e) => setOutlineStrokeWidthText(e.target.value)}
+                          className="w-20 bg-[#252525] border border-[#454545] rounded px-2 py-1 font-mono-num text-white text-right"
+                        />
+                      </label>
+                    )}
+                  </>
+                )}
+
+                {uniteSilhouette && (
                   <label className="flex items-center gap-2 cursor-pointer text-[10.5px] text-[#D1D5DB]">
                     <input
                       type="checkbox"
@@ -473,10 +506,10 @@ export const OffsetPathModal: React.FC<OffsetPathModalProps> = ({
                       onChange={(e) => setGroupResult(e.target.checked)}
                       className="accent-[#FF9A00]"
                     />
-                    <span>Satukan artwork & outline jadi 1 Group (Ctrl+G)</span>
+                    <span>Satukan artwork &amp; outline jadi 1 Group (Ctrl+G)</span>
                   </label>
-                </div>
-              )}
+                )}
+              </div>
             </div>
           )}
 

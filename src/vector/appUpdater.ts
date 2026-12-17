@@ -47,6 +47,37 @@ export interface DesktopSystemFontItem {
   category?: 'Sans' | 'Serif' | 'Display' | 'Mono';
 }
 
+export interface DesktopWindowState {
+  isMaximized: boolean;
+  isFullScreen?: boolean;
+}
+
+export interface DesktopTitlebarLayout {
+  isDesktop: boolean;
+  showCaptionButtons: boolean;
+  showMacTrafficInset: boolean;
+  enableWindowDrag: boolean;
+  maximizeTitle: string;
+}
+
+export function resolveDesktopTitlebarLayout(params: {
+  isDesktop: boolean;
+  platform?: string | null;
+  isMaximized?: boolean;
+}): DesktopTitlebarLayout {
+  const isDesktop = Boolean(params.isDesktop);
+  const platform = String(params.platform || '').toLowerCase();
+  const isMac = platform === 'darwin';
+  const isMaximized = Boolean(params.isMaximized);
+  return {
+    isDesktop,
+    showCaptionButtons: isDesktop && !isMac,
+    showMacTrafficInset: isDesktop && isMac,
+    enableWindowDrag: isDesktop,
+    maximizeTitle: isMaximized ? 'Restore Down' : 'Maximize',
+  };
+}
+
 export interface DesktopBridge {
   getInfo: () => Promise<DesktopInfo>;
   checkForUpdates: () => Promise<UpdaterState>;
@@ -61,6 +92,11 @@ export interface DesktopBridge {
     folderPath?: string;
     files: Array<{ name: string; dataUrl: string; filePath?: string }>;
   }>;
+  minimizeWindow?: () => Promise<{ ok: boolean }>;
+  toggleMaximizeWindow?: () => Promise<{ ok: boolean; isMaximized: boolean }>;
+  closeWindow?: () => Promise<{ ok: boolean }>;
+  isWindowMaximized?: () => Promise<boolean>;
+  onWindowStateChange?: (callback: (state: DesktopWindowState) => void) => () => void;
   onUpdaterStatus: (callback: (state: UpdaterState) => void) => () => void;
 }
 
@@ -70,12 +106,25 @@ declare global {
   }
 }
 
+export function deriveBuildNumber(version: string): string {
+  const parts = String(version || '0.0.0')
+    .trim()
+    .replace(/^v/i, '')
+    .split('-')[0]
+    .split('.')
+    .map((part) => parseInt(part, 10) || 0);
+  return String((parts[0] ?? 0) * 1000 + (parts[1] ?? 0) * 100 + (parts[2] ?? 0));
+}
+
 export const APP_VERSION: string =
   typeof import.meta !== 'undefined' && import.meta.env?.VITE_APP_VERSION
     ? String(import.meta.env.VITE_APP_VERSION)
-    : '1.5.0';
+    : '1.6.0';
 
-export const APP_BUILD = '1500';
+export const APP_BUILD: string =
+  typeof import.meta !== 'undefined' && import.meta.env?.VITE_APP_BUILD
+    ? String(import.meta.env.VITE_APP_BUILD)
+    : deriveBuildNumber(APP_VERSION);
 
 export const DEFAULT_GITHUB_REPO = {
   owner: 'sofyan1196',
@@ -278,11 +327,15 @@ export async function checkGitHubReleaseWeb(
               checkedAt: Date.now(),
             };
           }
+          const isLocalAhead = Boolean(relVer && compareSemver(relVer, currentVersion) < 0);
           return {
             status: 'not-available',
             source: 'github-release',
             currentVersion,
-            latestVersion: relVer || currentVersion,
+            latestVersion: isLocalAhead ? currentVersion : relVer || currentVersion,
+            infoMessage: isLocalAhead
+              ? `Rilis publik GitHub saat ini v${relVer}; versi aplikasi Anda (v${currentVersion}) sudah lebih baru.`
+              : undefined,
             releaseNotes: String(topRelease.body || '').trim(),
             releaseDate: topRelease.published_at,
             releaseUrl: relUrl,
@@ -365,11 +418,15 @@ export async function checkGitHubReleaseWeb(
       };
     }
 
+    const isLocalAhead = Boolean(latestVersion && compareSemver(latestVersion, currentVersion) < 0);
     return {
       status: 'not-available',
       source: 'github-release',
       currentVersion,
-      latestVersion: latestVersion || currentVersion,
+      latestVersion: isLocalAhead ? currentVersion : latestVersion || currentVersion,
+      infoMessage: isLocalAhead
+        ? `Rilis publik GitHub saat ini v${latestVersion}; versi aplikasi Anda (v${currentVersion}) sudah lebih baru.`
+        : undefined,
       releaseNotes: String(data.body || '').trim(),
       releaseDate: data.published_at,
       releaseUrl,

@@ -38,7 +38,8 @@ import {
   Wand2,
   Waves,
 } from 'lucide-react';
-import { ToolId } from '../vector/types';
+import { ColorSwatch, ToolId } from '../vector/types';
+import { DEFAULT_SWATCHES } from '../vector/colorManagement';
 import type { ShortcutActionId } from '../vector/shortcuts';
 
 // Custom Adobe Illustrator-style toolbar icons for core vector tools
@@ -204,6 +205,8 @@ interface ToolRailProps {
   hiddenTools?: ToolId[];
   onDoubleClickTool?: (tool: ToolId) => void;
   onOpenColorPicker?: (target: 'fill' | 'stroke') => void;
+  swatches?: ColorSwatch[];
+  onChangeColorHex?: (hex: string | null, target: 'fill' | 'stroke') => void;
   drawMode?: 'normal' | 'behind' | 'inside';
   drawInsideEligible?: boolean;
   onToggleDrawMode?: () => void;
@@ -707,6 +710,8 @@ export const ToolRail: React.FC<ToolRailProps> = ({
   hiddenTools = [],
   onDoubleClickTool,
   onOpenColorPicker,
+  swatches = DEFAULT_SWATCHES,
+  onChangeColorHex,
   drawMode = 'normal',
   drawInsideEligible = false,
   onToggleDrawMode,
@@ -784,6 +789,49 @@ export const ToolRail: React.FC<ToolRailProps> = ({
   const hoverTimerRef = useRef<number | null>(null);
   const longPressTimerRef = useRef<number | null>(null);
   const flyoutRef = useRef<HTMLDivElement | null>(null);
+  const colorPopoverRef = useRef<HTMLDivElement | null>(null);
+  const colorFooterRef = useRef<HTMLDivElement | null>(null);
+  const [toolColorPopover, setToolColorPopover] = useState<{
+    target: 'fill' | 'stroke';
+    top: number;
+    left: number;
+  } | null>(null);
+
+  const openToolColorPopover = (target: 'fill' | 'stroke', anchorEl?: HTMLElement | null) => {
+    const rect = (anchorEl ?? colorFooterRef.current)?.getBoundingClientRect();
+    const estH = 220;
+    const top = rect
+      ? Math.max(40, Math.min(rect.top - 40, window.innerHeight - estH - 12))
+      : Math.max(40, window.innerHeight - estH - 24);
+    const left = rect ? rect.right + 8 : 72;
+    setToolColorPopover((prev) =>
+      prev && prev.target === target ? null : { target, top, left }
+    );
+  };
+
+  useEffect(() => {
+    if (!toolColorPopover) return;
+    const onDown = (e: MouseEvent) => {
+      const targetNode = e.target as Node;
+      if (
+        colorPopoverRef.current &&
+        !colorPopoverRef.current.contains(targetNode) &&
+        colorFooterRef.current &&
+        !colorFooterRef.current.contains(targetNode)
+      ) {
+        setToolColorPopover(null);
+      }
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setToolColorPopover(null);
+    };
+    window.addEventListener('mousedown', onDown);
+    window.addEventListener('keydown', onKey);
+    return () => {
+      window.removeEventListener('mousedown', onDown);
+      window.removeEventListener('keydown', onKey);
+    };
+  }, [toolColorPopover]);
 
   useEffect(() => {
     try {
@@ -1073,7 +1121,10 @@ export const ToolRail: React.FC<ToolRailProps> = ({
       </div>
 
       {/* Pinned Classic Illustrator Fill / Stroke Box + Color/Gradient/None + Draw Mode + Screen Mode */}
-      <div className="toolrail-color-footer flex flex-col items-center gap-1.5 py-2 border-t border-[#454545] w-full px-1 shrink-0 bg-[#202020]">
+      <div
+        ref={colorFooterRef}
+        className="toolrail-color-footer flex flex-col items-center gap-1.5 py-2 border-t border-[#454545] w-full px-1 shrink-0 bg-[#202020]"
+      >
         {/* Classic Fill / Stroke Square with Top-Right Swap & Bottom-Left Default */}
         <div className="relative w-9 h-9">
           {/* Swap Fill & Stroke (Top-Right corner like Illustrator) */}
@@ -1110,9 +1161,19 @@ export const ToolRail: React.FC<ToolRailProps> = ({
           <button
             type="button"
             aria-label="Pilih Warna Stroke"
-            title="Warna Stroke (X) — Klik ganda untuk Color Picker"
-            onClick={() => onSetColorTarget('stroke')}
-            onDoubleClick={() => onOpenColorPicker?.('stroke')}
+            title="Warna Stroke (X) — Klik untuk pilih warna cepat, klik 2× untuk Color Picker lengkap"
+            onClick={(e) => {
+              if (activeColorTarget === 'stroke') {
+                openToolColorPopover('stroke', e.currentTarget);
+              } else {
+                onSetColorTarget('stroke');
+                openToolColorPopover('stroke', e.currentTarget);
+              }
+            }}
+            onDoubleClick={() => {
+              setToolColorPopover(null);
+              onOpenColorPicker?.('stroke');
+            }}
             className={`absolute bottom-0.5 right-0.5 w-[19px] h-[19px] rounded-[2px] flex items-center justify-center overflow-hidden transition-colors ${
               activeColorTarget === 'stroke'
                 ? 'z-10 ring-1 ring-[#F2F2F2] shadow-[0_0_0_1px_rgba(0,0,0,0.85)]'
@@ -1134,9 +1195,19 @@ export const ToolRail: React.FC<ToolRailProps> = ({
           <button
             type="button"
             aria-label="Pilih Warna Fill"
-            title="Warna Fill (X) — Klik ganda untuk Color Picker"
-            onClick={() => onSetColorTarget('fill')}
-            onDoubleClick={() => onOpenColorPicker?.('fill')}
+            title="Warna Fill (X) — Klik untuk pilih warna cepat, klik 2× untuk Color Picker lengkap"
+            onClick={(e) => {
+              if (activeColorTarget === 'fill') {
+                openToolColorPopover('fill', e.currentTarget);
+              } else {
+                onSetColorTarget('fill');
+                openToolColorPopover('fill', e.currentTarget);
+              }
+            }}
+            onDoubleClick={() => {
+              setToolColorPopover(null);
+              onOpenColorPicker?.('fill');
+            }}
             className={`absolute top-0.5 left-0.5 w-[19px] h-[19px] rounded-[2px] overflow-hidden transition-colors ${
               activeColorTarget === 'fill'
                 ? 'z-10 ring-1 ring-[#F2F2F2] shadow-[0_0_0_1px_rgba(0,0,0,0.85)]'
@@ -1159,8 +1230,11 @@ export const ToolRail: React.FC<ToolRailProps> = ({
           <button
             type="button"
             aria-label="Terapkan Warna Solid (,)"
-            title="Color — Terapkan Warna Solid (,)"
-            onClick={() => onApplySolidColor?.()}
+            title="Color — Pilih / Terapkan Warna Solid (,)"
+            onClick={(e) => {
+              onApplySolidColor?.();
+              openToolColorPopover(activeColorTarget, e.currentTarget);
+            }}
             className="w-3.5 h-3.5 rounded-[2px] border border-[#707070] hover:border-[#F2F2F2] transition-colors"
             style={{
               backgroundColor:
@@ -1171,7 +1245,10 @@ export const ToolRail: React.FC<ToolRailProps> = ({
             type="button"
             aria-label="Terapkan Gradien (.)"
             title="Gradient — Terapkan Gradien Linear (.)"
-            onClick={() => onApplyGradientColor?.()}
+            onClick={() => {
+              setToolColorPopover(null);
+              onApplyGradientColor?.();
+            }}
             className="w-3.5 h-3.5 rounded-[2px] border border-[#707070] hover:border-[#F2F2F2] transition-colors"
             style={{
               background: 'linear-gradient(135deg, #FFFFFF 0%, #323232 100%)',
@@ -1181,7 +1258,10 @@ export const ToolRail: React.FC<ToolRailProps> = ({
             type="button"
             aria-label="Hapus Warna Aktif (None)"
             title="None — Tanpa Warna (/)"
-            onClick={onClearActiveColor}
+            onClick={() => {
+              setToolColorPopover(null);
+              onClearActiveColor();
+            }}
             className="w-3.5 h-3.5 rounded-[2px] border border-[#707070] bg-white flex items-center justify-center hover:border-[#F2F2F2] overflow-hidden"
           >
             <svg viewBox="0 0 16 16" className="w-full h-full" aria-hidden="true">
@@ -1323,6 +1403,78 @@ export const ToolRail: React.FC<ToolRailProps> = ({
               )}
             </div>
             <p className="nv-tool-card-hint text-[10px] text-[#A0A0A0] leading-snug">{hoverCard.tool.hint}</p>
+          </div>,
+          document.body
+        )}
+      {/* Bottom-Left ToolRail Quick Fill/Stroke Swatch & Color Picker Popover */}
+      {toolColorPopover &&
+        typeof document !== 'undefined' &&
+        createPortal(
+          <div
+            ref={colorPopoverRef}
+            role="dialog"
+            aria-label={toolColorPopover.target === 'fill' ? 'Toolbar Warna Fill' : 'Toolbar Warna Stroke'}
+            style={{ top: toolColorPopover.top, left: toolColorPopover.left }}
+            className="fixed z-[9999] w-56 bg-[#2B2B2B] border border-[#454545] rounded-lg shadow-2xl p-2.5 text-xs text-[#F2F2F2] select-none"
+          >
+            <div className="flex items-center justify-between mb-2">
+              <span className="text-[11px] font-semibold text-white">
+                {toolColorPopover.target === 'fill' ? 'Fill Swatches' : 'Stroke Swatches'}
+              </span>
+              <div className="flex items-center gap-1">
+                <button
+                  type="button"
+                  onClick={() => {
+                    onChangeColorHex?.(null, toolColorPopover.target);
+                    setToolColorPopover(null);
+                  }}
+                  className="px-1.5 py-0.5 rounded bg-[#1E1E1E] hover:bg-red-600/80 border border-[#454545] text-[10px] text-[#E5E7EB]"
+                >
+                  None
+                </button>
+                {onOpenColorPicker && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const t = toolColorPopover.target;
+                      setToolColorPopover(null);
+                      onOpenColorPicker(t);
+                    }}
+                    className="px-1.5 py-0.5 rounded bg-[#1E1E1E] hover:bg-[#2680EB] border border-[#454545] text-[10px] text-[#E5E7EB]"
+                  >
+                    Picker...
+                  </button>
+                )}
+                <input
+                  aria-label={`Pemilih Warna Kustom Toolbar ${toolColorPopover.target}`}
+                  type="color"
+                  value={
+                    ((toolColorPopover.target === 'fill' ? activeFill : activeStroke) ?? '#FFFFFF').toLowerCase()
+                  }
+                  onChange={(e) => {
+                    const hex = e.target.value.toUpperCase();
+                    onChangeColorHex?.(hex, toolColorPopover.target);
+                  }}
+                  className="w-6 h-5 rounded border border-[#454545] bg-[#1E1E1E] p-0 cursor-pointer"
+                />
+              </div>
+            </div>
+            <div className="grid grid-cols-7 gap-1">
+              {swatches.slice(0, 21).map((sw) => (
+                <button
+                  key={sw.id}
+                  type="button"
+                  aria-label={`Toolbar Swatch ${sw.name}`}
+                  title={`${sw.name} (${sw.hex})`}
+                  onClick={() => {
+                    onChangeColorHex?.(sw.hex, toolColorPopover.target);
+                    setToolColorPopover(null);
+                  }}
+                  className="w-6 h-6 rounded-[3px] border border-white/15 hover:scale-110 transition-transform"
+                  style={{ backgroundColor: sw.hex }}
+                />
+              ))}
+            </div>
           </div>,
           document.body
         )}

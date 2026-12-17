@@ -243,6 +243,10 @@ export const ControlBar: React.FC<ControlBarProps> = ({
   const [draggingSelection, setDraggingSelection] = useState(false);
   const [dropTargetTabId, setDropTargetTabId] = useState<string | null>(null);
   const [openColorMenu, setOpenColorMenu] = useState<'fill' | 'stroke' | null>(null);
+  const [colorPopoverPos, setColorPopoverPos] = useState<{ left: number; top: number }>({
+    left: 112,
+    top: 76,
+  });
   const [strokePanelOpen, setStrokePanelOpen] = useState(false);
   const [strokePopoverPos, setStrokePopoverPos] = useState<{ left: number; top: number }>({
     left: 120,
@@ -260,6 +264,7 @@ export const ControlBar: React.FC<ControlBarProps> = ({
   });
   const [anchorCornerRadius, setAnchorCornerRadius] = useState(12);
   const swatchPopoverRef = useRef<HTMLDivElement>(null);
+  const swatchPortalRef = useRef<HTMLDivElement>(null);
   const strokeTriggerRef = useRef<HTMLButtonElement>(null);
   const strokePanelRef = useRef<HTMLDivElement>(null);
   const imageTraceRef = useRef<HTMLDivElement>(null);
@@ -271,7 +276,12 @@ export const ControlBar: React.FC<ControlBarProps> = ({
     if (!openColorMenu && !snapPopoverOpen && !strokePanelOpen && !imageTraceMenuOpen) return;
     const handleOutside = (e: MouseEvent) => {
       const target = e.target as Node;
-      if (openColorMenu && swatchPopoverRef.current && !swatchPopoverRef.current.contains(target)) {
+      if (
+        openColorMenu &&
+        swatchPopoverRef.current &&
+        !swatchPopoverRef.current.contains(target) &&
+        (!swatchPortalRef.current || !swatchPortalRef.current.contains(target))
+      ) {
         setOpenColorMenu(null);
       }
       if (
@@ -300,8 +310,20 @@ export const ControlBar: React.FC<ControlBarProps> = ({
         setSnapPopoverOpen(false);
       }
     };
+    const handleKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setOpenColorMenu(null);
+        setStrokePanelOpen(false);
+        setImageTraceMenuOpen(false);
+        setSnapPopoverOpen(false);
+      }
+    };
     window.addEventListener('mousedown', handleOutside);
-    return () => window.removeEventListener('mousedown', handleOutside);
+    window.addEventListener('keydown', handleKey);
+    return () => {
+      window.removeEventListener('mousedown', handleOutside);
+      window.removeEventListener('keydown', handleKey);
+    };
   }, [openColorMenu, snapPopoverOpen, strokePanelOpen, imageTraceMenuOpen]);
 
   const primary = selectedObjects.length === 1 ? selectedObjects[0] : null;
@@ -411,7 +433,17 @@ export const ControlBar: React.FC<ControlBarProps> = ({
                 type="button"
                 aria-label="Control Bar Warna Fill"
                 title="Fill Color — Klik untuk Swatches, klik 2× untuk Color Picker"
-                onClick={() => setOpenColorMenu(openColorMenu === 'fill' ? null : 'fill')}
+                onClick={(e) => {
+                  const r = e.currentTarget.getBoundingClientRect();
+                  setColorPopoverPos({
+                    left: Math.max(8, Math.min(window.innerWidth - 236, Math.round(r.left))),
+                    top: Math.round(r.bottom + 6),
+                  });
+                  setStrokePanelOpen(false);
+                  setImageTraceMenuOpen(false);
+                  setSnapPopoverOpen(false);
+                  setOpenColorMenu(openColorMenu === 'fill' ? null : 'fill');
+                }}
                 onDoubleClick={() => {
                   setOpenColorMenu(null);
                   onOpenColorPicker?.('fill');
@@ -439,7 +471,17 @@ export const ControlBar: React.FC<ControlBarProps> = ({
                 type="button"
                 aria-label="Control Bar Warna Stroke"
                 title="Stroke Color — Klik untuk Swatches, klik 2× untuk Color Picker"
-                onClick={() => setOpenColorMenu(openColorMenu === 'stroke' ? null : 'stroke')}
+                onClick={(e) => {
+                  const r = e.currentTarget.getBoundingClientRect();
+                  setColorPopoverPos({
+                    left: Math.max(8, Math.min(window.innerWidth - 236, Math.round(r.left))),
+                    top: Math.round(r.bottom + 6),
+                  });
+                  setStrokePanelOpen(false);
+                  setImageTraceMenuOpen(false);
+                  setSnapPopoverOpen(false);
+                  setOpenColorMenu(openColorMenu === 'stroke' ? null : 'stroke');
+                }}
                 onDoubleClick={() => {
                   setOpenColorMenu(null);
                   onOpenColorPicker?.('stroke');
@@ -952,68 +994,79 @@ export const ControlBar: React.FC<ControlBarProps> = ({
                   document.body
                 )}
 
-              {openColorMenu && (
-                <div className="fixed mt-9 bg-[#2B2B2B] border border-[#454545] rounded-lg shadow-2xl p-2.5 z-50 w-56">
-                  <div className="flex items-center justify-between mb-2">
-                    <span className="text-[11px] font-semibold text-white">
-                      {openColorMenu === 'fill' ? 'Fill Swatches' : 'Stroke Swatches'}
-                    </span>
-                    <div className="flex items-center gap-1">
-                      <button
-                        type="button"
-                        onClick={() => {
-                          if (openColorMenu === 'fill') onChangeFill(null);
-                          else onChangeStroke(null);
-                          setOpenColorMenu(null);
-                        }}
-                        className="px-1.5 py-0.5 rounded bg-[#1E1E1E] hover:bg-red-600/80 border border-[#454545] text-[10px] text-[#E5E7EB]"
-                      >
-                        None
-                      </button>
-                      {onOpenColorPicker && (
+              {openColorMenu &&
+                typeof document !== 'undefined' &&
+                createPortal(
+                  <div
+                    ref={swatchPortalRef}
+                    data-testid="controlbar-color-popover"
+                    role="dialog"
+                    aria-label={openColorMenu === 'fill' ? 'Fill Swatches' : 'Stroke Swatches'}
+                    style={{ left: colorPopoverPos.left, top: colorPopoverPos.top }}
+                    className="nv-swatch-popover fixed z-[9999] bg-[#2B2B2B] border border-[#454545] rounded-lg shadow-2xl p-2.5 w-56 text-xs text-[#F2F2F2] select-none"
+                  >
+                    <div className="flex items-center justify-between mb-2">
+                      <span className="text-[11px] font-semibold">
+                        {openColorMenu === 'fill' ? 'Fill Swatches' : 'Stroke Swatches'}
+                      </span>
+                      <div className="flex items-center gap-1">
                         <button
                           type="button"
                           onClick={() => {
-                            const target = openColorMenu;
+                            if (openColorMenu === 'fill') onChangeFill(null);
+                            else onChangeStroke(null);
                             setOpenColorMenu(null);
-                            onOpenColorPicker(target);
                           }}
-                          className="px-1.5 py-0.5 rounded bg-[#1E1E1E] hover:bg-[#2680EB] border border-[#454545] text-[10px] text-[#E5E7EB]"
+                          className="px-1.5 py-0.5 rounded bg-[#1E1E1E] hover:bg-red-600/80 border border-[#454545] text-[10px] text-[#E5E7EB]"
                         >
-                          Picker...
+                          None
                         </button>
-                      )}
-                      <input
-                        aria-label={`Pemilih Warna Kustom ${openColorMenu}`}
-                        type="color"
-                        value={((openColorMenu === 'fill' ? displayFill : displayStroke) ?? '#FFFFFF').toLowerCase()}
-                        onChange={(e) => {
-                          const hex = e.target.value.toUpperCase();
-                          if (openColorMenu === 'fill') onChangeFill(hex);
-                          else onChangeStroke(hex);
-                        }}
-                        className="w-6 h-5 rounded border border-[#454545] bg-[#1E1E1E] p-0 cursor-pointer"
-                      />
+                        {onOpenColorPicker && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              const target = openColorMenu;
+                              setOpenColorMenu(null);
+                              onOpenColorPicker(target);
+                            }}
+                            className="px-1.5 py-0.5 rounded bg-[#1E1E1E] hover:bg-[#2680EB] border border-[#454545] text-[10px] text-[#E5E7EB]"
+                          >
+                            Picker...
+                          </button>
+                        )}
+                        <input
+                          aria-label={`Pemilih Warna Kustom ${openColorMenu}`}
+                          type="color"
+                          value={((openColorMenu === 'fill' ? displayFill : displayStroke) ?? '#FFFFFF').toLowerCase()}
+                          onChange={(e) => {
+                            const hex = e.target.value.toUpperCase();
+                            if (openColorMenu === 'fill') onChangeFill(hex);
+                            else onChangeStroke(hex);
+                          }}
+                          className="w-6 h-5 rounded border border-[#454545] bg-[#1E1E1E] p-0 cursor-pointer"
+                        />
+                      </div>
                     </div>
-                  </div>
-                  <div className="grid grid-cols-7 gap-1">
-                    {swatches.slice(0, 21).map((sw) => (
-                      <button
-                        key={sw.id}
-                        type="button"
-                        title={`${sw.name} (${sw.hex})`}
-                        onClick={() => {
-                          if (openColorMenu === 'fill') onChangeFill(sw.hex);
-                          else onChangeStroke(sw.hex);
-                          setOpenColorMenu(null);
-                        }}
-                        className="w-6 h-6 rounded-[3px] border border-white/15 hover:scale-110 transition-transform"
-                        style={{ backgroundColor: sw.hex }}
-                      />
-                    ))}
-                  </div>
-                </div>
-              )}
+                    <div className="grid grid-cols-7 gap-1">
+                      {swatches.slice(0, 21).map((sw) => (
+                        <button
+                          key={sw.id}
+                          type="button"
+                          aria-label={`Control Bar Swatch ${sw.name}`}
+                          title={`${sw.name} (${sw.hex})`}
+                          onClick={() => {
+                            if (openColorMenu === 'fill') onChangeFill(sw.hex);
+                            else onChangeStroke(sw.hex);
+                            setOpenColorMenu(null);
+                          }}
+                          className="w-6 h-6 rounded-[3px] border border-white/15 hover:scale-110 transition-transform"
+                          style={{ backgroundColor: sw.hex }}
+                        />
+                      ))}
+                    </div>
+                  </div>,
+                  document.body
+                )}
             </div>
 
             <div className="h-4 w-px bg-[#454545] shrink-0" />

@@ -378,6 +378,38 @@ function isNearWhite(r: number, g: number, b: number): boolean {
   return r >= 242 && g >= 242 && b >= 242;
 }
 
+const SRGB_TO_LINEAR_LUT = (() => {
+  const lut = new Float32Array(256);
+  for (let i = 0; i < 256; i++) {
+    const v = i / 255;
+    lut[i] = v <= 0.04045 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4);
+  }
+  return lut;
+})();
+
+function labPivot(t: number): number {
+  return t > 0.008856 ? Math.cbrt(t) : 7.787 * t + 16 / 116;
+}
+
+function rgbToLab(r: number, g: number, b: number): [number, number, number] {
+  const lr = SRGB_TO_LINEAR_LUT[clamp(Math.round(r), 0, 255)];
+  const lg = SRGB_TO_LINEAR_LUT[clamp(Math.round(g), 0, 255)];
+  const lb = SRGB_TO_LINEAR_LUT[clamp(Math.round(b), 0, 255)];
+
+  const x = (0.4124564 * lr + 0.3575761 * lg + 0.1804375 * lb) / 0.95047;
+  const y = 0.2126729 * lr + 0.7151522 * lg + 0.0721750 * lb;
+  const z = (0.0193339 * lr + 0.1191920 * lg + 0.9503041 * lb) / 1.08883;
+
+  const fx = labPivot(x);
+  const fy = labPivot(y);
+  const fz = labPivot(z);
+
+  const L = 116 * fy - 16;
+  const a = 500 * (fx - fy);
+  const bVal = 200 * (fy - fz);
+  return [L, a, bVal];
+}
+
 function colorDistSqRgb(r1: number, g1: number, b1: number, r2: number, g2: number, b2: number): number {
   const rMean = (r1 + r2) * 0.5;
   const dr = r1 - r2;
@@ -538,15 +570,26 @@ function quantizeBuffer(
     return { labels, palette: [] };
   }
 
+  // Precompute perceptual CIELAB coordinates for accurate K-means palette discovery
+  const pxL = new Float32Array(total);
+  const pxA = new Float32Array(total);
+  const pxB = new Float32Array(total);
+  for (const pIdx of opaqueIndices) {
+    const [L, a, bVal] = rgbToLab(data[pIdx * 4], data[pIdx * 4 + 1], data[pIdx * 4 + 2]);
+    pxL[pIdx] = L;
+    pxA[pIdx] = a;
+    pxB[pIdx] = bVal;
+  }
+
   // Prefer flat interior pixels for seed selection so anti-aliased gray/pink fringe edges don't steal palette slots
   const seedPool =
-    flatIndices.length >= Math.max(16, Math.floor(opaqueIndices.length * 0.18))
+    flatIndices.length >= Math.max(16, Math.floor(opaqueIndices.length * 0.16))
       ? flatIndices
       : opaqueIndices;
 
   // Pick most frequent quantized bucket in seedPool as initial dominant centroid
   const histCounts = new Map<number, { count: number; px: number }>();
-  const histStep = Math.max(1, Math.floor(seedPool.length / 2400));
+  const histStep = Math.max(1, Math.floor(seedPool.length / 2600));
   let dominantPx = seedPool[0];
   let dominantCount = -1;
   for (let s = 0; s < seedPool.length; s += histStep) {
@@ -570,9 +613,11 @@ function quantizeBuffer(
   }
 
   const centroids: Array<[number, number, number]> = [];
+  const centroidsLab: Array<[number, number, number]> = [];
   centroids.push([data[dominantPx * 4], data[dominantPx * 4 + 1], data[dominantPx * 4 + 2]]);
+  centroidsLab.push([pxL[dominantPx], pxA[dominantPx], pxB[dominantPx]]);
 
-  const step = Math.max(1, Math.floor(seedPool.length / 1200));
+  const step = Math.max(1, Math.floor(seedPool.length / 1400));
   const sampleIndices: number[] = [];
   for (let s = 0; s < seedPool.length; s += step) {
     sampleIndices.push(seedPool[s]);
@@ -582,12 +627,15 @@ function quantizeBuffer(
     let bestPx = -1;
     let bestDist = -1;
     for (const pIdx of sampleIndices) {
-      const r = data[pIdx * 4];
-      const g = data[pIdx * 4 + 1];
-      const b = data[pIdx * 4 + 2];
+      const L = pxL[pIdx];
+      const a = pxA[pIdx];
+      const bVal = pxB[pIdx];
       let minDist = Infinity;
-      for (const [cr, cg, cb] of centroids) {
-        const d = colorDistSqRgb(r, g, b, cr, cg, cb);
+      for (const [cL, cA, cB] of centroidsLab) {
+        const dL = L - cL;
+        const da = a - cA;
+        const db = bVal - cB;
+        const d = dL * dL + da * da + db * db;
         if (d < minDist) minDist = d;
       }
       if (minDist > bestDist) {
@@ -595,57 +643,71 @@ function quantizeBuffer(
         bestPx = pIdx;
       }
     }
-    if (bestPx < 0 || bestDist < 120) break;
+    if (bestPx < 0 || bestDist < 85) break;
     centroids.push([data[bestPx * 4], data[bestPx * 4 + 1], data[bestPx * 4 + 2]]);
+    centroidsLab.push([pxL[bestPx], pxA[bestPx], pxB[bestPx]]);
   }
 
   const actualK = centroids.length;
   const sumR = new Float64Array(actualK);
   const sumG = new Float64Array(actualK);
   const sumB = new Float64Array(actualK);
-  const counts = new Int32Array(actualK);
+  const sumL = new Float64Array(actualK);
+  const sumA = new Float64Array(actualK);
+  const sumLb = new Float64Array(actualK);
+  const counts = new Float64Array(actualK);
 
   // Weight updates more strongly toward flat interior pixels when available
   const flatMask = new Uint8Array(total);
   for (const fp of flatIndices) flatMask[fp] = 1;
   const hasFlat = flatIndices.length >= 16;
 
-  for (let iter = 0; iter < 9; iter++) {
+  for (let iter = 0; iter < 10; iter++) {
     sumR.fill(0);
     sumG.fill(0);
     sumB.fill(0);
+    sumL.fill(0);
+    sumA.fill(0);
+    sumLb.fill(0);
     counts.fill(0);
 
     for (const pIdx of opaqueIndices) {
-      const r = data[pIdx * 4];
-      const g = data[pIdx * 4 + 1];
-      const b = data[pIdx * 4 + 2];
+      const L = pxL[pIdx];
+      const a = pxA[pIdx];
+      const bVal = pxB[pIdx];
       let bestC = 0;
       let bestD = Infinity;
       for (let c = 0; c < actualK; c++) {
-        const [cr, cg, cb] = centroids[c];
-        const d = colorDistSqRgb(r, g, b, cr, cg, cb);
+        const [cL, cA, cB] = centroidsLab[c];
+        const dL = L - cL;
+        const da = a - cA;
+        const db = bVal - cB;
+        const d = dL * dL + da * da + db * db;
         if (d < bestD) {
           bestD = d;
           bestC = c;
         }
       }
       labels[pIdx] = bestC;
-      const w = !hasFlat || flatMask[pIdx] ? 3 : 1;
-      sumR[bestC] += r * w;
-      sumG[bestC] += g * w;
-      sumB[bestC] += b * w;
+      const w = !hasFlat || flatMask[pIdx] ? 4 : 1;
+      sumR[bestC] += data[pIdx * 4] * w;
+      sumG[bestC] += data[pIdx * 4 + 1] * w;
+      sumB[bestC] += data[pIdx * 4 + 2] * w;
+      sumL[bestC] += L * w;
+      sumA[bestC] += a * w;
+      sumLb[bestC] += bVal * w;
       counts[bestC] += w;
     }
 
     for (let c = 0; c < actualK; c++) {
       if (counts[c] > 0) {
         centroids[c] = [sumR[c] / counts[c], sumG[c] / counts[c], sumB[c] / counts[c]];
+        centroidsLab[c] = [sumL[c] / counts[c], sumA[c] / counts[c], sumLb[c] / counts[c]];
       }
     }
   }
 
-  // Anti-alias edge de-fringing & single-pixel speckle cleanup for flat logo/illustration presets
+  // Anti-alias edge de-haloing & transition-cluster removal for flat logo/illustration presets
   const isGraphicPreset =
     options.preset === 'logo' ||
     options.preset === 'colors3' ||
@@ -654,68 +716,168 @@ function quantizeBuffer(
     options.preset === 'color';
 
   if (isGraphicPreset && width >= 4 && height >= 4) {
-    // 1) Remove false edge transition labels where a pixel lies on the RGB blend segment of two neighbors
-    const nextLabels = new Int32Array(labels);
-    for (let y = 1; y < height - 1; y++) {
-      for (let x = 1; x < width - 1; x++) {
-        const i = y * width + x;
-        const curr = labels[i];
-        if (curr < 0) continue;
-        const n4 = [labels[i - 1], labels[i + 1], labels[i - width], labels[i + width]];
-        if (n4.includes(curr)) continue;
-
-        const r = data[i * 4];
-        const g = data[i * 4 + 1];
-        const b = data[i * 4 + 2];
-
-        const uniqueNbrs: number[] = [];
-        for (const nl of n4) {
-          if (nl >= 0 && !uniqueNbrs.includes(nl)) uniqueNbrs.push(nl);
+    // A) Eliminate whole anti-alias transition clusters (tiny flat interior & RGB lies on blend segment of two real regions)
+    if (actualK >= 3) {
+      const clusterTotal = new Int32Array(actualK);
+      const clusterFlat = new Int32Array(actualK);
+      for (const pIdx of opaqueIndices) {
+        const c = labels[pIdx];
+        if (c >= 0) {
+          clusterTotal[c]++;
+          if (flatMask[pIdx]) clusterFlat[c]++;
         }
-        if (uniqueNbrs.length === 0) continue;
-
-        // If pixel matches a linear blend between two adjacent neighbor colors (or background white)
-        let isFringe = false;
-        const [cr, cg, cb] = centroids[curr];
-        const distCurr = colorDistSqRgb(r, g, b, cr, cg, cb);
-
-        if (uniqueNbrs.length >= 2) {
-          for (let a = 0; a < uniqueNbrs.length && !isFringe; a++) {
-            const cA = centroids[uniqueNbrs[a]];
-            for (let bIdx = a + 1; bIdx < uniqueNbrs.length; bIdx++) {
-              const cB = centroids[uniqueNbrs[bIdx]];
-              const segDist = distSqToSegmentRgb(r, g, b, cA[0], cA[1], cA[2], cB[0], cB[1], cB[2]);
-              if (segDist <= Math.max(900, distCurr * 1.4)) {
-                isFringe = true;
-                break;
-              }
+      }
+      const isTransitionCluster = new Uint8Array(actualK);
+      const minFlatReq = Math.max(6, Math.round(opaqueIndices.length * 0.0025));
+      for (let c = 0; c < actualK; c++) {
+        if (clusterTotal[c] === 0) continue;
+        if (clusterFlat[c] >= minFlatReq || clusterFlat[c] >= clusterTotal[c] * 0.16) continue;
+        const [cr, cg, cb] = centroids[c];
+        let liesOnBlend = false;
+        for (let a = 0; a < actualK && !liesOnBlend; a++) {
+          if (a === c || clusterTotal[a] <= clusterTotal[c]) continue;
+          const cA = centroids[a];
+          for (let bIdx = a + 1; bIdx < actualK; bIdx++) {
+            if (bIdx === c || clusterTotal[bIdx] <= clusterTotal[c]) continue;
+            const cB = centroids[bIdx];
+            if (distSqToSegmentRgb(cr, cg, cb, cA[0], cA[1], cA[2], cB[0], cB[1], cB[2]) <= 2400) {
+              liesOnBlend = true;
+              break;
             }
           }
-        } else if (n4.includes(-1)) {
-          // Bordering transparent / ignored white: check blend with white (255,255,255)
-          const cA = centroids[uniqueNbrs[0]];
-          const segDist = distSqToSegmentRgb(r, g, b, cA[0], cA[1], cA[2], 255, 255, 255);
-          if (segDist <= Math.max(900, distCurr * 1.4)) {
-            isFringe = true;
+          if (!liesOnBlend && options.ignoreWhite) {
+            if (distSqToSegmentRgb(cr, cg, cb, cA[0], cA[1], cA[2], 255, 255, 255) <= 2400) {
+              liesOnBlend = true;
+            }
           }
         }
+        if (liesOnBlend) isTransitionCluster[c] = 1;
+      }
 
-        if (isFringe || uniqueNbrs.length === 1) {
-          let bestNbr = uniqueNbrs[0];
+      if (isTransitionCluster.some((v) => v === 1)) {
+        for (const pIdx of opaqueIndices) {
+          const cur = labels[pIdx];
+          if (cur < 0 || !isTransitionCluster[cur]) continue;
+          const r = data[pIdx * 4];
+          const g = data[pIdx * 4 + 1];
+          const b = data[pIdx * 4 + 2];
+          let bestC = -1;
           let bestD = Infinity;
-          for (const nl of uniqueNbrs) {
-            const cN = centroids[nl];
-            const d = colorDistSqRgb(r, g, b, cN[0], cN[1], cN[2]);
+          for (let c = 0; c < actualK; c++) {
+            if (isTransitionCluster[c] || clusterTotal[c] === 0) continue;
+            const d = colorDistSqRgb(r, g, b, centroids[c][0], centroids[c][1], centroids[c][2]);
             if (d < bestD) {
               bestD = d;
-              bestNbr = nl;
+              bestC = c;
             }
           }
-          nextLabels[i] = bestNbr;
+          if (options.ignoreWhite) {
+            const dWhite = colorDistSqRgb(r, g, b, 255, 255, 255);
+            if (dWhite < bestD * 0.85) {
+              labels[pIdx] = -1;
+              continue;
+            }
+          }
+          if (bestC >= 0) labels[pIdx] = bestC;
         }
       }
     }
-    labels.set(nextLabels);
+
+    // B) 2-pass local anti-alias fringe removal along shared and background edges
+    for (let pass = 0; pass < 2; pass++) {
+      const nextLabels = new Int32Array(labels);
+      for (let y = 1; y < height - 1; y++) {
+        for (let x = 1; x < width - 1; x++) {
+          const i = y * width + x;
+          const curr = labels[i];
+          if (curr < 0) continue;
+          const n4 = [labels[i - 1], labels[i + 1], labels[i - width], labels[i + width]];
+          let sameCount = 0;
+          for (const nl of n4) {
+            if (nl === curr) sameCount++;
+          }
+          if (sameCount >= 2) continue;
+
+          const r = data[i * 4];
+          const g = data[i * 4 + 1];
+          const b = data[i * 4 + 2];
+
+          const uniqueNbrs: number[] = [];
+          for (const nl of n4) {
+            if (nl >= 0 && nl !== curr && !uniqueNbrs.includes(nl)) uniqueNbrs.push(nl);
+          }
+          if (uniqueNbrs.length === 0) continue;
+
+          const [cr, cg, cb] = centroids[curr];
+          const distCurr = colorDistSqRgb(r, g, b, cr, cg, cb);
+          // Protect pure solid thin lines whose pixel color closely matches their own centroid
+          if (sameCount === 1 && distCurr <= 450) continue;
+
+          let isFringe = false;
+          if (uniqueNbrs.length >= 2) {
+            for (let a = 0; a < uniqueNbrs.length && !isFringe; a++) {
+              const cA = centroids[uniqueNbrs[a]];
+              for (let bIdx = a + 1; bIdx < uniqueNbrs.length; bIdx++) {
+                const cB = centroids[uniqueNbrs[bIdx]];
+                const segDist = distSqToSegmentRgb(r, g, b, cA[0], cA[1], cA[2], cB[0], cB[1], cB[2]);
+                if (segDist <= Math.max(950, distCurr * 1.45)) {
+                  isFringe = true;
+                  break;
+                }
+              }
+            }
+          } else if (n4.includes(-1)) {
+            const cA = centroids[uniqueNbrs[0]];
+            const segDist = distSqToSegmentRgb(r, g, b, cA[0], cA[1], cA[2], 255, 255, 255);
+            if (segDist <= Math.max(950, distCurr * 1.45)) {
+              isFringe = true;
+            }
+          }
+
+          if (isFringe || sameCount === 0) {
+            let bestNbr = uniqueNbrs[0];
+            let bestD = Infinity;
+            for (const nl of uniqueNbrs) {
+              const cN = centroids[nl];
+              const d = colorDistSqRgb(r, g, b, cN[0], cN[1], cN[2]);
+              if (d < bestD) {
+                bestD = d;
+                bestNbr = nl;
+              }
+            }
+            if (options.ignoreWhite && n4.includes(-1)) {
+              const dWhite = colorDistSqRgb(r, g, b, 255, 255, 255);
+              if (dWhite < bestD * 0.72) {
+                nextLabels[i] = -1;
+                continue;
+              }
+            }
+            nextLabels[i] = bestNbr;
+          }
+        }
+      }
+      labels.set(nextLabels);
+    }
+
+    // C) Recompute final swatch hex strictly from flat interior pixels when available so colors stay vibrant
+    const intSumR = new Float64Array(actualK);
+    const intSumG = new Float64Array(actualK);
+    const intSumB = new Float64Array(actualK);
+    const intCnt = new Int32Array(actualK);
+    for (const fp of flatIndices) {
+      const c = labels[fp];
+      if (c >= 0) {
+        intSumR[c] += data[fp * 4];
+        intSumG[c] += data[fp * 4 + 1];
+        intSumB[c] += data[fp * 4 + 2];
+        intCnt[c]++;
+      }
+    }
+    for (let c = 0; c < actualK; c++) {
+      if (intCnt[c] >= 4) {
+        centroids[c] = [intSumR[c] / intCnt[c], intSumG[c] / intCnt[c], intSumB[c] / intCnt[c]];
+      }
+    }
   }
 
   const palette = centroids.map(([r, g, b]) => rgb01ToHex(r / 255, g / 255, b / 255));
@@ -769,8 +931,8 @@ function collapseCollinearGrid(pts: GridPoint[]): GridPoint[] {
   return out.length >= 3 ? out : pts;
 }
 
-function rdpClosedPoints(pts: GridPoint[], eps: number): GridPoint[] {
-  if (pts.length <= 4) return pts;
+function rdpOpenPoints(pts: GridPoint[], eps: number): GridPoint[] {
+  if (pts.length <= 2) return pts;
   const perpDist = (p: GridPoint, a: GridPoint, b: GridPoint) => {
     const dx = b.x - a.x;
     const dy = b.y - a.y;
@@ -778,54 +940,60 @@ function rdpClosedPoints(pts: GridPoint[], eps: number): GridPoint[] {
     if (lenSq === 0) return Math.hypot(p.x - a.x, p.y - a.y);
     return Math.abs(dy * p.x - dx * p.y + b.x * a.y - b.y * a.x) / Math.sqrt(lenSq);
   };
-  const rdpOpen = (arr: GridPoint[]): GridPoint[] => {
-    if (arr.length <= 2) return arr;
-    let maxD = 0;
-    let idx = 0;
-    const end = arr.length - 1;
-    for (let i = 1; i < end; i++) {
-      const d = perpDist(arr[i], arr[0], arr[end]);
-      if (d > maxD) {
-        maxD = d;
-        idx = i;
-      }
+  let maxD = 0;
+  let idx = 0;
+  const end = pts.length - 1;
+  for (let i = 1; i < end; i++) {
+    const d = perpDist(pts[i], pts[0], pts[end]);
+    if (d > maxD) {
+      maxD = d;
+      idx = i;
     }
-    if (maxD > eps) {
-      const l = rdpOpen(arr.slice(0, idx + 1));
-      const r = rdpOpen(arr.slice(idx));
-      return [...l.slice(0, -1), ...r];
-    }
-    return [arr[0], arr[end]];
-  };
+  }
+  if (maxD > eps) {
+    const l = rdpOpenPoints(pts.slice(0, idx + 1), eps);
+    const r = rdpOpenPoints(pts.slice(idx), eps);
+    return [...l.slice(0, -1), ...r];
+  }
+  return [pts[0], pts[end]];
+}
 
+function rdpClosedPoints(pts: GridPoint[], eps: number): GridPoint[] {
+  if (pts.length <= 4) return pts;
   const closedSeq = [...pts, pts[0]];
-  const simplified = rdpOpen(closedSeq);
+  const simplified = rdpOpenPoints(closedSeq, eps);
   if (simplified.length > 1) simplified.pop();
   return simplified.length >= 3 ? simplified : pts;
 }
 
 /**
  * Corner-preserving sub-pixel contour relaxation (runs in normalized 1px grid coordinates):
- * Smooths single-pixel staircase diagonal edges while locking genuine geometric corners
- * (including multi-scale corners on small typography) and bounding displacement <= 0.35px
+ * Smooths pixel-staircase diagonal edges while locking genuine geometric corners
+ * (including multi-scale corners on small typography) and bounding displacement <= 0.44px
  * so thin stems, serifs, and tight letter counters never melt or pinch.
  */
 function smoothCornerPreservingPolygon(
   pts: GridPoint[],
   stepSizePx: number,
   cornersSetting: number,
-  passes = 2
+  passes = 3,
+  pinEndpoints = false
 ): GridPoint[] {
   if (pts.length <= 4) return pts;
   const cornerLockCos = Math.cos(((148 - cornersSetting * 0.55) * Math.PI) / 180);
-  const maxShift = stepSizePx * 0.36;
+  const maxShift = stepSizePx * (passes >= 3 ? 0.44 : 0.38);
   const orig = pts;
   let curr = pts;
 
-  // Precompute multi-scale sharp corners from the clean grid boundary
   const locked = new Uint8Array(pts.length);
+  if (pinEndpoints) {
+    locked[0] = 1;
+    locked[pts.length - 1] = 1;
+  }
   if (cornersSetting >= 35) {
-    for (let i = 0; i < pts.length; i++) {
+    const startIdx = pinEndpoints ? 1 : 0;
+    const endIdx = pinEndpoints ? pts.length - 1 : pts.length;
+    for (let i = startIdx; i < endIdx; i++) {
       const pPrev1 = pts[(i - 1 + pts.length) % pts.length];
       const pCurr = pts[i];
       const pNext1 = pts[(i + 1) % pts.length];
@@ -836,7 +1004,6 @@ function smoothCornerPreservingPolygon(
       const l1 = Math.hypot(v1x, v1y);
       const l2 = Math.hypot(v2x, v2y);
 
-      // Lock sharp turns between two segments of >= 2px, or tight serif/vertex tips
       if (l1 >= stepSizePx * 1.9 && l2 >= stepSizePx * 1.9) {
         const cos1 = (v1x * v2x + v1y * v2y) / (l1 * l2);
         if (cos1 < cornerLockCos) {
@@ -845,8 +1012,7 @@ function smoothCornerPreservingPolygon(
         }
       }
 
-      // Multi-scale check (±2 vertices) catches acute glyph corners with 1px beveled tip
-      if (pts.length >= 6) {
+      if (pts.length >= 6 && (!pinEndpoints || (i >= 2 && i <= pts.length - 3))) {
         const pPrev2 = pts[(i - 2 + pts.length) % pts.length];
         const pNext2 = pts[(i + 2) % pts.length];
         const mv1x = pCurr.x - pPrev2.x;
@@ -877,7 +1043,6 @@ function smoothCornerPreservingPolygon(
       const nxt = curr[(i + 1) % curr.length];
       let nx = 0.25 * prev.x + 0.5 * p.x + 0.25 * nxt.x;
       let ny = 0.25 * prev.y + 0.5 * p.y + 0.25 * nxt.y;
-      // Clamp shift relative to original pixel corner so small glyphs never shrink/melt
       const ox = orig[i].x;
       const oy = orig[i].y;
       const d = Math.hypot(nx - ox, ny - oy);
@@ -893,41 +1058,70 @@ function smoothCornerPreservingPolygon(
   return curr;
 }
 
-function flattenNearlyStraightCurves(anchors: AnchorPoint[], maxDeviatePx = 0.25): AnchorPoint[] {
-  if (anchors.length < 3) return anchors;
-  return anchors.map((pt, idx) => {
-    const nextPt = anchors[(idx + 1) % anchors.length];
-    if (!pt.handleOut && !nextPt.handleIn) return pt;
+function flattenNearlyStraightCurves(
+  anchors: AnchorPoint[],
+  maxDeviatePx = 0.25,
+  closed = true
+): AnchorPoint[] {
+  if (anchors.length < (closed ? 3 : 2)) return anchors;
+  const limit = closed ? anchors.length : anchors.length - 1;
+  const nextArr = anchors.map((pt) => ({ ...pt }));
+  for (let idx = 0; idx < limit; idx++) {
+    const nextIdx = (idx + 1) % anchors.length;
+    const pt = nextArr[idx];
+    const nextPt = nextArr[nextIdx];
+    if (!pt.handleOut && !nextPt.handleIn) continue;
     const hOutLen = Math.hypot(pt.handleOut?.dx ?? 0, pt.handleOut?.dy ?? 0);
     const hInLen = Math.hypot(nextPt.handleIn?.dx ?? 0, nextPt.handleIn?.dy ?? 0);
     if (hOutLen <= maxDeviatePx && hInLen <= maxDeviatePx) {
-      return { ...pt, handleOut: undefined };
+      nextArr[idx] = { ...pt, handleOut: undefined };
+      nextArr[nextIdx] = { ...nextPt, handleIn: undefined };
     }
-    return pt;
-  });
+  }
+  return nextArr;
 }
 
 function fitAnchorsWithCorners(
   pts: GridPoint[],
   cornersSetting: number,
   snapCurvesToLines = true,
-  isSmallFeature = false
+  isSmallFeature = false,
+  closed = true
 ): AnchorPoint[] {
-  if (pts.length < 3) return pts.map((p) => ({ x: round2(p.x), y: round2(p.y) }));
+  if (pts.length < (closed ? 3 : 2)) {
+    return pts.map((p) => ({ x: round2(p.x), y: round2(p.y) }));
+  }
   const smoothRatio = clamp((100 - cornersSetting) / 100, 0, 1);
   if (smoothRatio < 0.04) {
     return pts.map((p) => ({ x: round2(p.x), y: round2(p.y), smooth: false }));
   }
 
   const cornerAngleDeg = clamp(24 + cornersSetting * 0.52, 24, 78);
-  const baseTol = clamp(0.32 + smoothRatio * 1.15, 0.28, 1.55);
-  const errorTol = isSmallFeature ? Math.max(0.22, baseTol * 0.68) : baseTol;
-  const fitted = fitPolygonToCubicAnchors(pts, true, {
+  const baseTol = clamp(0.24 + smoothRatio * 0.96, 0.24, 1.35);
+  const errorTol = isSmallFeature ? Math.max(0.2, baseTol * 0.68) : baseTol;
+  const fitted = fitPolygonToCubicAnchors(pts, closed, {
     errorTolerance: errorTol,
     cornerAngleDeg,
     maxCornerEdgePx: isSmallFeature ? 80 : 180,
   });
-  return snapCurvesToLines ? flattenNearlyStraightCurves(fitted, isSmallFeature ? 0.18 : 0.28) : fitted;
+  return snapCurvesToLines
+    ? flattenNearlyStraightCurves(fitted, isSmallFeature ? 0.18 : 0.26, closed)
+    : fitted;
+}
+
+function reverseOpenAnchorChain(chain: AnchorPoint[]): AnchorPoint[] {
+  const out: AnchorPoint[] = [];
+  for (let i = chain.length - 1; i >= 0; i--) {
+    const pt = chain[i];
+    out.push({
+      x: pt.x,
+      y: pt.y,
+      smooth: pt.smooth,
+      handleIn: pt.handleOut ? { dx: pt.handleOut.dx, dy: pt.handleOut.dy } : undefined,
+      handleOut: pt.handleIn ? { dx: pt.handleIn.dx, dy: pt.handleIn.dy } : undefined,
+    });
+  }
+  return out;
 }
 
 function mapPixelAnchorsToTarget(
@@ -1237,6 +1431,112 @@ function traceCenterlinePaths(
   };
 }
 
+/**
+ * Absorbs tiny noise speckles (< minArea) into their dominant adjacent foreground color
+ * so internal regions never develop empty pinholes, while isolated background dust becomes -1.
+ */
+function absorbSmallLabelComponents(
+  labels: Int32Array,
+  width: number,
+  height: number,
+  minArea: number
+): void {
+  if (minArea <= 1) return;
+  const total = width * height;
+  const visited = new Uint8Array(total);
+  const queue = new Int32Array(total);
+
+  for (let i = 0; i < total; i++) {
+    const colorIdx = labels[i];
+    if (colorIdx < 0 || visited[i]) continue;
+
+    let head = 0;
+    let tail = 0;
+    queue[tail++] = i;
+    visited[i] = 1;
+    const pixels: number[] = [];
+
+    while (head < tail) {
+      const p = queue[head++];
+      pixels.push(p);
+      const px = p % width;
+      const py = Math.floor(p / width);
+      if (px > 0 && !visited[p - 1] && labels[p - 1] === colorIdx) {
+        visited[p - 1] = 1;
+        queue[tail++] = p - 1;
+      }
+      if (px + 1 < width && !visited[p + 1] && labels[p + 1] === colorIdx) {
+        visited[p + 1] = 1;
+        queue[tail++] = p + 1;
+      }
+      if (py > 0 && !visited[p - width] && labels[p - width] === colorIdx) {
+        visited[p - width] = 1;
+        queue[tail++] = p - width;
+      }
+      if (py + 1 < height && !visited[p + width] && labels[p + width] === colorIdx) {
+        visited[p + width] = 1;
+        queue[tail++] = p + width;
+      }
+    }
+
+    if (pixels.length >= minArea) continue;
+
+    const fgCounts = new Map<number, number>();
+    let bgCount = 0;
+    for (const p of pixels) {
+      const px = p % width;
+      const py = Math.floor(p / width);
+      const nbs = [
+        px > 0 ? labels[p - 1] : -1,
+        px + 1 < width ? labels[p + 1] : -1,
+        py > 0 ? labels[p - width] : -1,
+        py + 1 < height ? labels[p + width] : -1,
+      ];
+      for (const nl of nbs) {
+        if (nl === colorIdx) continue;
+        if (nl < 0) bgCount++;
+        else fgCounts.set(nl, (fgCounts.get(nl) ?? 0) + 1);
+      }
+    }
+
+    let bestNbr = -1;
+    let bestCount = 0;
+    for (const [nl, cnt] of fgCounts.entries()) {
+      if (cnt > bestCount) {
+        bestCount = cnt;
+        bestNbr = nl;
+      }
+    }
+    const replacement = bestNbr >= 0 && bgCount <= bestCount * 2 ? bestNbr : -1;
+    for (const p of pixels) {
+      labels[p] = replacement;
+    }
+  }
+}
+
+function isTopologicalJunction(
+  vx: number,
+  vy: number,
+  labels: Int32Array,
+  width: number,
+  height: number
+): boolean {
+  const getL = (px: number, py: number) =>
+    px >= 0 && py >= 0 && px < width && py < height ? labels[py * width + px] : -1;
+  const tl = getL(vx - 1, vy - 1);
+  const tr = getL(vx, vy - 1);
+  const bl = getL(vx - 1, vy);
+  const br = getL(vx, vy);
+
+  let distinct = 1;
+  if (tr !== tl) distinct++;
+  if (bl !== tl && bl !== tr) distinct++;
+  if (br !== tl && br !== tr && br !== bl) distinct++;
+  if (distinct >= 3) return true;
+  // Checkerboard saddle (A B / B A) must also stay pinned as junction
+  return tl === br && tr === bl && tl !== tr;
+}
+
 export function traceRasterBufferToPaths(
   rawBuffer: RasterBuffer,
   targetBounds: BoundingBox,
@@ -1266,6 +1566,8 @@ export function traceRasterBufferToPaths(
 
   const { width, height } = work;
   const { labels, palette } = quantizeBuffer(work, options);
+  const minArea = Math.max(1, options.noiseMinArea);
+  absorbSmallLabelComponents(labels, width, height, minArea);
 
   const total = width * height;
   const visited = new Uint8Array(total);
@@ -1274,8 +1576,171 @@ export function traceRasterBufferToPaths(
 
   const scaleX = targetBounds.width / Math.max(1, width);
   const scaleY = targetBounds.height / Math.max(1, height);
-  // Scale-invariant pixel-space RDP tolerance: Tightness 100 => 0.16px; lower => up to 2.2px
-  const baseEpsPx = clamp(2.1 - (options.pathTightness / 100) * 1.94, 0.16, 2.2);
+  // Scale-invariant pixel-space RDP tolerance: Tightness 100 => 0.14px; lower => up to 2.1px
+  const baseEpsPx = clamp(2.05 - (options.pathTightness / 100) * 1.91, 0.14, 2.1);
+
+  // Cache processed open Bezier chains by canonical boundary signature so adjacent shapes match to 0.00px
+  const sharedChainCache = new Map<string, AnchorPoint[]>();
+
+  const fitClosedLoop = (rawLoop: GridPoint[]): { ring: AnchorPoint[]; rawArea: number } | null => {
+    const rawArea = signedAreaScreen(rawLoop);
+    const junctionIndices: number[] = [];
+    for (let idx = 0; idx < rawLoop.length; idx++) {
+      if (isTopologicalJunction(rawLoop[idx].x, rawLoop[idx].y, labels, width, height)) {
+        junctionIndices.push(idx);
+      }
+    }
+
+    if (junctionIndices.length === 0) {
+      const collapsed = collapseCollinearGrid(rawLoop);
+      let minX = Infinity;
+      let maxX = -Infinity;
+      let minY = Infinity;
+      let maxY = -Infinity;
+      for (const pt of collapsed) {
+        if (pt.x < minX) minX = pt.x;
+        if (pt.x > maxX) maxX = pt.x;
+        if (pt.y < minY) minY = pt.y;
+        if (pt.y > maxY) maxY = pt.y;
+      }
+      const loopExtentPx = Math.max(maxX - minX, maxY - minY);
+      const isSmallFeature = loopExtentPx < 30;
+      const relaxed =
+        options.preset === 'technicalDrawing'
+          ? collapsed
+          : smoothCornerPreservingPolygon(
+              collapsed,
+              1,
+              options.corners,
+              isSmallFeature ? 2 : 3,
+              false
+            );
+      const loopEps = isSmallFeature ? Math.max(0.12, baseEpsPx * 0.65) : baseEpsPx;
+      const simplified = rdpClosedPoints(relaxed, loopEps);
+      if (simplified.length < 3) return null;
+      const fittedPx = fitAnchorsWithCorners(
+        simplified,
+        options.corners,
+        options.snapCurvesToLines ?? true,
+        isSmallFeature,
+        true
+      );
+      return {
+        ring: mapPixelAnchorsToTarget(fittedPx, targetBounds, scaleX, scaleY),
+        rawArea,
+      };
+    }
+
+    // Planar shared-boundary decomposition across T/Y junctions
+    const chains: AnchorPoint[][] = [];
+    const m = junctionIndices.length;
+    for (let c = 0; c < m; c++) {
+      const startIdx = junctionIndices[c];
+      const endIdx = junctionIndices[(c + 1) % m];
+      const rawChain: GridPoint[] = [];
+      let cur = startIdx;
+      let guard = 0;
+      while (guard++ <= rawLoop.length + 1) {
+        rawChain.push(rawLoop[cur]);
+        if (cur === endIdx && rawChain.length > 1) break;
+        cur = (cur + 1) % rawLoop.length;
+      }
+      if (rawChain.length < 2) continue;
+
+      const pStart = rawChain[0];
+      const pEnd = rawChain[rawChain.length - 1];
+      let forward = true;
+      if (pStart.x !== pEnd.x || pStart.y !== pEnd.y) {
+        forward = pStart.x < pEnd.x || (pStart.x === pEnd.x && pStart.y < pEnd.y);
+      } else if (rawChain.length >= 3) {
+        const p1 = rawChain[1];
+        const p2 = rawChain[rawChain.length - 2];
+        forward = p1.x < p2.x || (p1.x === p2.x && p1.y < p2.y);
+      }
+
+      const canonRaw = forward ? rawChain : [...rawChain].reverse();
+      const midPt = canonRaw[Math.floor(canonRaw.length / 2)];
+      const key = `${canonRaw[0].x},${canonRaw[0].y}|${canonRaw[1]?.x ?? 0},${canonRaw[1]?.y ?? 0}|${midPt.x},${midPt.y}|${canonRaw[canonRaw.length - 1].x},${canonRaw[canonRaw.length - 1].y}|${canonRaw.length}`;
+
+      let canonAnchors = sharedChainCache.get(key);
+      if (!canonAnchors) {
+        // Collapse interior collinear steps while keeping exact pinned junction endpoints
+        const collapsedChain: GridPoint[] = [canonRaw[0]];
+        for (let i = 1; i < canonRaw.length - 1; i++) {
+          const prev = collapsedChain[collapsedChain.length - 1];
+          const pt = canonRaw[i];
+          const next = canonRaw[i + 1];
+          const dx1 = pt.x - prev.x;
+          const dy1 = pt.y - prev.y;
+          const dx2 = next.x - pt.x;
+          const dy2 = next.y - pt.y;
+          if (dx1 * dy2 - dy1 * dx2 !== 0) {
+            collapsedChain.push(pt);
+          }
+        }
+        collapsedChain.push(canonRaw[canonRaw.length - 1]);
+
+        let minX = Infinity;
+        let maxX = -Infinity;
+        let minY = Infinity;
+        let maxY = -Infinity;
+        for (const pt of collapsedChain) {
+          if (pt.x < minX) minX = pt.x;
+          if (pt.x > maxX) maxX = pt.x;
+          if (pt.y < minY) minY = pt.y;
+          if (pt.y > maxY) maxY = pt.y;
+        }
+        const extentPx = Math.max(maxX - minX, maxY - minY);
+        const isSmallChain = extentPx < 24;
+        const relaxedChain =
+          options.preset === 'technicalDrawing' || collapsedChain.length <= 3
+            ? collapsedChain
+            : smoothCornerPreservingPolygon(
+                collapsedChain,
+                1,
+                options.corners,
+                isSmallChain ? 2 : 3,
+                true
+              );
+        const chainEps = isSmallChain ? Math.max(0.12, baseEpsPx * 0.65) : baseEpsPx;
+        const simplifiedChain = rdpOpenPoints(relaxedChain, chainEps);
+        canonAnchors = fitAnchorsWithCorners(
+          simplifiedChain,
+          options.corners,
+          options.snapCurvesToLines ?? true,
+          isSmallChain,
+          false
+        );
+        sharedChainCache.set(key, canonAnchors);
+      }
+
+      const oriented = forward ? canonAnchors : reverseOpenAnchorChain(canonAnchors);
+      if (oriented.length >= 2) {
+        chains.push(oriented);
+      }
+    }
+
+    if (chains.length === 0) return null;
+    const stitched: AnchorPoint[] = [];
+    for (let c = 0; c < chains.length; c++) {
+      const curChain = chains[c];
+      const prevChain = chains[(c - 1 + chains.length) % chains.length];
+      const incomingHandle = prevChain[prevChain.length - 1]?.handleIn;
+      stitched.push({
+        ...curChain[0],
+        smooth: false,
+        handleIn: incomingHandle,
+      });
+      for (let i = 1; i < curChain.length - 1; i++) {
+        stitched.push(curChain[i]);
+      }
+    }
+    if (stitched.length < 3) return null;
+    return {
+      ring: mapPixelAnchorsToTarget(stitched, targetBounds, scaleX, scaleY),
+      rawArea,
+    };
+  };
 
   const paths: VectorPath[] = [];
   const usedPalette = new Set<string>();
@@ -1312,7 +1777,7 @@ export function traceRasterBufferToPaths(
       }
     }
 
-    if (pixels.length < Math.max(1, options.noiseMinArea)) {
+    if (pixels.length < minArea) {
       continue;
     }
 
@@ -1326,43 +1791,12 @@ export function traceRasterBufferToPaths(
     const holeRings: AnchorPoint[][] = [];
 
     for (const rawLoop of rawLoops) {
-      const collapsed = collapseCollinearGrid(rawLoop);
-      let minX = Infinity;
-      let maxX = -Infinity;
-      let minY = Infinity;
-      let maxY = -Infinity;
-      for (const pt of collapsed) {
-        if (pt.x < minX) minX = pt.x;
-        if (pt.x > maxX) maxX = pt.x;
-        if (pt.y < minY) minY = pt.y;
-        if (pt.y > maxY) maxY = pt.y;
-      }
-      const loopExtentPx = Math.max(maxX - minX, maxY - minY);
-      const isSmallFeature = loopExtentPx < 30;
-      const relaxed =
-        options.preset === 'technicalDrawing'
-          ? collapsed
-          : smoothCornerPreservingPolygon(
-              collapsed,
-              1,
-              options.corners,
-              isSmallFeature ? 1 : 2
-            );
-      const loopEps = isSmallFeature ? Math.max(0.14, baseEpsPx * 0.65) : baseEpsPx;
-      const simplified = rdpClosedPoints(relaxed, loopEps);
-      if (simplified.length < 3) continue;
-      const area = signedAreaScreen(simplified);
-      const fittedPx = fitAnchorsWithCorners(
-        simplified,
-        options.corners,
-        options.snapCurvesToLines ?? true,
-        isSmallFeature
-      );
-      const fittedTarget = mapPixelAnchorsToTarget(fittedPx, targetBounds, scaleX, scaleY);
-      if (area >= 0) {
-        outers.push({ ring: fittedTarget, area: Math.abs(area) });
+      const fitted = fitClosedLoop(rawLoop);
+      if (!fitted) continue;
+      if (fitted.rawArea >= 0) {
+        outers.push({ ring: fitted.ring, area: Math.abs(fitted.rawArea) });
       } else {
-        holeRings.push(fittedTarget);
+        holeRings.push(fitted.ring);
       }
     }
 
