@@ -460,7 +460,11 @@ function objectToSvgElement(
       const pathStrokeOverlay = obj.showPathStroke
         ? `\n      <path d="${pointsToSvgPath(obj.pathPoints, Boolean(obj.pathClosed))}" fill="none" stroke="rgba(148,163,184,0.35)" stroke-width="1" stroke-dasharray="3 3" />`
         : '';
-      if (obj.pathFlip) {
+      if (
+        obj.pathFlip ||
+        (obj.pathAlign && obj.pathAlign !== 'baseline') ||
+        (obj.pathClosed && obj.textAlign === 'center')
+      ) {
         const { glyphs } = computePathTextGlyphPlacements(obj);
         const glyphTags = glyphs
           .map(

@@ -4238,20 +4238,107 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                     {primary.typeMode === 'onPath' && (
                       <div className="p-2 rounded bg-[#141518] border border-[#32353D] space-y-2">
                         <span className="block text-[10px] font-semibold text-[#93C5FD]">
-                          Pengaturan Type on Path
+                          Pengaturan Type on Path (Melingkar Presisi)
                         </span>
+                        {primary.pathClosed && (
+                          <div className="space-y-1">
+                            <span className="block text-[10px] text-[#9CA3AF]">
+                              Preset Melingkar Presisi
+                            </span>
+                            <div className="grid grid-cols-2 gap-1">
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  updateSelectedProp((o) =>
+                                    o.type === 'text'
+                                      ? {
+                                          ...o,
+                                          textAlign: 'center',
+                                          pathStartOffset: 0,
+                                          pathFlip: false,
+                                          pathAlign: 'baseline',
+                                          baselineShift: 0,
+                                        }
+                                      : o
+                                  )
+                                }
+                                className="px-2 py-1 rounded text-[10px] bg-[#1C1D21] hover:bg-[#2A2D35] border border-[#32353D] text-[#E5E7EB]"
+                              >
+                                Atas (12:00)
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  updateSelectedProp((o) =>
+                                    o.type === 'text'
+                                      ? {
+                                          ...o,
+                                          textAlign: 'center',
+                                          pathStartOffset: 50,
+                                          pathFlip: true,
+                                          pathAlign: 'ascender',
+                                          baselineShift: 0,
+                                        }
+                                      : o
+                                  )
+                                }
+                                className="px-2 py-1 rounded text-[10px] bg-[#1C1D21] hover:bg-[#2A2D35] border border-[#32353D] text-[#E5E7EB]"
+                              >
+                                Bawah Terbaca (6:00)
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  updateSelectedProp((o) =>
+                                    o.type === 'text'
+                                      ? {
+                                          ...o,
+                                          textAlign: 'center',
+                                          pathStartOffset: 75,
+                                          pathFlip: false,
+                                          pathAlign: 'center',
+                                        }
+                                      : o
+                                  )
+                                }
+                                className="px-2 py-1 rounded text-[10px] bg-[#1C1D21] hover:bg-[#2A2D35] border border-[#32353D] text-[#E5E7EB]"
+                              >
+                                Kiri (9:00)
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  updateSelectedProp((o) =>
+                                    o.type === 'text'
+                                      ? {
+                                          ...o,
+                                          textAlign: 'center',
+                                          pathStartOffset: 25,
+                                          pathFlip: false,
+                                          pathAlign: 'center',
+                                        }
+                                      : o
+                                  )
+                                }
+                                className="px-2 py-1 rounded text-[10px] bg-[#1C1D21] hover:bg-[#2A2D35] border border-[#32353D] text-[#E5E7EB]"
+                              >
+                                Kanan (3:00)
+                              </button>
+                            </div>
+                          </div>
+                        )}
                         <div>
                           <div className="flex justify-between text-[10px] text-[#9CA3AF] mb-0.5">
-                            <label htmlFor="prop-path-offset">Start Offset</label>
+                            <label htmlFor="prop-path-offset">Start Offset (Posisi Sudut)</label>
                             <span className="font-mono-num text-white">
-                              {Math.round(primary.pathStartOffset ?? 0)}%
+                              {Math.round(primary.pathStartOffset ?? 0)}% ({Math.round(((primary.pathStartOffset ?? 0) / 100) * 360)}°)
                             </span>
                           </div>
                           <input
                             id="prop-path-offset"
                             type="range"
                             min={0}
-                            max={90}
+                            max={100}
                             value={primary.pathStartOffset ?? 0}
                             onChange={(e) =>
                               updateSelectedProp((o) =>

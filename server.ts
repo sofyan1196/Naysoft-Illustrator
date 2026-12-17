@@ -15,6 +15,16 @@ import type {
   CollabServerMessage,
 } from './src/vector/collabSync.ts';
 import type { ArtboardItem, VectorLayer, VectorObject } from './src/vector/types.ts';
+import {
+  CURATED_CITITEX_WEB_PRODUCTS,
+  buildCititexAssetUrl,
+  isAllowedCititexAssetUrl,
+  mergeCititexCatalogWithSitemap,
+  normalizeCititexImageRequestUrl,
+  parseCititexSitemapXml,
+  type CititexWebProduct,
+  type CititexWebSideKey,
+} from './src/vector/cititexMockup.ts';
 
 interface CollabRoomState {
   roomId: string;
@@ -134,7 +144,7 @@ async function startServer(): Promise<void> {
       ok: true,
       service: 'NAYSOFT VECTA Collaboration Server',
       version: readAppVersion(),
-      build: '1200',
+      build: '1300',
       aiConfigured: Boolean((process.env.GEMINI_API_KEY || '').trim()),
       activeRooms: rooms.size,
       timestamp: Date.now(),
@@ -150,7 +160,7 @@ async function startServer(): Promise<void> {
       brand: 'NAYSOFT',
       developer: 'Sofyan Hadi',
       version,
-      build: '1200',
+      build: '1300',
       releaseTag: `v${version}`,
       timestamp: Date.now(),
     });
@@ -334,6 +344,194 @@ async function startServer(): Promise<void> {
     } catch (err) {
       const message = err instanceof Error ? err.message : 'Gagal menganalisis layer dengan AI.';
       res.status(500).json({ ok: false, error: message });
+    }
+  });
+
+  // Cititex live web catalog + SSRF-safe image proxy (bypasses browser CORS for clean <canvas> PNG export)
+  const CITITEX_CATALOG_TTL_MS = 15 * 60 * 1000;
+  let cititexCatalogCache: {
+    fetchedAt: number;
+    liveSynced: boolean;
+    products: CititexWebProduct[];
+  } | null = null;
+
+  app.get('/api/cititex/catalog', async (_req, res) => {
+    const now = Date.now();
+    if (cititexCatalogCache && now - cititexCatalogCache.fetchedAt < CITITEX_CATALOG_TTL_MS) {
+      res.json({
+        ok: true,
+        source: cititexCatalogCache.liveSynced ? 'live' : 'cached_fallback',
+        fetchedAt: cititexCatalogCache.fetchedAt,
+        products: cititexCatalogCache.products,
+      });
+      return;
+    }
+
+    try {
+      const upstream = await fetch('https://cititex.com/sitemap.xml', {
+        signal: AbortSignal.timeout(7000),
+        headers: { 'User-Agent': 'NAYSOFT-VECTA-MockupFetcher/1.0' },
+      });
+      if (!upstream.ok) {
+        throw new Error(`HTTP ${upstream.status}`);
+      }
+      const xml = await upstream.text();
+      const parsed = parseCititexSitemapXml(xml);
+      const products = mergeCititexCatalogWithSitemap(parsed);
+      cititexCatalogCache = { fetchedAt: now, liveSynced: parsed.length > 0, products };
+      res.json({
+        ok: true,
+        source: 'live',
+        fetchedAt: now,
+        sitemapProductCount: parsed.length,
+        products,
+      });
+    } catch (err) {
+      const fallback = CURATED_CITITEX_WEB_PRODUCTS;
+      cititexCatalogCache = { fetchedAt: now, liveSynced: false, products: fallback };
+      res.json({
+        ok: true,
+        source: 'cached_fallback',
+        fetchedAt: now,
+        warning: err instanceof Error ? err.message : 'Katalog web Cititex offline, memakai indeks tersimpan.',
+        products: fallback,
+      });
+    }
+  });
+
+  app.get('/api/cititex/product/:id/probe', async (req, res) => {
+    const productId = Math.round(Number(req.params.id));
+    if (!Number.isFinite(productId) || productId <= 0 || productId > 999999) {
+      res.status(400).json({ ok: false, error: 'ID produk Cititex tidak valid.' });
+      return;
+    }
+    const color = String(req.query.color || 'Black').trim().slice(0, 60);
+    if (!color) {
+      res.status(400).json({ ok: false, error: 'Warna produk tidak boleh kosong.' });
+      return;
+    }
+
+    const candidateSides: CititexWebSideKey[] = ['front', 'back', 'left', 'right', 'label'];
+    const checks = await Promise.all(
+      candidateSides.map(async (side) => {
+        const assetUrl = buildCititexAssetUrl(productId, color, side, 'master');
+        if (!isAllowedCititexAssetUrl(assetUrl)) return { side, ok: false, url: assetUrl };
+        try {
+          const headRes = await fetch(assetUrl, {
+            method: 'HEAD',
+            redirect: 'error',
+            signal: AbortSignal.timeout(4500),
+            headers: { 'User-Agent': 'NAYSOFT-VECTA-MockupFetcher/1.0' },
+          });
+          const ct = headRes.headers.get('content-type') || '';
+          return { side, ok: headRes.ok && ct.startsWith('image/'), url: assetUrl };
+        } catch {
+          return { side, ok: false, url: assetUrl };
+        }
+      })
+    );
+
+    const availableSides = checks.filter((c) => c.ok).map((c) => c.side);
+    const urls: Record<string, string> = {};
+    for (const c of checks) {
+      if (c.ok) urls[c.side] = c.url;
+    }
+
+    res.json({
+      ok: true,
+      productId,
+      color,
+      availableSides,
+      urls,
+    });
+  });
+
+  app.get('/api/cititex/image', async (req, res) => {
+    const rawUrl = typeof req.query.url === 'string' ? req.query.url : '';
+    const format = typeof req.query.format === 'string' ? req.query.format : 'json';
+
+    let targetUrl: string | null = null;
+    if (rawUrl) {
+      targetUrl = normalizeCititexImageRequestUrl(rawUrl);
+    } else if (req.query.productId) {
+      const pid = Math.round(Number(req.query.productId));
+      const color = String(req.query.color || 'Black').trim().slice(0, 60);
+      const rawSide = String(req.query.side || 'front').trim().toLowerCase();
+      const side: CititexWebSideKey =
+        rawSide === 'back' || rawSide === 'left' || rawSide === 'right' || rawSide === 'label'
+          ? rawSide
+          : 'front';
+      const variant = req.query.variant === 'thumb' ? 'thumb' : 'master';
+      if (Number.isFinite(pid) && pid > 0 && pid <= 999999 && color) {
+        const candidate = buildCititexAssetUrl(pid, color, side, variant);
+        if (isAllowedCititexAssetUrl(candidate)) targetUrl = candidate;
+      }
+    }
+
+    if (!targetUrl) {
+      res.status(400).json({
+        ok: false,
+        error: 'URL mockup Cititex tidak valid atau bukan domain resmi https://cititex.com.',
+      });
+      return;
+    }
+
+    try {
+      const upstream = await fetch(targetUrl, {
+        redirect: 'error',
+        signal: AbortSignal.timeout(10000),
+        headers: {
+          'User-Agent': 'NAYSOFT-VECTA-MockupFetcher/1.0',
+          Accept: 'image/webp,image/png,image/jpeg,image/*;q=0.8',
+        },
+      });
+
+      if (!upstream.ok) {
+        res.status(upstream.status === 404 ? 404 : 502).json({
+          ok: false,
+          error:
+            upstream.status === 404
+              ? 'Foto mockup untuk warna/sisi ini tidak tersedia di web Cititex.'
+              : `Cititex mengembalikan status HTTP ${upstream.status}.`,
+        });
+        return;
+      }
+
+      const contentType = (upstream.headers.get('content-type') || '').split(';')[0].trim().toLowerCase();
+      if (!contentType.startsWith('image/')) {
+        res.status(415).json({ ok: false, error: 'Respons dari server bukan file gambar yang valid.' });
+        return;
+      }
+
+      const arrayBuf = await upstream.arrayBuffer();
+      const maxBytes = 8 * 1024 * 1024;
+      if (arrayBuf.byteLength === 0 || arrayBuf.byteLength > maxBytes) {
+        res.status(413).json({ ok: false, error: 'Ukuran file mockup melebihi batas aman (8 MB).' });
+        return;
+      }
+
+      const buf = Buffer.from(arrayBuf);
+      if (format === 'raw') {
+        res.setHeader('Content-Type', contentType);
+        res.setHeader('Cache-Control', 'public, max-age=86400');
+        res.send(buf);
+        return;
+      }
+
+      const base64 = buf.toString('base64');
+      res.setHeader('Cache-Control', 'private, max-age=3600');
+      res.json({
+        ok: true,
+        sourceUrl: targetUrl,
+        mimeType: contentType,
+        bytes: buf.byteLength,
+        dataUrl: `data:${contentType};base64,${base64}`,
+      });
+    } catch (err) {
+      res.status(502).json({
+        ok: false,
+        error: err instanceof Error ? err.message : 'Gagal mengunduh gambar mockup dari Cititex.',
+      });
     }
   });
 

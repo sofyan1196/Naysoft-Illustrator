@@ -82,6 +82,11 @@ import {
 } from './components/PrintSignPluginModals';
 import { UpdateModal } from './components/UpdateModal';
 import { CititexMockupModal } from './components/CititexMockupModal';
+import {
+  CititexOrderSlot,
+  MockupTemplateItem,
+  buildEditableCanvasMockupObjects,
+} from './vector/cititexMockup';
 import { ShowcaseGalleryModal } from './components/ShowcaseGalleryModal';
 import { TutorialTour, hasCompletedTour, markTourCompleted } from './components/TutorialTour';
 import { AboutModal } from './components/AboutModal';
@@ -1105,7 +1110,7 @@ export default function App() {
   const artboardRef = useRef<Artboard>(doc.artboard);
   artboardRef.current = doc.artboard;
 
-  const fitArtboard = useCallback((ab?: Artboard) => {
+  const fitArtboard = useCallback((ab?: Artboard & { x?: number; y?: number }) => {
     const targetAb = ab ?? artboardRef.current;
     const isDesktop = window.innerWidth >= 1024;
     const toolRailW = window.innerWidth >= 640 ? 68 : 48;
@@ -1118,10 +1123,21 @@ export default function App() {
       1.0,
       Math.max(0.2, +Math.min(availW / targetAb.width, availH / targetAb.height).toFixed(2))
     );
-    const nextPanX = Math.round(rulerOffset + (availW + 56 - targetAb.width * nextZoom) / 2);
-    const nextPanY = Math.round(rulerOffset + (availH + 56 - targetAb.height * nextZoom) / 2);
+    const offsetX = ab?.x ?? 0;
+    const offsetY = ab?.y ?? 0;
+    const localPanX = Math.max(
+      28,
+      Math.round(rulerOffset + (availW + 56 - targetAb.width * nextZoom) / 2)
+    );
+    const localPanY = Math.max(
+      28,
+      Math.round(rulerOffset + (availH + 56 - targetAb.height * nextZoom) / 2)
+    );
     setZoom(nextZoom);
-    setPan({ x: Math.max(28, nextPanX), y: Math.max(28, nextPanY) });
+    setPan({
+      x: Math.round(localPanX - offsetX * nextZoom),
+      y: Math.round(localPanY - offsetY * nextZoom),
+    });
   }, []);
 
   useEffect(() => {
@@ -3120,6 +3136,103 @@ export default function App() {
       handleUpdateArtboards(remaining, nextActive, 'Hapus Artboard');
     },
     [docArtboards, activeArtboardId, handleUpdateArtboards]
+  );
+
+  const handleSendEditableMockupToCanvas = useCallback(
+    (payload: {
+      slots: CititexOrderSlot[];
+      templatesById: Record<string, MockupTemplateItem>;
+      includeProofCards: boolean;
+    }) => {
+      const { slots: orderSlots, templatesById, includeProofCards } = payload;
+      if (orderSlots.length === 0) return;
+
+      const sourceObjectsBySlotId: Record<string, VectorObject[]> = {};
+      for (const slot of orderSlots) {
+        const targetAb =
+          docArtboards.find((a) => a.id === slot.sourceArtboardId) ?? activeArtboardItem;
+        const useSelection = slot.sourceMode === 'selection' && slot.sourceObjectIds.length > 0;
+        const selectedSet = new Set(slot.sourceObjectIds);
+        const candidates = doc.objects.filter((o) => {
+          if (!o.visible || o.isClipMask) return false;
+          if (useSelection) return selectedSet.has(o.id);
+          const b = getObjectBounds(o);
+          return (
+            b.x + b.width >= targetAb.x - 1 &&
+            b.x <= targetAb.x + targetAb.width + 1 &&
+            b.y + b.height >= targetAb.y - 1 &&
+            b.y <= targetAb.y + targetAb.height + 1
+          );
+        });
+        sourceObjectsBySlotId[slot.id] =
+          candidates.length > 0
+            ? candidates
+            : doc.objects.filter((o) => o.visible && !o.isClipMask);
+      }
+
+      const rightMost = docArtboards.reduce((acc, ab) => Math.max(acc, ab.x + ab.width), 0);
+      const origin = { x: rightMost + 80, y: activeArtboardItem.y };
+
+      const built = buildEditableCanvasMockupObjects({
+        slots: orderSlots,
+        templatesById,
+        sourceObjectsBySlotId,
+        origin,
+        layerId: activeLayerId,
+        includeProofCards,
+      });
+
+      const newAb: ArtboardItem = {
+        id: uid('ab'),
+        name: `Mockup Jejer (${orderSlots.length} Sisi)`,
+        x: origin.x,
+        y: origin.y,
+        width: built.artboardWidth,
+        height: built.artboardHeight,
+        background: '#F3F4F6',
+      };
+
+      commitDocumentSnapshot(
+        {
+          objects: [...doc.objects, ...built.objects],
+          groups: [...(doc.groups ?? []), ...built.groups],
+          artboards: [...docArtboards, newAb],
+          activeArtboardId: newAb.id,
+          artboard: {
+            name: newAb.name,
+            width: newAb.width,
+            height: newAb.height,
+            background: newAb.background,
+          },
+        },
+        `Kirim Mockup Jejer (${orderSlots.length} Sisi)`
+      );
+
+      const firstGroupId = built.artworkGroupIds[0];
+      const firstGroupIds = firstGroupId
+        ? built.objects.filter((o) => o.groupId === firstGroupId).map((o) => o.id)
+        : [];
+      if (firstGroupIds.length > 0) {
+        setSelectedIds(firstGroupIds);
+      } else if (built.insertedIds[0]) {
+        setSelectedIds([built.insertedIds[0]]);
+      }
+      setIsolatedGroupId(null);
+      fitArtboard(newAb);
+      setCititexMockupOpen(false);
+      setNoticeBanner(
+        `Mockup jejer ${orderSlots.length} sisi dikirim ke "${newAb.name}" — bebas digeser, diskala, & diedit di kanvas.`
+      );
+    },
+    [
+      activeArtboardItem,
+      activeLayerId,
+      commitDocumentSnapshot,
+      doc.groups,
+      doc.objects,
+      docArtboards,
+      fitArtboard,
+    ]
   );
 
   const handleAddGuide = useCallback(
@@ -7961,6 +8074,7 @@ export default function App() {
         onInsertProofToArtboard={(dataUrl, _w, _h, name) => {
           placeImageFromUrl(dataUrl, `${name}.png`, 'embedded');
         }}
+        onSendEditableMockupToCanvas={handleSendEditableMockupToCanvas}
         onNotice={(msg) => setNoticeBanner(msg)}
       />
 

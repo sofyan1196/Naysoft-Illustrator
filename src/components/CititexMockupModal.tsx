@@ -5,13 +5,17 @@ import {
   Download,
   ExternalLink,
   FolderOpen,
+  Globe,
   ImagePlus,
   Layers,
+  Link2,
   Move,
   Plus,
   RefreshCw,
   RotateCcw,
   Save,
+  Search,
+  Send,
   Shirt,
   Sparkles,
   Trash2,
@@ -20,8 +24,13 @@ import {
 import {
   BUILTIN_MOCKUP_TEMPLATES,
   CITITEX_TYPE_PRESETS,
+  CITITEX_WEB_SIDE_OPTIONS,
+  CURATED_CITITEX_WEB_PRODUCTS,
   CititexOrderSlot,
   CititexProformaSpec,
+  CititexWebCategoryGroup,
+  CititexWebProduct,
+  CititexWebSideKey,
   MOCKUP_SIDE_GROUPS,
   MockupBlendMode,
   MockupPlacement,
@@ -30,23 +39,30 @@ import {
   PrintMethodType,
   ProofExportMode,
   QuickPlacementPreset,
+  buildCititexAssetUrl,
   buildCititexExportFilename,
   computeArtworkPlacementRect,
   computeArtworkPrintCm,
   computeCititexProofLayout,
+  computeMultiSideRowLayout,
   computeMultiSideSheetLayout,
   deleteLocalMockupFromDb,
   findRecommendedTemplateForSide,
+  fitAspectRect,
   formatCititexProformaSummary,
   formatMultiSideCititexSummary,
+  getCititexColorHex,
   getDefaultSideMeta,
   getMockupSideGroup,
   getPresetForMockupSide,
   getQuickPlacementPreset,
   inferMockupMetaFromFilename,
+  isLightGarmentColorName,
   loadCititexPrefs,
   loadLocalMockupsFromDb,
   loadSavedCalibrations,
+  mapCititexSideToMockupSide,
+  normalizeCititexImageRequestUrl,
   saveCititexPrefs,
   saveLocalMockupToDb,
   saveMockupCalibration,
@@ -62,6 +78,11 @@ interface CititexMockupModalProps {
   activeArtboard: ArtboardItem;
   selectedIds: string[];
   onInsertProofToArtboard?: (dataUrl: string, width: number, height: number, name: string) => void;
+  onSendEditableMockupToCanvas?: (payload: {
+    slots: CititexOrderSlot[];
+    templatesById: Record<string, MockupTemplateItem>;
+    includeProofCards: boolean;
+  }) => void;
   onNotice?: (msg: string) => void;
 }
 
@@ -221,15 +242,29 @@ export const CititexMockupModal: React.FC<CititexMockupModalProps> = ({
   activeArtboard,
   selectedIds,
   onInsertProofToArtboard,
+  onSendEditableMockupToCanvas,
   onNotice,
 }) => {
   const [localMockups, setLocalMockups] = useState<MockupTemplateItem[]>([]);
   const [calibrations, setCalibrations] = useState<Record<string, MockupPlacement>>(() =>
     loadSavedCalibrations()
   );
-  const [libraryFilter, setLibraryFilter] = useState<'all' | 'local' | 'builtin'>('all');
+  const [libraryFilter, setLibraryFilter] = useState<'all' | 'local' | 'web' | 'builtin'>('all');
+  const [webProducts, setWebProducts] = useState<CititexWebProduct[]>(CURATED_CITITEX_WEB_PRODUCTS);
+  const [webCatalogStatus, setWebCatalogStatus] = useState<'idle' | 'loading' | 'live' | 'fallback'>('idle');
+  const [webCategoryFilter, setWebCategoryFilter] = useState<'Semua' | CititexWebCategoryGroup>('Semua');
+  const [webSearchQuery, setWebSearchQuery] = useState<string>('');
+  const [selectedWebProductId, setSelectedWebProductId] = useState<number>(99);
+  const [selectedWebColor, setSelectedWebColor] = useState<string>('Black');
+  const [selectedWebSide, setSelectedWebSide] = useState<CititexWebSideKey>('front');
+  const [probedSidesByKey, setProbedSidesByKey] = useState<Record<string, CititexWebSideKey[]>>({});
+  const [isImportingWebMockup, setIsImportingWebMockup] = useState<boolean>(false);
+  const [customWebImageUrl, setCustomWebImageUrl] = useState<string>('');
+  const [showCustomUrlInput, setShowCustomUrlInput] = useState<boolean>(false);
+
   const [autoCropArtwork, setAutoCropArtwork] = useState<boolean>(true);
   const [combineSameTemplateSpots, setCombineSameTemplateSpots] = useState<boolean>(true);
+  const [includeProofInRow, setIncludeProofInRow] = useState<boolean>(true);
   const [exportMode, setExportMode] = useState<ProofExportMode>('cititex_pair');
   const [quickAddSide, setQuickAddSide] = useState<MockupSide>('Dada Kiri');
 
@@ -366,6 +401,93 @@ export const CititexMockupModal: React.FC<CititexMockupModalProps> = ({
     };
   }, [isOpen]);
 
+  const hasFetchedWebCatalogRef = useRef<boolean>(false);
+
+  // Fetch live Cititex product catalog when opening Web Cititex tab
+  useEffect(() => {
+    if (!isOpen || libraryFilter !== 'web' || hasFetchedWebCatalogRef.current) {
+      return;
+    }
+    hasFetchedWebCatalogRef.current = true;
+    let cancelled = false;
+    setWebCatalogStatus('loading');
+    fetch('/api/cititex/catalog')
+      .then((res) => res.json())
+      .then((data: { ok?: boolean; source?: string; products?: CititexWebProduct[] }) => {
+        if (cancelled) return;
+        if (data?.ok && Array.isArray(data.products) && data.products.length > 0) {
+          setWebProducts(data.products);
+          setWebCatalogStatus(data.source === 'live' ? 'live' : 'fallback');
+        } else {
+          setWebCatalogStatus('fallback');
+        }
+      })
+      .catch(() => {
+        if (!cancelled) setWebCatalogStatus('fallback');
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [isOpen, libraryFilter]);
+
+  const filteredWebProducts = useMemo(() => {
+    const q = webSearchQuery.trim().toLowerCase();
+    return webProducts.filter((prod) => {
+      if (webCategoryFilter !== 'Semua' && prod.category !== webCategoryFilter) return false;
+      if (!q) return true;
+      return (
+        prod.name.toLowerCase().includes(q) ||
+        prod.shortCode.toLowerCase().includes(q) ||
+        prod.specBadge.toLowerCase().includes(q) ||
+        prod.category.toLowerCase().includes(q)
+      );
+    });
+  }, [webCategoryFilter, webProducts, webSearchQuery]);
+
+  const selectedWebProduct = useMemo(
+    () =>
+      webProducts.find((p) => p.id === selectedWebProductId) ??
+      filteredWebProducts[0] ??
+      webProducts[0] ??
+      CURATED_CITITEX_WEB_PRODUCTS[0],
+    [filteredWebProducts, selectedWebProductId, webProducts]
+  );
+
+  // Sync selected color when switching web product
+  useEffect(() => {
+    if (!selectedWebProduct) return;
+    if (!selectedWebProduct.colors.includes(selectedWebColor)) {
+      setSelectedWebColor(selectedWebProduct.colors[0] || 'Black');
+    }
+    if (!selectedWebProduct.sides.includes(selectedWebSide)) {
+      setSelectedWebSide(selectedWebProduct.sides[0] || 'front');
+    }
+  }, [selectedWebColor, selectedWebProduct, selectedWebSide]);
+
+  // Probe available sides (front/back/left/right/label) for selected web product + color
+  const activeWebProbeKey = `${selectedWebProduct.id}:${selectedWebColor}`;
+  useEffect(() => {
+    if (!isOpen || libraryFilter !== 'web' || probedSidesByKey[activeWebProbeKey]) return;
+    let cancelled = false;
+    fetch(
+      `/api/cititex/product/${selectedWebProduct.id}/probe?color=${encodeURIComponent(selectedWebColor)}`
+    )
+      .then((res) => res.json())
+      .then((data: { ok?: boolean; availableSides?: CititexWebSideKey[] }) => {
+        if (cancelled) return;
+        if (data?.ok && Array.isArray(data.availableSides) && data.availableSides.length > 0) {
+          setProbedSidesByKey((prev) => ({
+            ...prev,
+            [activeWebProbeKey]: data.availableSides!,
+          }));
+        }
+      })
+      .catch(() => undefined);
+    return () => {
+      cancelled = true;
+    };
+  }, [activeWebProbeKey, isOpen, libraryFilter, probedSidesByKey, selectedWebColor, selectedWebProduct.id]);
+
   // Persist Cititex prefs from active slot
   useEffect(() => {
     if (!activeSlot) return;
@@ -381,8 +503,9 @@ export const CititexMockupModal: React.FC<CititexMockupModalProps> = ({
   );
 
   const visibleTemplates = useMemo(() => {
-    if (libraryFilter === 'local') return localMockups;
+    if (libraryFilter === 'local') return localMockups.filter((m) => m.source === 'local');
     if (libraryFilter === 'builtin') return BUILTIN_MOCKUP_TEMPLATES;
+    if (libraryFilter === 'web') return localMockups.filter((m) => m.source === 'web');
     return allTemplates;
   }, [allTemplates, libraryFilter, localMockups]);
 
@@ -436,11 +559,44 @@ export const CititexMockupModal: React.FC<CititexMockupModalProps> = ({
     [activeSlot.spec.side, calibrations, updateActiveSlot]
   );
 
+  const resolveTemplateAndPresetForSide = useCallback(
+    (templates: MockupTemplateItem[], targetSide: MockupSide, preferredTpl?: MockupTemplateItem) => {
+      const sameProdColor = preferredTpl?.cititexProductId
+        ? templates.find(
+            (t) =>
+              t.cititexProductId === preferredTpl.cititexProductId &&
+              t.garmentColor === preferredTpl.garmentColor &&
+              t.side === targetSide
+          )
+        : undefined;
+      const sameColorExact = preferredTpl
+        ? templates.find((t) => t.garmentColor === preferredTpl.garmentColor && t.side === targetSide)
+        : undefined;
+      const matchedTpl =
+        sameProdColor ??
+        sameColorExact ??
+        findRecommendedTemplateForSide(templates, targetSide, preferredTpl);
+
+      const isCloseupSleeveTpl =
+        (targetSide === 'Lengan Kiri' || targetSide === 'Lengan Kanan') &&
+        (matchedTpl.side === 'Lengan Kiri' || matchedTpl.side === 'Lengan Kanan');
+      const presetId: QuickPlacementPreset = isCloseupSleeveTpl
+        ? 'sleeve_center'
+        : getPresetForMockupSide(targetSide);
+
+      return { matchedTpl, presetId };
+    },
+    []
+  );
+
   // Change Side inside Data Proforma Cititex + auto-move artwork to matching anatomical zone & garment template
   const handleChangeSide = (nextSide: MockupSide) => {
     const sideMeta = getDefaultSideMeta(nextSide);
-    const matchedTpl = findRecommendedTemplateForSide(allTemplates, nextSide, activeTemplate);
-    const presetId = getPresetForMockupSide(nextSide);
+    const { matchedTpl, presetId } = resolveTemplateAndPresetForSide(
+      allTemplates,
+      nextSide,
+      activeTemplate
+    );
     const typePreset = CITITEX_TYPE_PRESETS.find((p) => p.type === sideMeta.defaultType) ?? CITITEX_TYPE_PRESETS[0];
     const dims = computeArtworkPrintCm(
       activeArtworkBundle.width,
@@ -491,8 +647,11 @@ export const CititexMockupModal: React.FC<CititexMockupModalProps> = ({
   // Add a new Print Side Slot (Multi-Side Order!)
   const handleAddSideSlot = (targetSide: MockupSide) => {
     const sideMeta = getDefaultSideMeta(targetSide);
-    const matchedTpl = findRecommendedTemplateForSide(allTemplates, targetSide, activeTemplate);
-    const presetId = getPresetForMockupSide(targetSide);
+    const { matchedTpl, presetId } = resolveTemplateAndPresetForSide(
+      allTemplates,
+      targetSide,
+      activeTemplate
+    );
     const typePreset =
       CITITEX_TYPE_PRESETS.find((p) => p.type === sideMeta.defaultType) ?? CITITEX_TYPE_PRESETS[0];
     const dims = computeArtworkPrintCm(
@@ -526,6 +685,61 @@ export const CititexMockupModal: React.FC<CititexMockupModalProps> = ({
     setActiveSlotId(newSlot.id);
     setStatusFeedback(`Sisi "${targetSide}" ditambahkan ke daftar order (${slots.length + 1} sisi).`);
   };
+
+  // 1-Click 4-Side Row Lineup preset (Depan, Belakang, Lengan Kiri, Lengan Kanan)
+  const handleSetupFourSideRow = useCallback(
+    (overrideTemplates?: MockupTemplateItem[], preferredTemplate?: MockupTemplateItem) => {
+      const pool = overrideTemplates ?? allTemplates;
+      const baseTpl = preferredTemplate ?? activeTemplate;
+      const lineupSides: MockupSide[] = ['Depan', 'Belakang', 'Lengan Kiri', 'Lengan Kanan'];
+      const newSlots: CititexOrderSlot[] = lineupSides.map((side, idx) => {
+        const sideMeta = getDefaultSideMeta(side);
+        const { matchedTpl, presetId } = resolveTemplateAndPresetForSide(pool, side, baseTpl);
+        const typePreset =
+          CITITEX_TYPE_PRESETS.find((p) => p.type === sideMeta.defaultType) ?? CITITEX_TYPE_PRESETS[0];
+        const dims = computeArtworkPrintCm(
+          activeArtworkBundle.width,
+          activeArtworkBundle.height,
+          typePreset.maxWidthCm,
+          typePreset.maxHeightCm
+        );
+        const ab = artboardsList[idx % artboardsList.length] ?? activeArtboard;
+        return {
+          id: `slot_${uid()}`,
+          templateId: matchedTpl.id,
+          placement: getQuickPlacementPreset(presetId, matchedTpl.defaultPlacement.blendMode),
+          spec: {
+            ...activeSlot.spec,
+            side,
+            type: sideMeta.defaultType,
+            lebarCm: dims.lebarCm,
+            panjangCm: dims.panjangCm,
+            note: sideMeta.defaultNote,
+            includeSpecStrip: true,
+          },
+          sourceMode: selectedIds.length > 0 ? 'selection' : 'artboard',
+          sourceObjectIds: [...selectedIds],
+          sourceArtboardId: ab.id,
+        };
+      });
+
+      setSlots(newSlots);
+      setActiveSlotId(newSlots[0].id);
+      setExportMode('row_lineup');
+      setStatusFeedback('Set 4 Sisi Jejer (Depan · Belakang · Lengan Kiri · Lengan Kanan) siap!');
+    },
+    [
+      activeArtboard,
+      activeArtworkBundle.height,
+      activeArtworkBundle.width,
+      activeSlot.spec,
+      activeTemplate,
+      allTemplates,
+      artboardsList,
+      resolveTemplateAndPresetForSide,
+      selectedIds,
+    ]
+  );
 
   const handleRemoveSlot = (slotId: string) => {
     setSlots((prev) => {
@@ -661,6 +875,167 @@ export const CititexMockupModal: React.FC<CititexMockupModalProps> = ({
     });
   };
 
+  // Import a mockup asset from cititex.com via our SSRF-safe server proxy -> Base64 -> IndexedDB
+  const importWebMockupAsset = useCallback(
+    async (opts: {
+      product?: CititexWebProduct;
+      color?: string;
+      sideKey?: CititexWebSideKey;
+      directUrl?: string;
+      applyImmediately?: boolean;
+    }): Promise<MockupTemplateItem | null> => {
+      const { product, color = 'Black', sideKey = 'front', directUrl, applyImmediately = true } = opts;
+      const targetUrl = directUrl
+        ? normalizeCititexImageRequestUrl(directUrl)
+        : product
+        ? buildCititexAssetUrl(product.id, color, sideKey, 'master')
+        : null;
+
+      if (!targetUrl) {
+        setStatusFeedback('URL mockup tidak valid (harus URL gambar resmi https://cititex.com).');
+        return null;
+      }
+
+      // Reuse already-cached web mockup if identical URL exists in IndexedDB
+      const existingCached = localMockups.find((m) => m.sourceUrl === targetUrl);
+      if (existingCached) {
+        if (applyImmediately) {
+          updateActiveSlot((slot) => ({
+            ...slot,
+            templateId: existingCached.id,
+            placement: calibrations[existingCached.id] ?? existingCached.defaultPlacement,
+            spec: {
+              ...slot.spec,
+              productName: product ? `${product.shortCode} ${color}` : slot.spec.productName,
+            },
+          }));
+        }
+        setStatusFeedback(`Mockup "${existingCached.name}" dimuat dari cache offline.`);
+        return existingCached;
+      }
+
+      const res = await fetch(`/api/cititex/image?url=${encodeURIComponent(targetUrl)}`);
+      const payload = (await res.json()) as {
+        ok?: boolean;
+        dataUrl?: string;
+        sourceUrl?: string;
+        error?: string;
+      };
+      if (!res.ok || !payload.ok || !payload.dataUrl) {
+        setStatusFeedback(payload.error || 'Gagal mengambil gambar mockup dari web Cititex.');
+        return null;
+      }
+
+      const img = await loadHtmlImage(payload.dataUrl);
+      const mappedSide: MockupSide = directUrl
+        ? inferMockupMetaFromFilename(targetUrl.split('/').pop() || 'web-mockup.jpg').side
+        : mapCititexSideToMockupSide(sideKey);
+      const inferredMeta = inferMockupMetaFromFilename(targetUrl.split('/').pop() || '');
+      const finalColor = product ? color : inferredMeta.garmentColor;
+      const isLight = isLightGarmentColorName(finalColor);
+      const sideLabel =
+        CITITEX_WEB_SIDE_OPTIONS.find((o) => o.key === sideKey)?.label ?? mappedSide;
+      const cleanName = product
+        ? `${product.shortCode} ${finalColor} (${sideLabel})`
+        : `${inferredMeta.cleanName} (Web)`;
+
+      const newTemplate: MockupTemplateItem = {
+        id: `web_${uid()}`,
+        name: cleanName,
+        side: mappedSide,
+        garmentColor: finalColor,
+        imageDataUrl: payload.dataUrl,
+        naturalWidth: img.naturalWidth || 1000,
+        naturalHeight: img.naturalHeight || 1200,
+        source: 'web',
+        sourceUrl: targetUrl,
+        cititexProductId: product?.id,
+        defaultPlacement: getQuickPlacementPreset(
+          getPresetForMockupSide(mappedSide),
+          isLight ? 'multiply' : 'source-over'
+        ),
+        createdAt: Date.now(),
+      };
+
+      await saveLocalMockupToDb(newTemplate);
+      setLocalMockups((prev) => [newTemplate, ...prev]);
+
+      if (applyImmediately) {
+        const slotPreset = getPresetForMockupSide(activeSlot.spec.side);
+        const sideMatches =
+          getMockupSideGroup(mappedSide) === getMockupSideGroup(activeSlot.spec.side);
+        const nextPlacement = getQuickPlacementPreset(
+          sideMatches ? slotPreset : getPresetForMockupSide(mappedSide),
+          newTemplate.defaultPlacement.blendMode
+        );
+        updateActiveSlot((slot) => ({
+          ...slot,
+          templateId: newTemplate.id,
+          placement: nextPlacement,
+          spec: {
+            ...slot.spec,
+            productName: product ? `${product.shortCode} ${finalColor}` : slot.spec.productName,
+          },
+        }));
+      }
+
+      setStatusFeedback(`Mockup web "${cleanName}" berhasil diimpor & tersimpan offline.`);
+      return newTemplate;
+    },
+    [activeSlot.spec.side, calibrations, localMockups, updateActiveSlot]
+  );
+
+  const handleImportSelectedWebMockup = async (
+    sidesToImport: CititexWebSideKey[],
+    autoSetupRow = false
+  ) => {
+    if (!selectedWebProduct) return;
+    setIsImportingWebMockup(true);
+    try {
+      const importedTemplates: MockupTemplateItem[] = [];
+      for (let i = 0; i < sidesToImport.length; i++) {
+        const sideKey = sidesToImport[i];
+        const tpl = await importWebMockupAsset({
+          product: selectedWebProduct,
+          color: selectedWebColor,
+          sideKey,
+          applyImmediately: !autoSetupRow && i === 0,
+        });
+        if (tpl) importedTemplates.push(tpl);
+      }
+      if (autoSetupRow && importedTemplates.length > 0) {
+        const mergedMap = new Map<string, MockupTemplateItem>();
+        for (const t of [...importedTemplates, ...allTemplates]) mergedMap.set(t.id, t);
+        handleSetupFourSideRow(Array.from(mergedMap.values()), importedTemplates[0]);
+      } else if (importedTemplates.length > 1) {
+        setStatusFeedback(
+          `${importedTemplates.length} sisi (${selectedWebProduct.shortCode} ${selectedWebColor}) berhasil diimpor ke pustaka!`
+        );
+      }
+    } catch {
+      setStatusFeedback('Terjadi gangguan saat mengunduh mockup dari web Cititex.');
+    } finally {
+      setIsImportingWebMockup(false);
+    }
+  };
+
+  const handleImportCustomWebUrl = async () => {
+    if (!customWebImageUrl.trim()) return;
+    setIsImportingWebMockup(true);
+    try {
+      const tpl = await importWebMockupAsset({
+        directUrl: customWebImageUrl,
+        applyImmediately: true,
+      });
+      if (tpl) {
+        setCustomWebImageUrl('');
+        setShowCustomUrlInput(false);
+      }
+    } finally {
+      setIsImportingWebMockup(false);
+    }
+  };
+
   // Renders a single slot card (`cititex_pair`, `mockup_only`, `artwork_dark`, `dtf_transparent`)
   const renderSlotToCanvas = useCallback(
     async (
@@ -668,7 +1043,7 @@ export const CititexMockupModal: React.FC<CititexMockupModalProps> = ({
       slot: CititexOrderSlot,
       outWidth: number,
       outHeight: number,
-      mode: Exclude<ProofExportMode, 'multi_sheet'>,
+      mode: Exclude<ProofExportMode, 'multi_sheet' | 'row_lineup'>,
       includeSiblingSpots: boolean
     ) => {
       const tpl =
@@ -828,7 +1203,7 @@ export const CititexMockupModal: React.FC<CititexMockupModalProps> = ({
     [activeArtworkBundle, allTemplates, slotArtworkMap, slots]
   );
 
-  // Renders either active slot or unified Multi-Side Approval Sheet (`multi_sheet`)
+  // Renders either active slot, Jejer 1 Baris (`row_lineup`), or Multi-Side Approval Sheet (`multi_sheet`)
   const renderCompositeToCanvas = useCallback(
     async (
       targetCanvas: HTMLCanvasElement,
@@ -836,6 +1211,163 @@ export const CititexMockupModal: React.FC<CititexMockupModalProps> = ({
       outHeight: number,
       mode: ProofExportMode
     ) => {
+      if (mode === 'row_lineup') {
+        const rowLayout = computeMultiSideRowLayout(
+          slots.length,
+          Math.max(1200, Math.min(3200, slots.length * 420 + 120)),
+          includeProofInRow
+        );
+        targetCanvas.width = rowLayout.canvasWidth;
+        targetCanvas.height = rowLayout.canvasHeight;
+        const ctx = targetCanvas.getContext('2d');
+        if (!ctx) return;
+
+        ctx.fillStyle = '#25272D';
+        ctx.fillRect(0, 0, rowLayout.canvasWidth, rowLayout.canvasHeight);
+
+        const hr = rowLayout.headerRect;
+        ctx.save();
+        drawRoundedRectPath(ctx, hr.x, hr.y, hr.width, hr.height, Math.round(hr.height * 0.25));
+        ctx.fillStyle = '#181A20';
+        ctx.fill();
+
+        const headerPad = Math.round(hr.height * 0.35);
+        const badgeText = activeSlot.spec.customerOwnGarment
+          ? 'BAWA KAOS/BAHAN SENDIRI (CMT)'
+          : activeSlot.spec.productName.trim() || `BARIS JEJER · ${slots.length} SISI`;
+        ctx.font = `700 ${Math.round(hr.height * 0.28)}px Inter, Arial, sans-serif`;
+        const measuredBadgeW = Math.min(
+          hr.width * 0.44,
+          ctx.measureText(badgeText).width + headerPad * 1.4
+        );
+        const badgeH = Math.round(hr.height * 0.56);
+        const badgeX = hr.x + hr.width - headerPad - measuredBadgeW;
+        const badgeY = hr.y + (hr.height - badgeH) / 2;
+
+        drawRoundedRectPath(ctx, badgeX, badgeY, measuredBadgeW, badgeH, Math.round(badgeH * 0.35));
+        ctx.fillStyle = activeSlot.spec.customerOwnGarment ? '#FF9A00' : '#2680EB';
+        ctx.fill();
+        ctx.fillStyle = activeSlot.spec.customerOwnGarment ? '#111827' : '#FFFFFF';
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText(badgeText, badgeX + measuredBadgeW / 2, badgeY + badgeH / 2, measuredBadgeW - 16);
+
+        ctx.textAlign = 'left';
+        ctx.fillStyle = '#FFFFFF';
+        ctx.font = `700 ${Math.round(hr.height * 0.32)}px Inter, Arial, sans-serif`;
+        const garmentSub =
+          activeSlot.spec.customerOwnGarment && activeSlot.spec.garmentNote?.trim()
+            ? `  ·  ${activeSlot.spec.garmentNote.trim()}`
+            : '';
+        const headerTitle = `${doc.title || 'Order Sablon'}  ·  Jejer ${slots.length} Sisi (Mockup + Proof)${garmentSub}`;
+        ctx.fillText(
+          headerTitle,
+          hr.x + headerPad,
+          hr.y + hr.height / 2,
+          Math.max(120, badgeX - hr.x - headerPad * 2)
+        );
+        ctx.restore();
+
+        for (let i = 0; i < slots.length; i++) {
+          const slot = slots[i];
+          const colRects = rowLayout.columnsRects[i];
+          if (!colRects) continue;
+
+          const isSelectedCol = slot.id === activeSlot.id;
+          drawRoundedRectPath(
+            ctx,
+            colRects.columnRect.x,
+            colRects.columnRect.y,
+            colRects.columnRect.width,
+            colRects.columnRect.height,
+            14
+          );
+          ctx.fillStyle = '#1C1E24';
+          ctx.fill();
+          if (isSelectedCol) {
+            ctx.save();
+            ctx.strokeStyle = '#FF9A00';
+            ctx.lineWidth = 2.5;
+            ctx.stroke();
+            ctx.restore();
+          }
+
+          const cr = colRects.captionRect;
+          ctx.save();
+          drawRoundedRectPath(ctx, cr.x, cr.y, cr.width, cr.height, 8);
+          ctx.fillStyle = '#121318';
+          ctx.fill();
+          ctx.fillStyle = isSelectedCol ? '#FF9A00' : '#E5E7EB';
+          ctx.font = `700 ${Math.max(11, Math.round(cr.height * 0.27))}px Inter, Arial, sans-serif`;
+          ctx.textBaseline = 'middle';
+          const labelStr = `#${i + 1} ${slot.spec.side.toUpperCase()}  ·  ${slot.spec.lebarCm}×${slot.spec.panjangCm} cm`;
+          ctx.fillText(labelStr, cr.x + 12, cr.y + cr.height / 2, cr.width - 24);
+          ctx.restore();
+
+          const tpl =
+            allTemplates.find((t) => t.id === slot.templateId) ??
+            allTemplates[0] ??
+            BUILTIN_MOCKUP_TEMPLATES[0];
+          const bundle = slotArtworkMap.get(slot.id) ?? activeArtworkBundle;
+          const [mockImg, activeArtImg] = await Promise.all([
+            loadHtmlImage(tpl.imageDataUrl),
+            loadHtmlImage(bundle.svgDataUrl),
+          ]);
+          const mockAspect =
+            (mockImg.naturalWidth || tpl.naturalWidth || 800) /
+            Math.max(1, mockImg.naturalHeight || tpl.naturalHeight || 960);
+
+          drawRoundedRectPath(
+            ctx,
+            colRects.mockupCardRect.x,
+            colRects.mockupCardRect.y,
+            colRects.mockupCardRect.width,
+            colRects.mockupCardRect.height,
+            10
+          );
+          ctx.fillStyle = '#E6E8ED';
+          ctx.fill();
+
+          const mockDrawRect = fitAspectRect(colRects.mockupImageZoneRect, mockAspect);
+          ctx.save();
+          drawRoundedRectPath(
+            ctx,
+            colRects.mockupCardRect.x,
+            colRects.mockupCardRect.y,
+            colRects.mockupCardRect.width,
+            colRects.mockupCardRect.height,
+            10
+          );
+          ctx.clip();
+          ctx.drawImage(mockImg, mockDrawRect.x, mockDrawRect.y, mockDrawRect.width, mockDrawRect.height);
+          drawPlacedArtwork(ctx, activeArtImg, mockDrawRect, bundle.aspect, slot.placement, true);
+          ctx.restore();
+
+          if (colRects.proofCardRect && colRects.proofArtworkZoneRect) {
+            const pr = colRects.proofCardRect;
+            drawRoundedRectPath(ctx, pr.x, pr.y, pr.width, pr.height, 10);
+            ctx.fillStyle = slot.spec.proofBgHex || '#5E5E5E';
+            ctx.fill();
+
+            const artDrawRect = fitAspectRect(colRects.proofArtworkZoneRect, bundle.aspect);
+            ctx.drawImage(activeArtImg, artDrawRect.x, artDrawRect.y, artDrawRect.width, artDrawRect.height);
+
+            ctx.save();
+            ctx.fillStyle = 'rgba(255, 255, 255, 0.78)';
+            ctx.font = `600 ${Math.max(10, Math.round(pr.height * 0.068))}px Inter, Arial, sans-serif`;
+            ctx.textBaseline = 'bottom';
+            ctx.fillText(
+              `${slot.spec.type} · ${slot.spec.note || slot.spec.side}`,
+              pr.x + 12,
+              pr.y + pr.height - 8,
+              pr.width - 24
+            );
+            ctx.restore();
+          }
+        }
+        return;
+      }
+
       if (mode !== 'multi_sheet') {
         await renderSlotToCanvas(targetCanvas, activeSlot, outWidth, outHeight, mode, combineSameTemplateSpots);
         return;
@@ -932,7 +1464,17 @@ export const CititexMockupModal: React.FC<CititexMockupModalProps> = ({
         ctx.restore();
       }
     },
-    [activeSlot, combineSameTemplateSpots, doc.title, renderSlotToCanvas, slots]
+    [
+      activeArtworkBundle,
+      activeSlot,
+      allTemplates,
+      combineSameTemplateSpots,
+      doc.title,
+      includeProofInRow,
+      renderSlotToCanvas,
+      slotArtworkMap,
+      slots,
+    ]
   );
 
   // Re-render live preview canvas
@@ -1001,7 +1543,8 @@ export const CititexMockupModal: React.FC<CititexMockupModalProps> = ({
   const handleDownloadAllSlots = async () => {
     setIsExporting(true);
     try {
-      const targetMode = exportMode === 'multi_sheet' ? 'cititex_pair' : exportMode;
+      const targetMode =
+        exportMode === 'multi_sheet' || exportMode === 'row_lineup' ? 'cititex_pair' : exportMode;
       for (let i = 0; i < slots.length; i++) {
         const slot = slots[i];
         const offscreen = document.createElement('canvas');
@@ -1050,7 +1593,7 @@ export const CititexMockupModal: React.FC<CititexMockupModalProps> = ({
     setStatusFeedback(`Posisi cetak tersimpan untuk "${activeTemplate.name}".`);
   };
 
-  // Interactive drag positioning directly over the left garment card in preview
+  // Interactive drag positioning directly over the left garment card (or any column in row_lineup!)
   const handleCanvasPointerDown = (e: React.PointerEvent<HTMLCanvasElement>) => {
     if (exportMode === 'dtf_transparent' || exportMode === 'artwork_dark' || exportMode === 'multi_sheet') {
       return;
@@ -1058,6 +1601,38 @@ export const CititexMockupModal: React.FC<CititexMockupModalProps> = ({
     const canvas = previewCanvasRef.current;
     if (!canvas) return;
     const rect = canvas.getBoundingClientRect();
+
+    if (exportMode === 'row_lineup') {
+      const scaleX = canvas.width / Math.max(1, rect.width);
+      const scaleY = canvas.height / Math.max(1, rect.height);
+      const canvasX = (e.clientX - rect.left) * scaleX;
+      const canvasY = (e.clientY - rect.top) * scaleY;
+      const rowLayout = computeMultiSideRowLayout(slots.length, canvas.width, includeProofInRow);
+
+      for (let i = 0; i < slots.length; i++) {
+        const colRects = rowLayout.columnsRects[i];
+        const targetSlot = slots[i];
+        if (!colRects || !targetSlot) continue;
+        const c = colRects.columnRect;
+        if (canvasX >= c.x && canvasX <= c.x + c.width && canvasY >= c.y && canvasY <= c.y + c.height) {
+          setActiveSlotId(targetSlot.id);
+          const m = colRects.mockupCardRect;
+          if (canvasX >= m.x && canvasX <= m.x + m.width && canvasY >= m.y && canvasY <= m.y + m.height) {
+            setDragState({
+              startX: e.clientX,
+              startY: e.clientY,
+              origCx: targetSlot.placement.centerX,
+              origCy: targetSlot.placement.centerY,
+              rectW: colRects.mockupImageZoneRect.width / scaleX,
+              rectH: colRects.mockupImageZoneRect.height / scaleY,
+            });
+          }
+          break;
+        }
+      }
+      return;
+    }
+
     const relX = (e.clientX - rect.left) / Math.max(1, rect.width);
     if (exportMode === 'cititex_pair' && relX > 0.48) return;
     setDragState({
@@ -1083,6 +1658,19 @@ export const CititexMockupModal: React.FC<CititexMockupModalProps> = ({
 
   const handleCanvasPointerUp = () => {
     setDragState(null);
+  };
+
+  const handleSendToEditableCanvas = () => {
+    if (!onSendEditableMockupToCanvas) return;
+    const templatesById: Record<string, MockupTemplateItem> = {};
+    for (const t of allTemplates) {
+      templatesById[t.id] = t;
+    }
+    onSendEditableMockupToCanvas({
+      slots,
+      templatesById,
+      includeProofCards: includeProofInRow,
+    });
   };
 
   const handleOpenCititex = () => {
@@ -1224,7 +1812,7 @@ export const CititexMockupModal: React.FC<CititexMockupModalProps> = ({
             })}
           </div>
 
-          <div className="flex items-center gap-1.5">
+          <div className="flex items-center gap-1.5 flex-wrap">
             <select
               aria-label="Pilih sisi tambahan"
               value={quickAddSide}
@@ -1248,19 +1836,29 @@ export const CititexMockupModal: React.FC<CititexMockupModalProps> = ({
             >
               <Plus className="w-3.5 h-3.5" /> Tambah Sisi
             </button>
+            <button
+              type="button"
+              onClick={() => handleSetupFourSideRow()}
+              title="Buat otomatis 4 sisi berjejer: Depan, Belakang, Lengan Kiri, Lengan Kanan"
+              className="px-2.5 py-1 rounded bg-[#FF9A00]/20 hover:bg-[#FF9A00]/30 border border-[#FF9A00]/50 text-[11px] font-semibold text-[#FFD080] flex items-center gap-1 shrink-0"
+            >
+              <Sparkles className="w-3 h-3 text-[#FF9A00]" /> + Set 4 Sisi (Jejer)
+            </button>
           </div>
         </div>
 
         {/* Body 3-Column Studio */}
-        <div className="flex-1 min-h-0 grid grid-cols-1 lg:grid-cols-[250px_1fr_324px] overflow-hidden">
-          {/* LEFT: Local Mockup Library */}
+        <div className="flex-1 min-h-0 grid grid-cols-1 lg:grid-cols-[288px_1fr_320px] overflow-hidden">
+          {/* LEFT: Mockup Library (Local + Web Cititex + Built-in) */}
           <div className="border-b lg:border-b-0 lg:border-r border-[#2E3139] bg-[#16171B] flex flex-col min-h-0">
             <div className="p-3 border-b border-[#2A2D34] space-y-2 shrink-0">
               <div className="flex items-center justify-between">
                 <span className="text-[11px] font-semibold uppercase tracking-wider text-[#9CA3AF]">
-                  Pustaka Mockup Lokal
+                  Pustaka Mockup
                 </span>
-                <span className="text-[10px] text-[#6B7280] font-mono-num">{localMockups.length} lokal</span>
+                <span className="text-[10px] text-[#6B7280] font-mono-num">
+                  {localMockups.length} tersimpan
+                </span>
               </div>
 
               <div className="grid grid-cols-2 gap-1.5">
@@ -1284,82 +1882,390 @@ export const CititexMockupModal: React.FC<CititexMockupModalProps> = ({
                 </button>
               </div>
 
-              <div className="flex items-center gap-1 bg-[#111216] p-0.5 rounded-md border border-[#2A2D34] text-[11px]">
-                {(['all', 'local', 'builtin'] as const).map((tab) => (
+              <div className="grid grid-cols-4 gap-0.5 bg-[#111216] p-0.5 rounded-md border border-[#2A2D34] text-[11px]">
+                {(['all', 'local', 'web', 'builtin'] as const).map((tab) => (
                   <button
                     key={tab}
                     type="button"
                     onClick={() => setLibraryFilter(tab)}
-                    className={`flex-1 py-1 rounded text-center transition-colors ${
-                      libraryFilter === tab ? 'bg-[#2A2D35] text-white font-medium' : 'text-[#9CA3AF] hover:text-white'
+                    className={`py-1 rounded text-center transition-colors ${
+                      libraryFilter === tab
+                        ? tab === 'web'
+                          ? 'bg-[#FF9A00] text-[#111827] font-semibold'
+                          : 'bg-[#2A2D35] text-white font-medium'
+                        : 'text-[#9CA3AF] hover:text-white'
                     }`}
                   >
-                    {tab === 'all' ? 'Semua' : tab === 'local' ? 'Lokal Saya' : 'Bawaan'}
+                    {tab === 'all' ? 'Semua' : tab === 'local' ? 'Lokal' : tab === 'web' ? 'Web Cititex' : 'Bawaan'}
                   </button>
                 ))}
               </div>
             </div>
 
-            <div className="flex-1 overflow-y-auto p-2.5 space-y-1.5">
-              {visibleTemplates.length === 0 ? (
-                <div className="py-8 px-3 text-center space-y-2">
-                  <p className="text-xs text-[#9CA3AF]">Belum ada file mockup lokal tersimpan.</p>
-                  <p className="text-[11px] text-[#6B7280]">
-                    Klik Pilih Folder atau Upload File — semua foto kaos/celana tersimpan otomatis di aplikasi.
-                  </p>
+            {libraryFilter === 'web' ? (
+              <div className="flex-1 overflow-y-auto p-2.5 space-y-2.5">
+                {/* Web Catalog Status & Search */}
+                <div className="p-2 rounded-lg bg-[#1D1F25] border border-[#2A2D34] space-y-2">
+                  <div className="flex items-center justify-between gap-1.5">
+                    <span className="text-[11px] font-medium text-[#FFD080] flex items-center gap-1">
+                      <Globe className="w-3.5 h-3.5 shrink-0 text-[#FF9A00]" />
+                      <span>Katalog cititex.com/id/design</span>
+                    </span>
+                    <span className="text-[10px] px-1.5 py-0.5 rounded bg-[#111216] border border-[#2E3139] text-[#9CA3AF]">
+                      {webCatalogStatus === 'loading'
+                        ? 'Sinkron...'
+                        : webCatalogStatus === 'live'
+                        ? 'Live'
+                        : 'Siap'}
+                    </span>
+                  </div>
+
+                  <div className="relative">
+                    <Search className="w-3.5 h-3.5 text-[#6B7280] absolute left-2 top-1/2 -translate-y-1/2 pointer-events-none" />
+                    <input
+                      type="text"
+                      aria-label="Cari produk web Cititex"
+                      value={webSearchQuery}
+                      onChange={(e) => setWebSearchQuery(e.target.value)}
+                      placeholder="Cari: 7200, 3600, Hoodie, Polo..."
+                      className="w-full pl-7 pr-2 py-1 rounded bg-[#111216] border border-[#2E3139] text-[11px] text-white placeholder-[#6B7280] focus:outline-none focus:border-[#FF9A00]"
+                    />
+                  </div>
+
+                  <select
+                    aria-label="Filter kategori produk Cititex"
+                    value={webCategoryFilter}
+                    onChange={(e) =>
+                      setWebCategoryFilter(e.target.value as 'Semua' | CititexWebCategoryGroup)
+                    }
+                    className="w-full px-2 py-1 rounded bg-[#111216] border border-[#2E3139] text-[11px] text-[#E5E7EB] focus:outline-none focus:border-[#FF9A00]"
+                  >
+                    <option value="Semua">Semua Kategori ({webProducts.length} Produk)</option>
+                    <option value="T-Shirts">T-Shirts (Kaos)</option>
+                    <option value="Jacket & Hoodies">Jacket &amp; Hoodies</option>
+                    <option value="Polo T-Shirt">Polo T-Shirt</option>
+                    <option value="Sport T-Shirts">Sport / Dri-Fit</option>
+                    <option value="Headwear">Headwear (Topi)</option>
+                  </select>
                 </div>
-              ) : (
-                visibleTemplates.map((tpl) => {
-                  const active = tpl.id === activeTemplate.id;
-                  const hasSavedCal = Boolean(calibrations[tpl.id]);
-                  return (
-                    <div
-                      key={tpl.id}
-                      className={`group flex items-center gap-2.5 p-2 rounded-lg border transition-colors ${
-                        active
-                          ? 'bg-[#2680EB]/15 border-[#2680EB]'
-                          : 'bg-[#1D1F25] border-[#2A2D34] hover:border-[#414552]'
-                      }`}
-                    >
+
+                {/* Selected Product Color & Side Configurator */}
+                {selectedWebProduct && (
+                  <div className="p-2.5 rounded-lg bg-[#1A1C22] border border-[#FF9A00]/40 space-y-2">
+                    <div className="flex items-start gap-2">
+                      <img
+                        src={`/api/cititex/image?format=raw&productId=${selectedWebProduct.id}&color=${encodeURIComponent(
+                          selectedWebColor
+                        )}&side=${selectedWebSide}`}
+                        alt={`${selectedWebProduct.shortCode} ${selectedWebColor}`}
+                        className="w-14 h-16 rounded object-cover bg-[#E5E7EB] border border-[#32353D] shrink-0"
+                      />
+                      <div className="min-w-0 flex-1">
+                        <div className="text-xs font-semibold text-white leading-tight">
+                          {selectedWebProduct.name}
+                        </div>
+                        <div className="text-[10px] text-[#9CA3AF] mt-0.5">
+                          {selectedWebProduct.specBadge}
+                        </div>
+                        <div className="text-[10px] text-[#FFD080] mt-1 font-medium">
+                          Warna: {selectedWebColor}
+                        </div>
+                      </div>
+                    </div>
+
+                    {/* Color Swatch Selector */}
+                    <div className="space-y-1">
+                      <span className="text-[10px] text-[#9CA3AF] uppercase tracking-wider">
+                        Pilih Warna ({selectedWebProduct.colors.length}):
+                      </span>
+                      <div className="flex flex-wrap gap-1 max-h-20 overflow-y-auto p-1 rounded bg-[#111216] border border-[#2A2D34]">
+                        {selectedWebProduct.colors.map((clr) => {
+                          const isColorActive = clr === selectedWebColor;
+                          return (
+                            <button
+                              key={clr}
+                              type="button"
+                              aria-label={`Warna ${clr}`}
+                              title={clr}
+                              onClick={() => setSelectedWebColor(clr)}
+                              className={`w-4 h-4 rounded-sm border transition-transform ${
+                                isColorActive
+                                  ? 'border-[#FF9A00] scale-110 ring-1 ring-[#FF9A00]'
+                                  : 'border-[#3F4350] hover:scale-105'
+                              }`}
+                              style={{ backgroundColor: getCititexColorHex(clr) }}
+                            />
+                          );
+                        })}
+                      </div>
+                    </div>
+
+                    {/* Side View Selector */}
+                    <div className="space-y-1">
+                      <span className="text-[10px] text-[#9CA3AF] uppercase tracking-wider">
+                        Sisi Mockup Web:
+                      </span>
+                      <div className="flex flex-wrap gap-1">
+                        {CITITEX_WEB_SIDE_OPTIONS.map((opt) => {
+                          const probedList = probedSidesByKey[activeWebProbeKey];
+                          const isAvailable = probedList
+                            ? probedList.includes(opt.key)
+                            : selectedWebProduct.sides.includes(opt.key);
+                          const active = selectedWebSide === opt.key;
+                          return (
+                            <button
+                              key={opt.key}
+                              type="button"
+                              disabled={!isAvailable}
+                              onClick={() => setSelectedWebSide(opt.key)}
+                              className={`px-1.5 py-0.5 rounded text-[10px] border transition-colors ${
+                                active
+                                  ? 'bg-[#2680EB] border-[#2680EB] text-white font-medium'
+                                  : isAvailable
+                                  ? 'bg-[#22242A] border-[#32353D] text-[#D1D5DB] hover:border-[#4B5563]'
+                                  : 'bg-[#16171B] border-[#25272C] text-[#4B5563] line-through cursor-not-allowed'
+                              }`}
+                            >
+                              {opt.label}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+
+                    {/* Import Actions */}
+                    <div className="grid grid-cols-1 gap-1.5 pt-0.5">
                       <button
                         type="button"
-                        onClick={() => handleSelectTemplate(tpl)}
-                        className="flex items-center gap-2.5 flex-1 min-w-0 text-left"
+                        disabled={isImportingWebMockup}
+                        onClick={() => handleImportSelectedWebMockup([selectedWebSide])}
+                        className="w-full px-2.5 py-1.5 rounded bg-[#FF9A00] hover:bg-[#F59E0B] text-[11px] font-semibold text-[#111827] flex items-center justify-center gap-1.5 disabled:opacity-60"
+                      >
+                        {isImportingWebMockup ? (
+                          <RefreshCw className="w-3.5 h-3.5 animate-spin" />
+                        ) : (
+                          <Download className="w-3.5 h-3.5" />
+                        )}
+                        <span>
+                          {isImportingWebMockup ? 'Mengunduh...' : 'Ambil & Pakai Sisi Ini'}
+                        </span>
+                      </button>
+
+                      <button
+                        type="button"
+                        disabled={isImportingWebMockup}
+                        onClick={() => {
+                          const probed = probedSidesByKey[activeWebProbeKey];
+                          const pair: CititexWebSideKey[] = ['front', 'back'].filter((k) =>
+                            (probed ?? selectedWebProduct.sides).includes(k as CititexWebSideKey)
+                          ) as CititexWebSideKey[];
+                          handleImportSelectedWebMockup(pair.length > 0 ? pair : ['front'], false);
+                        }}
+                        className="w-full px-2 py-1 rounded bg-[#25272C] hover:bg-[#32353D] border border-[#383B44] text-[11px] text-[#E5E7EB] disabled:opacity-60"
+                      >
+                        Impor Depan + Belakang Sekaligus
+                      </button>
+
+                      <button
+                        type="button"
+                        disabled={isImportingWebMockup}
+                        onClick={() => {
+                          const probed = probedSidesByKey[activeWebProbeKey];
+                          const four: CititexWebSideKey[] = ['front', 'back', 'left', 'right'].filter((k) =>
+                            (probed ?? selectedWebProduct.sides).includes(k as CititexWebSideKey)
+                          ) as CititexWebSideKey[];
+                          handleImportSelectedWebMockup(four.length > 0 ? four : ['front'], true);
+                        }}
+                        className="w-full px-2 py-1 rounded bg-[#1E293B] hover:bg-[#27364F] border border-[#3B82F6]/40 text-[11px] text-[#93C5FD] font-medium disabled:opacity-60"
+                      >
+                        Impor 4 Sisi &amp; Susun Baris Jejer
+                      </button>
+                    </div>
+                  </div>
+                )}
+
+                {/* Product List */}
+                <div className="space-y-1">
+                  <div className="text-[10px] text-[#9CA3AF] uppercase tracking-wider px-0.5">
+                    Pilih Produk ({filteredWebProducts.length})
+                  </div>
+                  {filteredWebProducts.map((prod) => {
+                    const active = prod.id === selectedWebProduct.id;
+                    const thumbColor = prod.colors[0] || 'Black';
+                    return (
+                      <button
+                        key={prod.id}
+                        type="button"
+                        onClick={() => setSelectedWebProductId(prod.id)}
+                        className={`w-full flex items-center gap-2 p-1.5 rounded-lg border text-left transition-colors ${
+                          active
+                            ? 'bg-[#2680EB]/15 border-[#2680EB]'
+                            : 'bg-[#1D1F25] border-[#2A2D34] hover:border-[#414552]'
+                        }`}
                       >
                         <img
-                          src={tpl.imageDataUrl}
-                          alt={tpl.name}
-                          className="w-11 h-12 rounded object-cover bg-[#E5E7EB] border border-[#32353D] shrink-0"
+                          src={`/api/cititex/image?format=raw&productId=${prod.id}&color=${encodeURIComponent(
+                            thumbColor
+                          )}&side=front&variant=thumb`}
+                          alt={prod.shortCode}
+                          loading="lazy"
+                          className="w-9 h-10 rounded object-cover bg-[#E5E7EB] border border-[#32353D] shrink-0"
                         />
                         <div className="min-w-0 flex-1">
-                          <div className="text-xs font-medium text-white truncate">{tpl.name}</div>
-                          <div className="text-[10px] text-[#9CA3AF] flex items-center gap-1.5 mt-0.5">
-                            <span>{tpl.side}</span>
-                            <span>·</span>
-                            <span>{tpl.source === 'local' ? 'Lokal' : 'Bawaan'}</span>
-                            {hasSavedCal && (
-                              <span className="text-[#10B981]" title="Posisi zona cetak tersimpan">
-                                · Kalibrasi
-                              </span>
-                            )}
-                          </div>
+                          <div className="text-[11px] font-medium text-white truncate">{prod.name}</div>
+                          <div className="text-[10px] text-[#9CA3AF] truncate">{prod.specBadge}</div>
                         </div>
                       </button>
-                      {tpl.source === 'local' && (
+                    );
+                  })}
+                </div>
+
+                {/* Paste Direct Cititex Asset URL Fallback */}
+                <div className="pt-1 border-t border-[#2A2D34] space-y-1.5">
+                  <button
+                    type="button"
+                    onClick={() => setShowCustomUrlInput((v) => !v)}
+                    className="w-full text-left text-[11px] text-[#60A5FA] hover:underline flex items-center gap-1"
+                  >
+                    <Link2 className="w-3 h-3" />
+                    <span>{showCustomUrlInput ? 'Tutup Input URL' : 'Tempel Link Gambar Cititex Manual'}</span>
+                  </button>
+                  {showCustomUrlInput && (
+                    <div className="space-y-1.5">
+                      <input
+                        type="url"
+                        aria-label="Link gambar mockup Cititex"
+                        value={customWebImageUrl}
+                        onChange={(e) => setCustomWebImageUrl(e.target.value)}
+                        placeholder="https://cititex.com/master/api/v1/uploads/..."
+                        className="w-full px-2 py-1 rounded bg-[#111216] border border-[#32353D] text-[10px] text-white placeholder-[#6B7280] focus:outline-none focus:border-[#2680EB]"
+                      />
+                      <button
+                        type="button"
+                        disabled={isImportingWebMockup || !customWebImageUrl.trim()}
+                        onClick={handleImportCustomWebUrl}
+                        className="w-full py-1 rounded bg-[#2680EB] hover:bg-[#1E6CD1] text-[11px] font-medium text-white disabled:opacity-50"
+                      >
+                        Impor Link Ini
+                      </button>
+                    </div>
+                  )}
+                </div>
+
+                {/* Cached Web Mockups already saved in IndexedDB */}
+                {visibleTemplates.length > 0 && (
+                  <div className="pt-1.5 border-t border-[#2A2D34] space-y-1">
+                    <div className="text-[10px] text-[#34D399] uppercase tracking-wider px-0.5">
+                      Mockup Web Tersimpan ({visibleTemplates.length})
+                    </div>
+                    {visibleTemplates.map((tpl) => {
+                      const active = tpl.id === activeTemplate.id;
+                      return (
+                        <div
+                          key={tpl.id}
+                          className={`group flex items-center gap-2 p-1.5 rounded-lg border ${
+                            active
+                              ? 'bg-[#2680EB]/15 border-[#2680EB]'
+                              : 'bg-[#1D1F25] border-[#2A2D34] hover:border-[#414552]'
+                          }`}
+                        >
+                          <button
+                            type="button"
+                            onClick={() => handleSelectTemplate(tpl)}
+                            className="flex items-center gap-2 flex-1 min-w-0 text-left"
+                          >
+                            <img
+                              src={tpl.imageDataUrl}
+                              alt={tpl.name}
+                              className="w-9 h-10 rounded object-cover bg-[#E5E7EB] border border-[#32353D] shrink-0"
+                            />
+                            <div className="min-w-0 flex-1">
+                              <div className="text-[11px] font-medium text-white truncate">{tpl.name}</div>
+                              <div className="text-[10px] text-[#9CA3AF]">{tpl.side} · Cache Offline</div>
+                            </div>
+                          </button>
+                          <button
+                            type="button"
+                            aria-label={`Hapus mockup ${tpl.name}`}
+                            onClick={() => handleDeleteLocalMockup(tpl.id)}
+                            className="p-1 rounded text-[#6B7280] hover:text-[#EF4444] shrink-0"
+                          >
+                            <Trash2 className="w-3 h-3" />
+                          </button>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+            ) : (
+              <div className="flex-1 overflow-y-auto p-2.5 space-y-1.5">
+                {visibleTemplates.length === 0 ? (
+                  <div className="py-8 px-3 text-center space-y-2">
+                    <p className="text-xs text-[#9CA3AF]">Belum ada file mockup lokal tersimpan.</p>
+                    <p className="text-[11px] text-[#6B7280]">
+                      Klik Pilih Folder, Upload File, atau tab Web Cititex untuk mengambil kaos resmi dari cititex.com/id/design.
+                    </p>
+                  </div>
+                ) : (
+                  visibleTemplates.map((tpl) => {
+                    const active = tpl.id === activeTemplate.id;
+                    const hasSavedCal = Boolean(calibrations[tpl.id]);
+                    return (
+                      <div
+                        key={tpl.id}
+                        className={`group flex items-center gap-2.5 p-2 rounded-lg border transition-colors ${
+                          active
+                            ? 'bg-[#2680EB]/15 border-[#2680EB]'
+                            : 'bg-[#1D1F25] border-[#2A2D34] hover:border-[#414552]'
+                        }`}
+                      >
                         <button
                           type="button"
-                          aria-label={`Hapus mockup ${tpl.name}`}
-                          onClick={() => handleDeleteLocalMockup(tpl.id)}
-                          className="p-1 rounded text-[#6B7280] hover:text-[#EF4444] hover:bg-[#2A2D34] shrink-0"
+                          onClick={() => handleSelectTemplate(tpl)}
+                          className="flex items-center gap-2.5 flex-1 min-w-0 text-left"
                         >
-                          <Trash2 className="w-3.5 h-3.5" />
+                          <img
+                            src={tpl.imageDataUrl}
+                            alt={tpl.name}
+                            className="w-11 h-12 rounded object-cover bg-[#E5E7EB] border border-[#32353D] shrink-0"
+                          />
+                          <div className="min-w-0 flex-1">
+                            <div className="text-xs font-medium text-white truncate">{tpl.name}</div>
+                            <div className="text-[10px] text-[#9CA3AF] flex items-center gap-1.5 mt-0.5">
+                              <span>{tpl.side}</span>
+                              <span>·</span>
+                              <span>
+                                {tpl.source === 'web'
+                                  ? 'Web Cititex'
+                                  : tpl.source === 'local'
+                                  ? 'Lokal'
+                                  : 'Bawaan'}
+                              </span>
+                              {hasSavedCal && (
+                                <span className="text-[#10B981]" title="Posisi zona cetak tersimpan">
+                                  · Kalibrasi
+                                </span>
+                              )}
+                            </div>
+                          </div>
                         </button>
-                      )}
-                    </div>
-                  );
-                })
-              )}
-            </div>
+                        {(tpl.source === 'local' || tpl.source === 'web') && (
+                          <button
+                            type="button"
+                            aria-label={`Hapus mockup ${tpl.name}`}
+                            onClick={() => handleDeleteLocalMockup(tpl.id)}
+                            className="p-1 rounded text-[#6B7280] hover:text-[#EF4444] hover:bg-[#2A2D34] shrink-0"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        )}
+                      </div>
+                    );
+                  })
+                )}
+              </div>
+            )}
           </div>
 
           {/* CENTER: Live Composite Preview & Layout Mode */}
@@ -1369,7 +2275,8 @@ export const CititexMockupModal: React.FC<CititexMockupModalProps> = ({
               <div className="flex items-center gap-1 flex-wrap">
                 {([
                   { id: 'cititex_pair', label: 'Cititex Side-by-Side' },
-                  { id: 'multi_sheet', label: `Sheet Multi-Sisi (${slots.length})` },
+                  { id: 'row_lineup', label: `Jejer 1 Baris (${slots.length})` },
+                  { id: 'multi_sheet', label: `Sheet Grid (${slots.length})` },
                   { id: 'mockup_only', label: 'Mockup Saja' },
                   { id: 'artwork_dark', label: 'Artwork Proof' },
                   { id: 'dtf_transparent', label: 'DTF PNG' },
@@ -1400,7 +2307,22 @@ export const CititexMockupModal: React.FC<CititexMockupModalProps> = ({
                   <span>Auto-Crop</span>
                 </label>
 
-                {slots.length > 1 && (
+                {exportMode === 'row_lineup' && (
+                  <label
+                    className="flex items-center gap-1 text-[#FFD080] cursor-pointer"
+                    title="Tampilkan kotak Artwork Proof (#5E5E5E) sejajar di bawah tiap mockup baju/lengan"
+                  >
+                    <input
+                      type="checkbox"
+                      checked={includeProofInRow}
+                      onChange={(e) => setIncludeProofInRow(e.target.checked)}
+                      className="accent-[#FF9A00]"
+                    />
+                    <span>Proof Bawah</span>
+                  </label>
+                )}
+
+                {slots.length > 1 && exportMode !== 'row_lineup' && (
                   <label
                     className="flex items-center gap-1 text-[#D1D5DB] cursor-pointer"
                     title="Tampilkan seluruh titik sablon pada sisi baju/celana yang sama secara bersamaan"
@@ -1473,7 +2395,11 @@ export const CititexMockupModal: React.FC<CititexMockupModalProps> = ({
 
             {/* Interactive Preview Stage */}
             <div className="flex-1 min-h-0 p-3.5 flex flex-col items-center justify-center relative overflow-auto">
-              <div className="w-full max-w-2xl flex flex-col items-center gap-2">
+              <div
+                className={`w-full flex flex-col items-center gap-2 ${
+                  exportMode === 'row_lineup' ? 'max-w-4xl' : 'max-w-2xl'
+                }`}
+              >
                 <div
                   className={`relative rounded-xl overflow-hidden shadow-2xl border border-[#2F333D] ${
                     exportMode === 'dtf_transparent'
@@ -1489,14 +2415,20 @@ export const CititexMockupModal: React.FC<CititexMockupModalProps> = ({
                     onPointerUp={handleCanvasPointerUp}
                     onPointerLeave={handleCanvasPointerUp}
                     className={`max-w-full max-h-[395px] w-auto h-auto block ${
-                      exportMode === 'cititex_pair' || exportMode === 'mockup_only' ? 'cursor-move' : 'cursor-default'
+                      exportMode === 'cititex_pair' ||
+                      exportMode === 'mockup_only' ||
+                      exportMode === 'row_lineup'
+                        ? 'cursor-move'
+                        : 'cursor-default'
                     }`}
                   />
                 </div>
                 <p className="text-[11px] text-[#9CA3AF] flex items-center gap-1.5 text-center">
                   <Move className="w-3 h-3 text-[#60A5FA] shrink-0" />
                   <span>
-                    {exportMode === 'multi_sheet'
+                    {exportMode === 'row_lineup'
+                      ? `Mode Jejer ${slots.length} Sisi · Klik/seret langsung sablon di salah satu kolom, atau klik "Kirim Jejer ke Kanvas" untuk edit bebas di pasteboard`
+                      : exportMode === 'multi_sheet'
                       ? `Menampilkan sheet gabungan ${slots.length} sisi cetak sekaligus · Klik pill sisi di atas untuk edit masing-masing titik`
                       : `Seret desain di foto sebelah kiri untuk atur posisi ${activeSlot.spec.side} · ${activeArtworkBundle.objectCount} objek aktif${
                           siblingSpotsOnSameTemplate.length > 1
@@ -1837,6 +2769,19 @@ export const CititexMockupModal: React.FC<CititexMockupModalProps> = ({
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
+            {onSendEditableMockupToCanvas && (
+              <button
+                type="button"
+                disabled={isExporting}
+                onClick={handleSendToEditableCanvas}
+                title="Kirim semua mockup & artwork ke artboard baru di kanvas utama agar bisa digeser, diskala, & diedit bebas"
+                className="px-3 py-1.5 rounded-md bg-[#10B981] hover:bg-[#059669] text-xs font-semibold text-[#06281E] flex items-center gap-1.5 disabled:opacity-50"
+              >
+                <Send className="w-3.5 h-3.5" />
+                <span>Kirim Jejer ke Kanvas (Editable)</span>
+              </button>
+            )}
+
             {onInsertProofToArtboard && (
               <button
                 type="button"
@@ -1844,7 +2789,7 @@ export const CititexMockupModal: React.FC<CititexMockupModalProps> = ({
                 onClick={() => handleExportPng('artboard')}
                 className="px-2.5 py-1.5 rounded-md bg-[#25272C] hover:bg-[#32353D] border border-[#3A3D47] text-xs text-[#E5E7EB] disabled:opacity-50"
               >
-                Simpan ke Artboard
+                Simpan Proof PNG
               </button>
             )}
 
@@ -1877,7 +2822,9 @@ export const CititexMockupModal: React.FC<CititexMockupModalProps> = ({
             >
               {isExporting ? <RefreshCw className="w-3.5 h-3.5 animate-spin" /> : <Download className="w-3.5 h-3.5" />}
               <span>
-                {exportMode === 'multi_sheet'
+                {exportMode === 'row_lineup'
+                  ? 'Download Jejer 1 Baris (.PNG)'
+                  : exportMode === 'multi_sheet'
                   ? 'Download Sheet Multi-Sisi (.PNG)'
                   : 'Download Proof Cititex (.PNG)'}
               </span>

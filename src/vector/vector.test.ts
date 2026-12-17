@@ -321,20 +321,31 @@ import {
 } from './shortcuts';
 import {
   BUILTIN_MOCKUP_TEMPLATES,
+  CURATED_CITITEX_WEB_PRODUCTS,
   CititexOrderSlot,
   MOCKUP_SIDE_GROUPS,
+  buildCititexAssetUrl,
   buildCititexExportFilename,
+  buildEditableCanvasMockupObjects,
   computeArtworkPlacementRect,
   computeArtworkPrintCm,
   computeCititexProofLayout,
+  computeMultiSideRowLayout,
   computeMultiSideSheetLayout,
   findRecommendedTemplateForSide,
   formatCititexProformaSummary,
   formatMultiSideCititexSummary,
+  getCititexColorHex,
   getDefaultSideMeta,
   getPresetForMockupSide,
   getQuickPlacementPreset,
   inferMockupMetaFromFilename,
+  isAllowedCititexAssetUrl,
+  isLightGarmentColorName,
+  mapCititexSideToMockupSide,
+  mergeCititexCatalogWithSitemap,
+  normalizeCititexImageRequestUrl,
+  parseCititexSitemapXml,
 } from './cititexMockup';
 import {
   applyDefaultColorsToObjects,
@@ -3766,10 +3777,10 @@ test('NAYSOFT VECTA brand identity, SVG variants, and Windows .ICO builder produ
   assert.equal(BRAND_INFO.brandName, 'NAYSOFT');
   assert.equal(BRAND_INFO.productName, 'NAYSOFT VECTA');
   assert.equal(BRAND_INFO.developer, 'Sofyan Hadi');
-  assert.equal(BRAND_INFO.version, '1.2.0');
-  assert.equal(BRAND_INFO.build, '1200');
-  assert.equal(APP_VERSION, '1.2.0');
-  assert.equal(APP_BUILD, '1200');
+  assert.equal(BRAND_INFO.version, '1.3.0');
+  assert.equal(BRAND_INFO.build, '1300');
+  assert.equal(APP_VERSION, '1.3.0');
+  assert.equal(APP_BUILD, '1300');
 
   const iconDark = buildBrandLogoSvg('icon-dark');
   const iconLight = buildBrandLogoSvg('icon-light');
@@ -5558,6 +5569,277 @@ test('Cititex Multi-Side, Celana & Bawa Kaos Sendiri (CMT): presets, template ro
   );
 });
 
+test('Cititex Web Catalog & SSRF Guard: strict allowlist, _next/image unwrap, sitemap parse & merge, and side mapping', () => {
+  // 1. Strict SSRF allowlist rejects unsafe hosts, schemes, IPs, ports, and path traversal
+  assert.equal(
+    isAllowedCititexAssetUrl('https://cititex.com/master/api/v1/uploads/category/album/front/99-Black.jpg'),
+    true
+  );
+  assert.equal(
+    isAllowedCititexAssetUrl('https://cititex.com/api/uploads/category/album/front_side/87-Lilac.jpg'),
+    true
+  );
+  assert.equal(
+    isAllowedCititexAssetUrl('http://cititex.com/master/api/v1/uploads/category/album/front/99-Black.jpg'),
+    false
+  );
+  assert.equal(isAllowedCititexAssetUrl('https://127.0.0.1/master/api/v1/uploads/a.jpg'), false);
+  assert.equal(isAllowedCititexAssetUrl('https://169.254.169.254/latest/meta-data'), false);
+  assert.equal(isAllowedCititexAssetUrl('https://evil.example.com/master/api/v1/uploads/a.jpg'), false);
+  assert.equal(isAllowedCititexAssetUrl('https://cititex.com:8443/master/api/v1/uploads/a.jpg'), false);
+  assert.equal(
+    isAllowedCititexAssetUrl('https://cititex.com/master/api/v1/uploads/../../secret'),
+    false
+  );
 
+  // 2. Next.js optimizer URL unwrap validates inner asset path
+  assert.equal(
+    normalizeCititexImageRequestUrl(
+      'https://cititex.com/_next/image?url=%2Fmaster%2Fapi%2Fv1%2Fuploads%2Fcategory%2Falbum%2Ffront%2F99-Salmon.jpg&w=1920&q=75'
+    ),
+    'https://cititex.com/master/api/v1/uploads/category/album/front/99-Salmon.jpg'
+  );
+  assert.equal(
+    normalizeCititexImageRequestUrl('https://cititex.com/_next/image?url=https%3A%2F%2Fevil.com%2Fx.png&w=64'),
+    null
+  );
+
+  // 3. Asset URL builder, view mapping & color luminance helpers
+  assert.equal(
+    buildCititexAssetUrl(99, 'Royal Blue', 'back', 'master'),
+    'https://cititex.com/master/api/v1/uploads/category/album/back/99-Royal%20Blue.jpg'
+  );
+  assert.equal(
+    buildCititexAssetUrl(87, 'Lilac', 'front', 'thumb'),
+    'https://cititex.com/api/uploads/category/album/front_side/87-Lilac.jpg'
+  );
+  assert.equal(mapCititexSideToMockupSide('front'), 'Depan');
+  assert.equal(mapCititexSideToMockupSide('back'), 'Belakang');
+  assert.equal(mapCititexSideToMockupSide('left'), 'Lengan Kiri');
+  assert.equal(mapCititexSideToMockupSide('right'), 'Lengan Kanan');
+  assert.equal(mapCititexSideToMockupSide('label'), 'Label');
+  assert.equal(isLightGarmentColorName('White'), true);
+  assert.equal(isLightGarmentColorName('Black'), false);
+  assert.ok(getCititexColorHex('Navy').startsWith('#'));
+
+  // 4. Sitemap XML parsing & catalog merging discovers live products + colors cleanly
+  const sampleXml = `
+    <urlset>
+      <url><loc>https://cititex.com/id/product/new-states-apparel-premium-cotton-t-shirt-7200-99?color=Aqua%20Mint</loc></url>
+      <url><loc>https://cititex.com/id/product/new-states-apparel-oversized-heavyweight-5500-150?color=Washed%20Black</loc></url>
+      <url><loc>https://cititex.com/id/design</loc></url>
+    </urlset>
+  `;
+  const parsed = parseCititexSitemapXml(sampleXml);
+  assert.equal(parsed.length, 2);
+  const merged = mergeCititexCatalogWithSitemap(parsed);
+  assert.ok(merged.length >= CURATED_CITITEX_WEB_PRODUCTS.length + 1);
+  const nsa7200 = merged.find((p) => p.id === 99)!;
+  assert.ok(nsa7200.colors.includes('Aqua Mint'));
+  const newProd = merged.find((p) => p.id === 150)!;
+  assert.equal(newProd.name, 'NSA Oversized Heavyweight 5500');
+  assert.deepEqual(newProd.colors, ['Washed Black']);
+});
+
+test('Cititex Row Lineup & Editable Canvas Builder: 4-side horizontal jejer + unlocked vector objects + aligned proof cards', () => {
+  // 1. Horizontal single-row layout arranges 4 columns left-to-right on same Y with proof below each garment
+  const rowLayout = computeMultiSideRowLayout(4, 1800, true);
+  assert.equal(rowLayout.columns, 4);
+  assert.equal(rowLayout.columnsRects.length, 4);
+  for (let i = 0; i < 3; i++) {
+    assert.ok(
+      rowLayout.columnsRects[i].columnRect.x + rowLayout.columnsRects[i].columnRect.width <
+        rowLayout.columnsRects[i + 1].columnRect.x,
+      'Columns must be arranged strictly side-by-side in 1 horizontal row'
+    );
+    assert.equal(rowLayout.columnsRects[i].columnRect.y, rowLayout.columnsRects[i + 1].columnRect.y);
+  }
+  const col0 = rowLayout.columnsRects[0];
+  assert.ok(col0.proofCardRect !== null && col0.proofArtworkZoneRect !== null);
+  assert.ok(
+    col0.proofCardRect!.y > col0.mockupCardRect.y + col0.mockupCardRect.height,
+    'Artwork proof box must align directly beneath its garment mockup'
+  );
+  assert.equal(
+    buildCititexExportFilename('Kaos Angkatan', {
+      side: 'Depan',
+      type: 'DTF A3',
+      lebarCm: 29,
+      panjangCm: 30,
+      note: 'DEPAN',
+      productName: 'NSA 7200 Black',
+      includeSpecStrip: true,
+      proofBgHex: '#5E5E5E',
+    }, 'row_lineup'),
+    'cititex-jejer-kaos-angkatan.png'
+  );
+
+  // 2. Editable Canvas Builder places unlocked garment photos, grouped vector artwork & proof cards
+  const doc = createStarterDocument();
+  const visibleArtwork = doc.objects.filter((o) => o.visible && !o.isClipMask);
+  assert.ok(visibleArtwork.length >= 2);
+
+  const templatesById: Record<string, (typeof BUILTIN_MOCKUP_TEMPLATES)[number]> = {};
+  for (const t of BUILTIN_MOCKUP_TEMPLATES) templatesById[t.id] = t;
+
+  const fourSides = ['Depan', 'Belakang', 'Lengan Kiri', 'Lengan Kanan'] as const;
+  const slots: CititexOrderSlot[] = fourSides.map((side, idx) => {
+    const tpl = findRecommendedTemplateForSide(BUILTIN_MOCKUP_TEMPLATES, side);
+    return {
+      id: `row_slot_${idx}`,
+      templateId: tpl.id,
+      placement: getQuickPlacementPreset(getPresetForMockupSide(side), tpl.defaultPlacement.blendMode),
+      spec: {
+        side,
+        type: side === 'Depan' || side === 'Belakang' ? 'DTF A3' : 'DTF Logo (10cm)',
+        lebarCm: side === 'Depan' || side === 'Belakang' ? 29 : 8,
+        panjangCm: side === 'Depan' || side === 'Belakang' ? 30 : 8,
+        note: getDefaultSideMeta(side).defaultNote,
+        productName: 'NSA 7200 Black',
+        includeSpecStrip: true,
+        proofBgHex: '#5E5E5E',
+      },
+      sourceMode: 'artboard',
+      sourceObjectIds: [],
+      sourceArtboardId: doc.artboards![0].id,
+    };
+  });
+
+  const sourceMap: Record<string, typeof visibleArtwork> = {};
+  for (const s of slots) sourceMap[s.id] = visibleArtwork;
+
+  const built = buildEditableCanvasMockupObjects({
+    slots,
+    templatesById,
+    sourceObjectsBySlotId: sourceMap,
+    origin: { x: 1000, y: 0 },
+    layerId: doc.layers[0].id,
+    includeProofCards: true,
+    columnWidth: 340,
+  });
+
+  assert.ok(built.artboardWidth > 1400 && built.artboardHeight > 600);
+  const garmentImgs = built.objects.filter((o) => o.type === 'image');
+  assert.equal(garmentImgs.length, 4, 'Must insert 4 unlocked garment mockup images');
+  assert.ok(garmentImgs.every((img) => img.locked === false));
+  for (let i = 0; i < 3; i++) {
+    assert.ok(garmentImgs[i].x < garmentImgs[i + 1].x, 'Garment images must sit side-by-side in 1 row');
+  }
+
+  // Must generate 8 groups (4 garment sablon groups + 4 artwork proof groups)
+  assert.equal(built.groups.length, 8);
+  assert.equal(built.artworkGroupIds.length, 8);
+  const proofBgs = built.objects.filter((o) => o.type === 'rect' && o.name.startsWith('Latar Artwork Proof'));
+  assert.equal(proofBgs.length, 4);
+  assert.ok(proofBgs.every((bg, idx) => getObjectBounds(bg).y > garmentImgs[idx].y + garmentImgs[idx].height));
+
+  // Verify every cloned artwork object is unlocked and positioned inside the new artboard bounds
+  const clonedArtworkObjs = built.objects.filter((o) => Boolean(o.groupId));
+  assert.equal(clonedArtworkObjs.length, visibleArtwork.length * 8);
+  assert.ok(clonedArtworkObjs.every((o) => o.locked === false && o.visible === true));
+  const sleeveArtBounds = getObjectBounds(
+    clonedArtworkObjs.find((o) => o.name.startsWith('Sablon Lengan Kiri'))!
+  );
+  assert.ok(sleeveArtBounds.x > 1000 && sleeveArtBounds.x < 1000 + built.artboardWidth);
+  const sleeveText = clonedArtworkObjs.find(
+    (o) => o.type === 'text' && o.name.startsWith('Sablon Lengan Kiri')
+  );
+  assert.ok(sleeveText && sleeveText.type === 'text');
+  assert.ok(
+    sleeveText.fontSize < 4,
+    `Sleeve cloned text fontSize must scale proportionally (<4pt), got ${sleeveText.fontSize}`
+  );
+});
+
+test('Closed-circle Type on Path centers top/bottom/side presets symmetrically without seam clipping or inversion', () => {
+  const cx = 300;
+  const cy = 300;
+  const r = 120;
+  const circle: VectorObject = {
+    id: 'circ_precision',
+    type: 'ellipse',
+    name: 'Lingkaran Stamp',
+    cx,
+    cy,
+    rx: r,
+    ry: r,
+    fill: null,
+    stroke: '#1E293B',
+    strokeWidth: 1,
+    opacity: 1,
+    rotation: 0,
+    visible: true,
+    locked: false,
+    layerId: 'l1',
+  };
+
+  const base = createTextOnPathFromObject(circle, 'ATAS MELINGKAR', {
+    fontSize: 20,
+    fill: '#0F172A',
+  })!;
+  assert.ok(base);
+  assert.equal(base.pathClosed, true);
+
+  // 1) Top (12:00) centered across seam (0%)
+  const topRes = computePathTextGlyphPlacements({
+    ...base,
+    textAlign: 'center',
+    pathStartOffset: 0,
+    pathFlip: false,
+    pathAlign: 'baseline',
+    baselineShift: 0,
+  });
+  assert.equal(topRes.glyphs.length, 'ATAS MELINGKAR'.length);
+  const topFirst = topRes.glyphs[0];
+  const topLast = topRes.glyphs[topRes.glyphs.length - 1];
+  const topMid = topRes.glyphs[Math.floor(topRes.glyphs.length / 2)];
+  assert.ok(topFirst.x < cx && topLast.x > cx, 'Top centered text must straddle 12:00 cx');
+  assert.ok(Math.abs((topFirst.x + topLast.x) / 2 - cx) < 18, 'Top arc must be horizontally symmetric around cx');
+  assert.ok(topMid.y <= cy - r + 4, 'Top baseline must sit at top circle perimeter');
+  assert.ok(Math.abs(topMid.angleDeg) < 10, 'Top middle glyph must be upright');
+
+  // 2) Bottom Readable (6:00) at 50% flipped + ascender outside bottom arc
+  const bottomRes = computePathTextGlyphPlacements({
+    ...base,
+    text: 'BAWAH PRESISI',
+    textAlign: 'center',
+    pathStartOffset: 50,
+    pathFlip: true,
+    pathAlign: 'ascender',
+    baselineShift: 0,
+  });
+  assert.equal(bottomRes.glyphs.length, 'BAWAH PRESISI'.length);
+  const botFirst = bottomRes.glyphs[0];
+  const botLast = bottomRes.glyphs[bottomRes.glyphs.length - 1];
+  const botMid = bottomRes.glyphs[Math.floor(bottomRes.glyphs.length / 2)];
+  assert.ok(botFirst.x < cx && botLast.x > cx, 'Bottom readable text must flow left-to-right straddling cx');
+  assert.ok(botFirst.x < botLast.x, 'First glyph B must sit left of last glyph I');
+  assert.ok(Math.abs((botFirst.x + botLast.x) / 2 - cx) < 18, 'Bottom arc must be horizontally symmetric around cx');
+  assert.ok(Math.abs(botMid.angleDeg) < 10, 'Bottom flipped glyph must be right-side up (~0 deg)');
+  assert.ok(botMid.y > cy + r + 8, 'Bottom ascender-aligned glyph baseline must sit outside bottom edge');
+
+  // 3) Right (3:00) at 25% & Left (9:00) at 75%
+  const rightRes = computePathTextGlyphPlacements({
+    ...base,
+    text: 'KANAN',
+    textAlign: 'center',
+    pathStartOffset: 25,
+    pathFlip: false,
+    pathAlign: 'center',
+  });
+  const rightMid = rightRes.glyphs[Math.floor(rightRes.glyphs.length / 2)];
+  assert.ok(rightMid.x > cx + r * 0.8 && Math.abs(rightMid.angleDeg - 90) < 15);
+
+  const leftRes = computePathTextGlyphPlacements({
+    ...base,
+    text: 'KIRI',
+    textAlign: 'center',
+    pathStartOffset: 75,
+    pathFlip: false,
+    pathAlign: 'center',
+  });
+  const leftMid = leftRes.glyphs[Math.floor(leftRes.glyphs.length / 2)];
+  assert.ok(leftMid.x < cx - r * 0.8 && Math.abs(leftMid.angleDeg + 90) < 15);
+});
 
 

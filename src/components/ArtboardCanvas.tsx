@@ -1441,7 +1441,12 @@ export const ArtboardCanvas: React.FC<ArtboardCanvasProps> = ({
   const handleCanvasMouseDown = (e: React.MouseEvent) => {
     setContextMenu(null);
     if (editingTextIdRef.current) {
-      if (activeTool === 'text' || activeTool === 'areaType' || activeTool === 'verticalType') {
+      if (
+        activeTool === 'text' ||
+        activeTool === 'areaType' ||
+        activeTool === 'verticalType' ||
+        activeTool === 'typeOnPath'
+      ) {
         e.preventDefault();
       }
       commitInlineText(true);
@@ -2074,6 +2079,7 @@ export const ArtboardCanvas: React.FC<ArtboardCanvasProps> = ({
     }
 
     if (activeTool === 'typeOnPath') {
+      e.preventDefault();
       e.stopPropagation();
       if (isObjectLocked(obj)) return;
       if (obj.type === 'text') {
@@ -4444,6 +4450,11 @@ export const ArtboardCanvas: React.FC<ArtboardCanvasProps> = ({
         textEditOpenedAtRef.current;
       if (elapsed < 160) {
         inlineTextAreaRef.current?.focus({ preventScroll: true });
+        window.requestAnimationFrame(() => {
+          if (editingTextIdRef.current === activeEditId) {
+            inlineTextAreaRef.current?.focus({ preventScroll: true });
+          }
+        });
         return;
       }
     }
@@ -5185,7 +5196,11 @@ export const ArtboardCanvas: React.FC<ArtboardCanvasProps> = ({
 
       if (tObj.typeMode === 'onPath' && tObj.pathPoints && tObj.pathPoints.length >= 2) {
         const useGlyphMode = Boolean(
-          tObj.pathFlip || (tObj.pathAlign && tObj.pathAlign !== 'baseline') || Math.abs(bShift) > 0.1 || hasScale
+          tObj.pathFlip ||
+            (tObj.pathAlign && tObj.pathAlign !== 'baseline') ||
+            (tObj.pathClosed && tObj.textAlign === 'center') ||
+            Math.abs(bShift) > 0.1 ||
+            hasScale
         );
         const { glyphs } = useGlyphMode ? computePathTextGlyphPlacements(tObj) : { glyphs: [] };
         const displayStr = applyOpenTypeCase(tObj.text, tObj.openTypeCase).replace(/\n/g, ' ');

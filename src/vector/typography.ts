@@ -827,11 +827,18 @@ export function computePathTextGlyphPlacements(obj: VectorText): {
   const totalTextW = measureStringAdvance(transformedText, obj);
   const startOffsetFrac = clamp((obj.pathStartOffset ?? 0) / 100, 0, 1);
   let startDist = startOffsetFrac * totalLen;
+  const isClosedCenter = Boolean(obj.pathClosed) && obj.textAlign === 'center';
 
   if (obj.textAlign === 'center') {
-    startDist = startOffsetFrac * totalLen + Math.max(0, (totalLen * (1 - startOffsetFrac) - totalTextW) / 2);
+    if (isClosedCenter) {
+      startDist = startOffsetFrac * totalLen;
+    } else {
+      startDist = startOffsetFrac * totalLen + Math.max(0, (totalLen * (1 - startOffsetFrac) - totalTextW) / 2);
+    }
   } else if (obj.textAlign === 'right') {
-    startDist = Math.max(0, totalLen - totalTextW - startOffsetFrac * 10);
+    startDist = obj.pathClosed
+      ? startOffsetFrac * totalLen - totalTextW
+      : Math.max(0, totalLen - totalTextW - startOffsetFrac * 10);
   }
 
   let alignNormalShift = 0;
@@ -840,15 +847,22 @@ export function computePathTextGlyphPlacements(obj: VectorText): {
   else if (obj.pathAlign === 'descender') alignNormalShift = -obj.fontSize * 0.22;
 
   const baselineShift = obj.baselineShift ?? 0;
-  const flipSign = obj.pathFlip ? -1 : 1;
-  const normalOffset = flipSign * (alignNormalShift - baselineShift);
+  const normalOffset = alignNormalShift - baselineShift;
 
   const glyphs: PathTextGlyphPlacement[] = [];
   let cursorDist = startDist;
 
   for (const ch of chars) {
     const adv = measureCharAdvance(ch, obj);
-    const centerArc = obj.pathFlip ? totalLen - (cursorDist + adv * 0.45) : cursorDist + adv * 0.45;
+    let centerArc: number;
+    if (isClosedCenter) {
+      const relDist = cursorDist - startDist;
+      centerArc = obj.pathFlip
+        ? startDist + totalTextW / 2 - (relDist + adv * 0.45)
+        : startDist - totalTextW / 2 + (relDist + adv * 0.45);
+    } else {
+      centerArc = obj.pathFlip ? totalLen - (cursorDist + adv * 0.45) : cursorDist + adv * 0.45;
+    }
     if (!obj.pathClosed && (centerArc < -obj.fontSize * 0.5 || centerArc > totalLen + obj.fontSize * 0.5)) {
       cursorDist += adv;
       continue;
