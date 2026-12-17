@@ -1,5 +1,5 @@
 import polygonClipping from 'polygon-clipping';
-import {
+import type {
   AlignMode,
   AnchorPoint,
   ArrangeMode,
@@ -10,7 +10,7 @@ import {
   VectorObject,
   VectorPath,
   VectorText,
-} from './types';
+} from './types.ts';
 
 export interface WheelViewportInput {
   deltaX: number;

@@ -1,4 +1,4 @@
-import type { ArtboardItem, VectorLayer, VectorObject } from './types';
+import type { ArtboardItem, VectorLayer, VectorObject } from './types.ts';
 
 export interface CollabParticipant {
   clientId: string;

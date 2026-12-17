@@ -5,15 +5,15 @@ import {
   round2,
   scaleObjectToBounds,
   uid,
-} from './geometry';
-import {
+} from './geometry.ts';
+import type {
   BlendMode,
   VectorGroup,
   VectorImage,
   VectorObject,
   VectorRect,
   VectorText,
-} from './types';
+} from './types.ts';
 
 export type MockupSide =
   | 'Depan'
