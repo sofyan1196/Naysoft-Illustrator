@@ -168,6 +168,10 @@ import {
   executeMacroPlayback,
   generateVectorGraphObjects,
 } from './vector/graphAndMacro';
+import {
+  SmartDesignConfig,
+  buildSmartCircularBadgeObjects,
+} from './vector/smartDesign';
 import { createDefaultPerspectiveGrid } from './vector/advancedEffects';
 import {
   DEFAULT_PRINT_SETTINGS,
@@ -185,6 +189,7 @@ import {
   exportToPdfX,
   exportToPlt,
   exportToSvg,
+  isBaselinePdfSafeJpeg,
 } from './vector/fileExporters';
 import { BarcodeSymbology, createVectorBarcodeOrQr } from './vector/barcodeQr';
 import { parseVectorFile } from './vector/fileParsers';
@@ -3826,6 +3831,36 @@ export default function App() {
     [activeLayerId, doc.objects, commitObjects]
   );
 
+  const handleInsertSmartDesign = useCallback(
+    (config: SmartDesignConfig) => {
+      const center = {
+        x: activeArtboardItem.x + activeArtboardItem.width / 2,
+        y: activeArtboardItem.y + activeArtboardItem.height / 2,
+      };
+      const { objects: badgeObjs, group, diameterPx } = buildSmartCircularBadgeObjects(
+        config,
+        center,
+        activeLayerId
+      );
+      if (badgeObjs.length === 0) {
+        setNoticeBanner('Tidak ada elemen yang dapat dibuat. Isi minimal satu teks.');
+        return;
+      }
+      commitDocumentSnapshot(
+        {
+          objects: [...doc.objects, ...badgeObjs],
+          groups: [...(doc.groups ?? []), group],
+        },
+        `Tulisan Bulat: ${config.title || config.topText || 'Badge'}`,
+        badgeObjs.map((o) => o.id)
+      );
+      setNoticeBanner(
+        `Tulisan bulat "${config.title || config.topText || 'Badge'}" (Ø ${diameterPx} px, ${badgeObjs.length} elemen) siap diedit di kanvas.`
+      );
+    },
+    [activeArtboardItem, activeLayerId, doc.objects, doc.groups, commitDocumentSnapshot]
+  );
+
   const handleAiSuggestLayers = useCallback(async () => {
     const res = await fetch('/api/ai/suggest-layers', {
       method: 'POST',
@@ -4943,7 +4978,7 @@ export default function App() {
         a.href = url;
         a.download = filename;
         a.click();
-        URL.revokeObjectURL(url);
+        window.setTimeout(() => URL.revokeObjectURL(url), 10000);
       };
 
       if (format === 'ai' || format === 'eps' || format === 'pdf' || format === 'pdfx' || format === 'dxf' || format === 'plt' || format === 'svg' || format === 'json') {
@@ -4952,7 +4987,7 @@ export default function App() {
           let exportDoc = doc;
           if (needsPdfImageNorm && doc.objects.some((o) => o.type === 'image' && o.visible && o.href)) {
             const sanitizePdfImageHref = (href: string): { ok: boolean; normalizedHref: string } => {
-              const b64Match = href.match(/^data:([^;]+);base64,(.+)$/i);
+              const b64Match = href.match(/^data:([^;]+)(?:;[^;,=]+=[^;,]+)*;base64,([\s\S]+)$/i);
               if (!b64Match) return { ok: false, normalizedHref: href };
               try {
                 const b64Body = b64Match[2].replace(/\s+/g, '');
@@ -4965,44 +5000,25 @@ export default function App() {
                 // Actual PNG magic bytes (even if data URL wrongly claimed image/jpeg!)
                 if (b0 === 0x89 && b1 === 0x50 && b2 === 0x4e && b3 === 0x47 && rawHead.length >= 29) {
                   const bitDepth = rawHead.charCodeAt(24);
+                  const colorType = rawHead.charCodeAt(25);
                   const interlace = rawHead.charCodeAt(28);
-                  if (bitDepth === 8 && interlace === 0) {
+                  const supportedColor =
+                    colorType === 0 || colorType === 2 || colorType === 3 || colorType === 4 || colorType === 6;
+                  if (bitDepth === 8 && interlace === 0 && supportedColor) {
                     return { ok: true, normalizedHref: `data:image/png;base64,${b64Body}` };
                   }
                   return { ok: false, normalizedHref: href };
                 }
-                // Actual JPEG magic bytes
+                // Actual JPEG magic bytes: scan full header (never truncate at 3KB) and allow ONLY
+                // baseline sequential DCT (SOF0) with 1 or 3 components; convert progressive/CMYK/EXIF-heavy to PNG.
                 if (b0 === 0xff && b1 === 0xd8 && b2 === 0xff) {
-                  const rawAll = atob(b64Body.slice(0, 4096));
-                  let pos = 2;
-                  while (pos + 9 < rawAll.length) {
-                    if (rawAll.charCodeAt(pos) !== 0xff) {
-                      pos++;
-                      continue;
-                    }
-                    const mk = rawAll.charCodeAt(pos + 1);
-                    if (mk === 0x00 || (mk >= 0xd0 && mk <= 0xd8)) {
-                      pos += 2;
-                      continue;
-                    }
-                    if (mk === 0xd9 || mk === 0xda) break;
-                    const len = (rawAll.charCodeAt(pos + 2) << 8) | rawAll.charCodeAt(pos + 3);
-                    if (len < 2) break;
-                    if (
-                      (mk >= 0xc0 && mk <= 0xc3) ||
-                      (mk >= 0xc5 && mk <= 0xc7) ||
-                      (mk >= 0xc9 && mk <= 0xcb) ||
-                      (mk >= 0xcd && mk <= 0xcf)
-                    ) {
-                      const comps = rawAll.charCodeAt(pos + 9);
-                      if (comps === 1 || comps === 3) {
-                        return { ok: true, normalizedHref: `data:image/jpeg;base64,${b64Body}` };
-                      }
-                      return { ok: false, normalizedHref: href };
-                    }
-                    pos += 2 + len;
+                  const binStr = atob(b64Body);
+                  const jpegBytes = new Uint8Array(binStr.length);
+                  for (let i = 0; i < binStr.length; i++) jpegBytes[i] = binStr.charCodeAt(i);
+                  if (isBaselinePdfSafeJpeg(jpegBytes)) {
+                    return { ok: true, normalizedHref: `data:image/jpeg;base64,${b64Body}` };
                   }
-                  return { ok: true, normalizedHref: `data:image/jpeg;base64,${b64Body}` };
+                  return { ok: false, normalizedHref: href };
                 }
               } catch {
                 return { ok: false, normalizedHref: href };
@@ -5074,26 +5090,29 @@ export default function App() {
               type: 'export';
               format: 'ai' | 'eps' | 'pdf' | 'pdfx' | 'dxf' | 'plt' | 'svg' | 'json';
               data: string | Uint8Array;
-            }>({
-              type: 'export',
-              format,
-              doc: exportDoc,
-              activeArtboard: activeArtboardItem,
-              printOpts,
-            });
+            }>(
+              {
+                type: 'export',
+                format,
+                doc: exportDoc,
+                activeArtboard: activeArtboardItem,
+                printOpts,
+              },
+              needsPdfImageNorm ? 60000 : 20000
+            );
             const raw = payload.data;
             if (format === 'ai' && raw instanceof Uint8Array) {
-              triggerDownload(new Blob([raw.buffer as ArrayBuffer], { type: 'application/postscript' }), `${safeName}.ai`);
+              triggerDownload(new Blob([raw.slice()], { type: 'application/postscript' }), `${safeName}.ai`);
               setNoticeBanner(`File "${safeName}.ai" berhasil diekspor.`);
             } else if (format === 'eps' && typeof raw === 'string') {
               triggerDownload(new Blob([raw], { type: 'application/postscript' }), `${safeName}.eps`);
               setNoticeBanner(`File PostScript "${safeName}.eps" berhasil diekspor.`);
             } else if (format === 'pdf' && raw instanceof Uint8Array) {
-              triggerDownload(new Blob([raw.buffer as ArrayBuffer], { type: 'application/pdf' }), `${safeName}.pdf`);
+              triggerDownload(new Blob([raw.slice()], { type: 'application/pdf' }), `${safeName}.pdf`);
               setNoticeBanner(`Dokumen "${safeName}.pdf" (${docArtboards.length} halaman) berhasil diekspor.`);
             } else if (format === 'pdfx' && raw instanceof Uint8Array) {
               const std = printOpts?.pdfxStandard ?? 'PDF/X-1a:2001';
-              triggerDownload(new Blob([raw.buffer as ArrayBuffer], { type: 'application/pdf' }), `${safeName}.pdfx.pdf`);
+              triggerDownload(new Blob([raw.slice()], { type: 'application/pdf' }), `${safeName}.pdfx.pdf`);
               setNoticeBanner(`Dokumen cetak ${std} "${safeName}.pdfx.pdf" dengan ICC OutputIntent diekspor.`);
             } else if (format === 'dxf' && typeof raw === 'string') {
               triggerDownload(new Blob([raw], { type: 'application/dxf' }), `${safeName}.dxf`);
@@ -5112,18 +5131,19 @@ export default function App() {
             // Fallback synchronous export if worker fails unexpectedly
             if (format === 'ai') {
               const bytes = exportToAi(exportDoc, printOpts);
-              triggerDownload(new Blob([bytes.buffer as ArrayBuffer], { type: 'application/postscript' }), `${safeName}.ai`);
+              triggerDownload(new Blob([bytes.slice()], { type: 'application/postscript' }), `${safeName}.ai`);
+              setNoticeBanner(`File "${safeName}.ai" berhasil diekspor.`);
             } else if (format === 'eps') {
               const epsText = exportToEps(exportDoc, printOpts);
               triggerDownload(new Blob([epsText], { type: 'application/postscript' }), `${safeName}.eps`);
               setNoticeBanner(`File PostScript EPS "${safeName}.eps" berhasil diekspor.`);
             } else if (format === 'pdf') {
               const bytes = exportToPdf(exportDoc, printOpts);
-              triggerDownload(new Blob([bytes.buffer as ArrayBuffer], { type: 'application/pdf' }), `${safeName}.pdf`);
+              triggerDownload(new Blob([bytes.slice()], { type: 'application/pdf' }), `${safeName}.pdf`);
             } else if (format === 'pdfx') {
               const std = printOpts?.pdfxStandard ?? 'PDF/X-1a:2001';
               const bytes = exportToPdfX(exportDoc, std, printOpts);
-              triggerDownload(new Blob([bytes.buffer as ArrayBuffer], { type: 'application/pdf' }), `${safeName}.pdfx.pdf`);
+              triggerDownload(new Blob([bytes.slice()], { type: 'application/pdf' }), `${safeName}.pdfx.pdf`);
             } else if (format === 'dxf') {
               triggerDownload(new Blob([exportToDxf(doc)], { type: 'application/dxf' }), `${safeName}.dxf`);
             } else if (format === 'plt') {
@@ -5681,7 +5701,7 @@ export default function App() {
     { id: 'cmd_about', label: 'About Naysoft Vecta (Tentang & Ekspor Logo)', category: 'Bantuan', action: () => setAboutModalOpen(true) },
     { id: 'cmd_check_updates', label: 'Cek Pembaruan Aplikasi (GitHub Release)', category: 'Bantuan', action: () => { setUpdateModalOpen(true); void handleCheckForUpdates(); } },
     { id: 'cmd_trace', label: 'Buka Image Trace (Raster ke Vektor)', category: 'Objek', action: () => setImageTraceOpen(true) },
-    { id: 'cmd_ai_vector', label: 'AI Vector Studio (Generate SVG)', category: 'Objek', action: () => setAiVectorModalOpen(true) },
+    { id: 'cmd_ai_vector', label: 'AI Vector Studio (Tulisan Bulat & SVG)', category: 'Objek', action: () => setAiVectorModalOpen(true) },
     { id: 'cmd_recolor', label: 'Recolor Artwork (Ganti Palet Massal)', category: 'Edit', action: () => setRecolorModalOpen(true) },
     { id: 'cmd_compound_shape', label: 'Buat Compound Shape (Non-Destruktif)', category: 'Objek', disabled: selectedIds.length < 2, action: () => handleCreateCompoundShape('unite') },
     { id: 'cmd_repeater', label: 'Live Repeater (Radial/Grid/Mirror)', category: 'Efek', disabled: selectedIds.length === 0, action: handleToggleLiveRepeater },
@@ -8811,6 +8831,7 @@ export default function App() {
         isOpen={aiVectorModalOpen}
         onClose={() => setAiVectorModalOpen(false)}
         onInsertSvg={handleInsertAiSvg}
+        onInsertSmartDesign={handleInsertSmartDesign}
       />
 
       <RecolorArtworkModal

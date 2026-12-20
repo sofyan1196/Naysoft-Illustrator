@@ -80,13 +80,24 @@ export function parseVectorFile(
     }
   }
 
-  // 2. Check embedded lossless VektorAI payload inside .ai if allowed
+  // 2. Check embedded lossless VektorAI payload inside .ai if allowed (supports single-line & chunked comments)
   if (!options.ignoreEmbeddedProject) {
     const marker = '%VEKTORAI_JSON:';
+    const contMarker = '%VEKTORAI_JSON_CONT:';
     const idx = text.indexOf(marker);
     if (idx !== -1) {
-      const lineEnd = text.indexOf('\n', idx);
-      const rawJson = text.slice(idx + marker.length, lineEnd === -1 ? undefined : lineEnd).trim();
+      const firstLineEnd = text.indexOf('\n', idx);
+      let rawJson = text
+        .slice(idx + marker.length, firstLineEnd === -1 ? undefined : firstLineEnd)
+        .trim();
+      let scanPos = firstLineEnd === -1 ? text.length : firstLineEnd + 1;
+      while (scanPos < text.length && text.startsWith(contMarker, scanPos)) {
+        const nextLineEnd = text.indexOf('\n', scanPos);
+        rawJson += text
+          .slice(scanPos + contMarker.length, nextLineEnd === -1 ? undefined : nextLineEnd)
+          .trim();
+        scanPos = nextLineEnd === -1 ? text.length : nextLineEnd + 1;
+      }
       try {
         const doc = JSON.parse(decodeURIComponent(rawJson));
         if (doc && doc.artboard && Array.isArray(doc.objects)) {

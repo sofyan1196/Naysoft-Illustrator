@@ -762,7 +762,7 @@ export const TopBar: React.FC<TopBarProps> = ({
                 <MenuItem label="Revert" shortcut={sc('cmd_file_revert', 'F12')} onClick={() => { setOpenMenu(null); onResetWorkspace(); }} />
                 <MenuSep />
                 {onOpenAiVectorModal && (
-                  <MenuItem label="Generate Vector (AI Stock)..." onClick={() => { setOpenMenu(null); onOpenAiVectorModal(); }} />
+                  <MenuItem label="AI Vector Studio (Tulisan Bulat & SVG)..." onClick={() => { setOpenMenu(null); onOpenAiVectorModal(); }} />
                 )}
                 <MenuItem
                   label="Place..."
@@ -1041,6 +1041,9 @@ export const TopBar: React.FC<TopBarProps> = ({
                 <MenuItem label="Area Type Tool" shortcut={sc('tool_areaType')} onClick={() => { setOpenMenu(null); onSelectTool('areaType'); }} />
                 <SubMenu label="Type on a Path">
                   <MenuItem label="Type on a Path Tool" shortcut={sc('tool_typeOnPath', 'Shift+T')} onClick={() => { setOpenMenu(null); onSelectTool('typeOnPath'); }} />
+                  {onOpenAiVectorModal && (
+                    <MenuItem label="Tulisan Bulat & Badge Otomatis (AI Studio)..." onClick={() => { setOpenMenu(null); onOpenAiVectorModal(); }} />
+                  )}
                 </SubMenu>
                 <MenuSep />
                 <MenuItem label="Find and Replace..." shortcut={sc('cmd_edit_findReplace', 'Shift+Ctrl+F')} onClick={() => { setOpenMenu(null); onOpenFindReplace(); }} />
@@ -1586,10 +1589,11 @@ export const TopBar: React.FC<TopBarProps> = ({
             type="button"
             onClick={onOpenAiVectorModal}
             aria-label="AI Vector Studio"
-            title="AI Vector Studio — Generate Vektor & Ikon"
-            className="hidden md:flex p-1 rounded text-[#B8B8B8] hover:text-white hover:bg-[#3A3A3A] items-center transition-colors shrink-0"
+            title="AI Vector Studio — Tulisan Bulat & Generate SVG"
+            className="px-2 py-0.5 rounded bg-[#2F80ED]/15 hover:bg-[#2F80ED]/25 border border-[#2F80ED]/45 text-[11px] font-medium text-[#93C5FD] flex items-center gap-1 transition-colors whitespace-nowrap shrink-0"
           >
-            <Sparkles className="w-3.5 h-3.5" />
+            <Sparkles className="w-3 h-3 text-[#60A5FA]" />
+            <span className="hidden md:inline">AI Studio</span>
           </button>
         )}
 

@@ -22,6 +22,8 @@ import {
   Trash2,
   X,
 } from 'lucide-react';
+import { Shirt3DMockupViewer, Shirt3DSpotInput } from './Shirt3DMockupViewer';
+import { detectGarmentType3D, resolveGarmentColorHex } from '../vector/mockup3d';
 import {
   BUILTIN_MOCKUP_TEMPLATES,
   CITITEX_TYPE_PRESETS,
@@ -1472,6 +1474,7 @@ export const CititexMockupModal: React.FC<CititexMockupModalProps> = ({
         return;
       }
 
+      if (mode === 'mockup_3d') return;
       if (mode !== 'multi_sheet') {
         await renderSlotToCanvas(targetCanvas, activeSlot, outWidth, outHeight, mode, combineSameTemplateSpots);
         return;
@@ -1581,9 +1584,35 @@ export const CititexMockupModal: React.FC<CititexMockupModalProps> = ({
     ]
   );
 
+  const garment3dType = useMemo(
+    () => detectGarmentType3D(activeSlot.spec.productName, activeTemplate.name),
+    [activeSlot.spec.productName, activeTemplate.name]
+  );
+
+  const garment3dColorHex = useMemo(
+    () =>
+      resolveGarmentColorHex(
+        activeTemplate.garmentColor,
+        activeSlot.spec.productName,
+        activeTemplate.name
+      ),
+    [activeTemplate.garmentColor, activeSlot.spec.productName, activeTemplate.name]
+  );
+
+  const garment3dSpots = useMemo<Shirt3DSpotInput[]>(() => {
+    return slots.map((sp) => {
+      const b = slotArtworkMap.get(sp.id) ?? activeArtworkBundle;
+      return {
+        slot: sp,
+        artworkSvgDataUrl: b.svgDataUrl,
+        artworkAspect: b.aspect,
+      };
+    });
+  }, [activeArtworkBundle, slotArtworkMap, slots]);
+
   // Re-render live preview canvas
   useEffect(() => {
-    if (!isOpen || !previewCanvasRef.current) return;
+    if (!isOpen || exportMode === 'mockup_3d' || !previewCanvasRef.current) return;
     let cancelled = false;
     const canvas = previewCanvasRef.current;
     renderCompositeToCanvas(canvas, 1180, 640, exportMode).catch(() => {
@@ -1597,8 +1626,9 @@ export const CititexMockupModal: React.FC<CititexMockupModalProps> = ({
   const handleExportPng = async (action: 'download' | 'clipboard' | 'artboard') => {
     setIsExporting(true);
     try {
+      const safeMode = exportMode === 'mockup_3d' ? 'mockup_only' : exportMode;
       const offscreen = document.createElement('canvas');
-      await renderCompositeToCanvas(offscreen, 1920, 1040, exportMode);
+      await renderCompositeToCanvas(offscreen, 1920, 1040, safeMode);
       const blob = await new Promise<Blob | null>((resolve) =>
         offscreen.toBlob((b) => resolve(b), 'image/png')
       );
@@ -1648,7 +1678,9 @@ export const CititexMockupModal: React.FC<CititexMockupModalProps> = ({
     setIsExporting(true);
     try {
       const targetMode =
-        exportMode === 'multi_sheet' || exportMode === 'row_lineup' ? 'cititex_pair' : exportMode;
+        exportMode === 'multi_sheet' || exportMode === 'row_lineup' || exportMode === 'mockup_3d'
+          ? 'cititex_pair'
+          : exportMode;
       for (let i = 0; i < slots.length; i++) {
         const slot = slots[i];
         const offscreen = document.createElement('canvas');
@@ -2563,6 +2595,7 @@ export const CititexMockupModal: React.FC<CititexMockupModalProps> = ({
               <div className="flex items-center gap-1 flex-wrap">
                 {([
                   { id: 'cititex_pair', label: 'Cititex Side-by-Side' },
+                  { id: 'mockup_3d', label: 'Mockup 3D' },
                   { id: 'row_lineup', label: `Jejer 1 Baris (${slots.length})` },
                   { id: 'multi_sheet', label: `Sheet Grid (${slots.length})` },
                   { id: 'mockup_only', label: 'Mockup Saja' },
@@ -2693,43 +2726,58 @@ export const CititexMockupModal: React.FC<CititexMockupModalProps> = ({
                   exportMode === 'row_lineup' ? 'max-w-4xl' : 'max-w-2xl'
                 }`}
               >
-                <div
-                  className={`relative rounded-xl overflow-hidden shadow-2xl border border-[#2F333D] ${
-                    exportMode === 'dtf_transparent'
-                      ? 'bg-[repeating-conic-gradient(#262930_0%_25%,#1E2026_0%_50%)] bg-[length:16px_16px]'
-                      : 'bg-[#1D1E22]'
-                  }`}
-                >
-                  <canvas
-                    ref={previewCanvasRef}
-                    data-testid="cititex-proof-canvas"
-                    onPointerDown={handleCanvasPointerDown}
-                    onPointerMove={handleCanvasPointerMove}
-                    onPointerUp={handleCanvasPointerUp}
-                    onPointerLeave={handleCanvasPointerUp}
-                    className={`max-w-full max-h-[395px] w-auto h-auto block ${
-                      exportMode === 'cititex_pair' ||
-                      exportMode === 'mockup_only' ||
-                      exportMode === 'row_lineup'
-                        ? 'cursor-move'
-                        : 'cursor-default'
-                    }`}
+                {exportMode === 'mockup_3d' ? (
+                  <Shirt3DMockupViewer
+                    garmentType={garment3dType}
+                    garmentColorHex={garment3dColorHex}
+                    garmentImageDataUrl={activeTemplate.imageDataUrl}
+                    colorLabel={activeTemplate.garmentColor || ''}
+                    productLabel={activeSlot.spec.productName || activeTemplate.name}
+                    activeSide={activeSlot.spec.side}
+                    spots={garment3dSpots}
+                    useSampledPhotoColor={activeTemplate.source === 'web' || activeTemplate.source === 'local'}
                   />
-                </div>
-                <p className="text-[11px] text-[#9CA3AF] flex items-center gap-1.5 text-center">
-                  <Move className="w-3 h-3 text-[#60A5FA] shrink-0" />
-                  <span>
-                    {exportMode === 'row_lineup'
-                      ? `Mode Jejer ${slots.length} Sisi · Klik/seret langsung sablon di salah satu kolom, atau klik "Kirim Jejer ke Kanvas" untuk edit bebas di pasteboard`
-                      : exportMode === 'multi_sheet'
-                      ? `Menampilkan sheet gabungan ${slots.length} sisi cetak sekaligus · Klik pill sisi di atas untuk edit masing-masing titik`
-                      : `Seret desain di foto sebelah kiri untuk atur posisi ${activeSlot.spec.side} · ${activeArtworkBundle.objectCount} objek aktif${
-                          siblingSpotsOnSameTemplate.length > 1
-                            ? ` (${siblingSpotsOnSameTemplate.length} spot di baju ini)`
-                            : ''
+                ) : (
+                  <>
+                    <div
+                      className={`relative rounded-xl overflow-hidden shadow-2xl border border-[#2F333D] ${
+                        exportMode === 'dtf_transparent'
+                          ? 'bg-[repeating-conic-gradient(#262930_0%_25%,#1E2026_0%_50%)] bg-[length:16px_16px]'
+                          : 'bg-[#1D1E22]'
+                      }`}
+                    >
+                      <canvas
+                        ref={previewCanvasRef}
+                        data-testid="cititex-proof-canvas"
+                        onPointerDown={handleCanvasPointerDown}
+                        onPointerMove={handleCanvasPointerMove}
+                        onPointerUp={handleCanvasPointerUp}
+                        onPointerLeave={handleCanvasPointerUp}
+                        className={`max-w-full max-h-[395px] w-auto h-auto block ${
+                          exportMode === 'cititex_pair' ||
+                          exportMode === 'mockup_only' ||
+                          exportMode === 'row_lineup'
+                            ? 'cursor-move'
+                            : 'cursor-default'
                         }`}
-                  </span>
-                </p>
+                      />
+                    </div>
+                    <p className="text-[11px] text-[#9CA3AF] flex items-center gap-1.5 text-center">
+                      <Move className="w-3 h-3 text-[#60A5FA] shrink-0" />
+                      <span>
+                        {exportMode === 'row_lineup'
+                          ? `Mode Jejer ${slots.length} Sisi · Klik/seret langsung sablon di salah satu kolom, atau klik "Kirim Jejer ke Kanvas" untuk edit bebas di pasteboard`
+                          : exportMode === 'multi_sheet'
+                          ? `Menampilkan sheet gabungan ${slots.length} sisi cetak sekaligus · Klik pill sisi di atas untuk edit masing-masing titik`
+                          : `Seret desain di foto sebelah kiri untuk atur posisi ${activeSlot.spec.side} · ${activeArtworkBundle.objectCount} objek aktif${
+                              siblingSpotsOnSameTemplate.length > 1
+                                ? ` (${siblingSpotsOnSameTemplate.length} spot di baju ini)`
+                                : ''
+                            }`}
+                      </span>
+                    </p>
+                  </>
+                )}
               </div>
             </div>
 

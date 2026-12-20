@@ -93,6 +93,7 @@ export type ProofExportMode =
   | 'row_lineup'
   | 'multi_sheet'
   | 'mockup_only'
+  | 'mockup_3d'
   | 'artwork_dark'
   | 'dtf_transparent';
 
@@ -1368,6 +1369,7 @@ export function buildCititexExportFilename(
   if (mode === 'row_lineup') return `cititex-jejer-${safeBase || 'order'}.png`;
   if (mode === 'multi_sheet') return `cititex-multi-sisi-${safeBase || 'order'}.png`;
   if (mode === 'mockup_only') return `mockup-${safeBase || 'kaos'}-${sideSlug}.png`;
+  if (mode === 'mockup_3d') return `mockup-3d-${safeBase || 'kaos'}-${sideSlug}.png`;
   if (mode === 'dtf_transparent') return `cetak-${safeBase || 'artwork'}-${sideSlug}-${dims}.png`;
   if (mode === 'artwork_dark') return `proof-artwork-${safeBase || 'desain'}-${sideSlug}.png`;
   return `cititex-proforma-${safeBase || 'order'}-${sideSlug}-${dims}.png`;

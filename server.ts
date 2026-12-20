@@ -136,7 +136,7 @@ async function startServer(): Promise<void> {
     } catch {
       // fallback
     }
-    return '1.6.0';
+    return '1.7.0';
   };
 
   const deriveBuildNumber = (version: string): string => {
@@ -493,7 +493,7 @@ async function startServer(): Promise<void> {
         headers: {
           'User-Agent': 'NAYSOFT-VECTA-MockupFetcher/1.0',
           Referer: 'https://cititex.com/',
-          Accept: 'image/webp,image/png,image/jpeg,image/*;q=0.8',
+          Accept: 'image/png,image/jpeg,image/webp;q=0.8,image/*;q=0.7',
         },
       });
 

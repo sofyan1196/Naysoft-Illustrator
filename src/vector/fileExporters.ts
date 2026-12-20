@@ -999,7 +999,7 @@ function decodeBase64ToBytes(b64: string): Uint8Array | null {
 }
 
 function decodeImageDataUrl(href: string): { mime: 'png' | 'jpeg'; bytes: Uint8Array } | null {
-  const m = href.match(/^data:image\/[^;]+;base64,(.+)$/i);
+  const m = href.match(/^data:image\/[^;]+(?:;[^;,=]+=[^;,]+)*;base64,([\s\S]+)$/i);
   if (!m) return null;
   const bytes = decodeBase64ToBytes(m[1]);
   if (!bytes || bytes.length < 8) return null;
@@ -1015,38 +1015,59 @@ function decodeImageDataUrl(href: string): { mime: 'png' | 'jpeg'; bytes: Uint8A
 
 function parseJpegInfo(
   bytes: Uint8Array
-): { width: number; height: number; components: number; isProgressive: boolean } | null {
+): { width: number; height: number; components: number; isProgressive: boolean; marker: number } | null {
   if (bytes.length < 4 || bytes[0] !== 0xff || bytes[1] !== 0xd8) return null;
   let i = 2;
-  while (i + 9 < bytes.length) {
+  while (i + 3 < bytes.length) {
     if (bytes[i] !== 0xff) {
       i++;
       continue;
     }
-    const marker = bytes[i + 1];
-    if (marker === 0x00 || (marker >= 0xd0 && marker <= 0xd8)) {
-      i += 2;
+    while (i < bytes.length && bytes[i] === 0xff) i++;
+    if (i >= bytes.length) break;
+    const marker = bytes[i];
+    i++;
+    if (marker === 0x00 || (marker >= 0xd0 && marker <= 0xd8) || marker === 0x01) {
       continue;
     }
     if (marker === 0xd9 || marker === 0xda) break;
-    const len = (bytes[i + 2] << 8) | bytes[i + 3];
-    if (len < 2) break;
+    if (i + 1 >= bytes.length) break;
+    const len = (bytes[i] << 8) | bytes[i + 1];
+    if (len < 2 || i + len > bytes.length) break;
     if (
       (marker >= 0xc0 && marker <= 0xc3) ||
       (marker >= 0xc5 && marker <= 0xc7) ||
       (marker >= 0xc9 && marker <= 0xcb) ||
       (marker >= 0xcd && marker <= 0xcf)
     ) {
-      const h = (bytes[i + 5] << 8) | bytes[i + 6];
-      const w = (bytes[i + 7] << 8) | bytes[i + 8];
-      const components = bytes[i + 9] || 3;
+      if (i + 7 >= bytes.length) break;
+      const h = (bytes[i + 3] << 8) | bytes[i + 4];
+      const w = (bytes[i + 5] << 8) | bytes[i + 6];
+      const components = bytes[i + 7] || 3;
       if (w > 0 && h > 0) {
-        return { width: w, height: h, components, isProgressive: marker === 0xc2 || marker === 0xca };
+        return {
+          width: w,
+          height: h,
+          components,
+          isProgressive: marker === 0xc2 || marker === 0xca,
+          marker,
+        };
       }
     }
-    i += 2 + len;
+    i += len;
   }
   return null;
+}
+
+/**
+ * Checks whether raw JPEG bytes are strictly baseline sequential DCT (SOF0 = 0xC0)
+ * with 1 (Grayscale) or 3 (RGB/YCbCr) components so Adobe Illustrator's /DCTDecode
+ * parser decodes every image reliably without aborting page content streams.
+ */
+export function isBaselinePdfSafeJpeg(bytes: Uint8Array): boolean {
+  const info = parseJpegInfo(bytes);
+  if (!info) return false;
+  return info.marker === 0xc0 && (info.components === 1 || info.components === 3);
 }
 
 function paethPredictor(a: number, b: number, c: number): number {
@@ -1180,9 +1201,10 @@ function decodePngToRgbAndAlpha(
       if (al < 255) hasTransparency = true;
     } else if (colorType === 3 && plte) {
       const idx = pixels[i];
-      rgb[i * 3] = plte[idx * 3] ?? 0;
-      rgb[i * 3 + 1] = plte[idx * 3 + 1] ?? 0;
-      rgb[i * 3 + 2] = plte[idx * 3 + 2] ?? 0;
+      const pOff = idx * 3;
+      rgb[i * 3] = pOff < plte.length ? plte[pOff] : 0;
+      rgb[i * 3 + 1] = pOff + 1 < plte.length ? plte[pOff + 1] : 0;
+      rgb[i * 3 + 2] = pOff + 2 < plte.length ? plte[pOff + 2] : 0;
       const al = trns && idx < trns.length ? trns[idx] : 255;
       alpha[i] = al;
       if (al < 255) hasTransparency = true;
@@ -1486,6 +1508,9 @@ function buildPageStream(
     }
 
     if (obj.type === 'image') {
+      if (!Number.isFinite(obj.width) || !Number.isFinite(obj.height) || obj.width <= 0.01 || obj.height <= 0.01) {
+        return;
+      }
       const isMissing = obj.embedMode === 'linked' && obj.linkStatus === 'missing';
       const imName = !isMissing ? collector.registerImage(obj) : null;
       if (imName) {
@@ -1823,27 +1848,9 @@ function buildPageStream(
     }
   }
 
-  for (const layer of doc.layers) {
-    if (!isLayerEffectivelyVisible(doc.layers, layer.id)) continue;
-    const layerObjs = doc.objects.filter((o) => {
-      if (o.layerId !== layer.id || !o.visible || (o.isClipMask && !o.preserveMaskAppearance)) {
-        return false;
-      }
-      if (context?.filterToPageBounds) {
-        return objectIntersectsPageBounds(
-          getExportObjectBounds(o),
-          abX - bleedPx - 2,
-          abY - bleedPx - 2,
-          width + bleedPx * 2 + 4,
-          height + bleedPx * 2 + 4
-        );
-      }
-      return true;
-    });
-    if (layerObjs.length === 0) continue;
-
-    streamLines.push(`%Layer: ${layer.name.replace(/[\r\n]/g, ' ')}`);
-    const ocgEntry = context?.layerOcgMap.get(layer.id);
+  const emitLayerBatch = (batchName: string, layerObjs: VectorObject[], ocgEntry?: { resName: string; objNum: number }) => {
+    if (layerObjs.length === 0) return;
+    streamLines.push(`%Layer: ${batchName.replace(/[\r\n]/g, ' ')}`);
     if (ocgEntry) {
       streamLines.push(`/OC /${ocgEntry.resName} BDC`);
     }
@@ -1898,6 +1905,35 @@ function buildPageStream(
     if (ocgEntry) {
       streamLines.push('EMC');
     }
+  };
+
+  const knownLayerIds = new Set(doc.layers.map((l) => l.id));
+  const shouldIncludeObjectOnPage = (o: VectorObject) => {
+    if (!o.visible || (o.isClipMask && !o.preserveMaskAppearance)) {
+      return false;
+    }
+    if (context?.filterToPageBounds) {
+      return objectIntersectsPageBounds(
+        getExportObjectBounds(o),
+        abX - bleedPx - 2,
+        abY - bleedPx - 2,
+        width + bleedPx * 2 + 4,
+        height + bleedPx * 2 + 4
+      );
+    }
+    return true;
+  };
+
+  for (const layer of doc.layers) {
+    if (!isLayerEffectivelyVisible(doc.layers, layer.id)) continue;
+    const layerObjs = doc.objects.filter((o) => o.layerId === layer.id && shouldIncludeObjectOnPage(o));
+    emitLayerBatch(layer.name, layerObjs, context?.layerOcgMap.get(layer.id));
+  }
+
+  // Emit any visible objects whose layerId is not present in doc.layers (matches canvas behavior)
+  const orphanObjs = doc.objects.filter((o) => !knownLayerIds.has(o.layerId) && shouldIncludeObjectOnPage(o));
+  if (orphanObjs.length > 0) {
+    emitLayerBatch('Unassigned Objects', orphanObjs, context?.layerOcgMap.get('__orphan__'));
   }
 
   if (includeMarks) {
@@ -1960,13 +1996,41 @@ function buildPdfDocument(
     let maxY = Math.max(...sourcePages.map((p) => p.y + p.height));
 
     const pad = 16;
+    let expandedMinX = false;
+    let expandedMinY = false;
+    let expandedMaxX = false;
+    let expandedMaxY = false;
     for (const obj of visibleObjects) {
       const ob = getExportObjectBounds(obj);
-      if (ob.x < minX) minX = ob.x - pad;
-      if (ob.y < minY) minY = ob.y - pad;
-      if (ob.x + ob.width > maxX) maxX = ob.x + ob.width + pad;
-      if (ob.y + ob.height > maxY) maxY = ob.y + ob.height + pad;
+      if (
+        !Number.isFinite(ob.x) ||
+        !Number.isFinite(ob.y) ||
+        !Number.isFinite(ob.width) ||
+        !Number.isFinite(ob.height)
+      ) {
+        continue;
+      }
+      if (ob.x < minX) {
+        minX = ob.x;
+        expandedMinX = true;
+      }
+      if (ob.y < minY) {
+        minY = ob.y;
+        expandedMinY = true;
+      }
+      if (ob.x + ob.width > maxX) {
+        maxX = ob.x + ob.width;
+        expandedMaxX = true;
+      }
+      if (ob.y + ob.height > maxY) {
+        maxY = ob.y + ob.height;
+        expandedMaxY = true;
+      }
     }
+    if (expandedMinX) minX -= pad;
+    if (expandedMinY) minY -= pad;
+    if (expandedMaxX) maxX += pad;
+    if (expandedMaxY) maxY += pad;
 
     pages = [
       {
@@ -1994,6 +2058,7 @@ function buildPdfDocument(
   // Allocate Optional Content Groups (/OCG) for layers so Adobe Illustrator shows separate layers
   const layerOcgMap = new Map<string, { resName: string; objNum: number }>();
   const layerOcgEntries: Array<{ resName: string; objNum: number }> = [];
+  const knownLayerIdsForOcg = new Set(doc.layers.map((l) => l.id));
   for (const layer of doc.layers) {
     if (!isLayerEffectivelyVisible(doc.layers, layer.id)) continue;
     const hasObjs = visibleObjects.some((o) => o.layerId === layer.id);
@@ -2002,6 +2067,13 @@ function buildPdfDocument(
     const objNum = collector.allocAscii(`<< /Type /OCG /Name (${escapePdfLiteralString(layer.name)}) >>`);
     const entry = { resName, objNum };
     layerOcgMap.set(layer.id, entry);
+    layerOcgEntries.push(entry);
+  }
+  if (visibleObjects.some((o) => !knownLayerIdsForOcg.has(o.layerId))) {
+    const resName = `OC${layerOcgEntries.length + 1}`;
+    const objNum = collector.allocAscii(`<< /Type /OCG /Name (Unassigned Objects) >>`);
+    const entry = { resName, objNum };
+    layerOcgMap.set('__orphan__', entry);
     layerOcgEntries.push(entry);
   }
 
@@ -2054,7 +2126,7 @@ function buildPdfDocument(
     const bleedBox = `[${round2(markPad - bleedPx)} ${round2(markPad - bleedPx)} ${round2(markPad + ab.width + bleedPx)} ${round2(markPad + ab.height + bleedPx)}]`;
     pageEntries.push({
       num: pageNum,
-      head: `${pageNum} 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 ${mediaW} ${mediaH}] /TrimBox ${trimBox} /BleedBox ${bleedBox} /ArtBox ${trimBox} /Resources << ${fontDict} /ExtGState << ${extGsDictEntries} >>${shadingDictClause}${xObjectDictClause}${propertiesDictClause} >> /Contents ${contentNum} 0 R >>\nendobj\n`,
+      head: `${pageNum} 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 ${mediaW} ${mediaH}] /TrimBox ${trimBox} /BleedBox ${bleedBox} /ArtBox ${trimBox} /Resources << /ProcSet [/PDF /Text /ImageB /ImageC /ImageI] ${fontDict} /ExtGState << ${extGsDictEntries} >>${shadingDictClause}${xObjectDictClause}${propertiesDictClause} >> /Contents ${contentNum} 0 R >>\nendobj\n`,
     });
   }
 
@@ -2116,10 +2188,19 @@ function buildPdfDocument(
     if (obj.tail) pushText(obj.tail);
   }
 
-  // Emit lossless project comment BEFORE xref so startxref + %%EOF remain at the very end of file
+  // Emit lossless project comment BEFORE xref using chunked lines so Adobe Illustrator never hits
+  // PDF single-line comment buffer limits on documents containing large embedded mockup images.
   if (includeAiProject) {
     const encodedProject = encodeURIComponent(JSON.stringify(doc));
-    pushText(`%VEKTORAI_JSON:${encodedProject}\n`);
+    const CHUNK_LEN = 3900;
+    if (encodedProject.length <= CHUNK_LEN) {
+      pushText(`%VEKTORAI_JSON:${encodedProject}\n`);
+    } else {
+      pushText(`%VEKTORAI_JSON:${encodedProject.slice(0, CHUNK_LEN)}\n`);
+      for (let off = CHUNK_LEN; off < encodedProject.length; off += CHUNK_LEN) {
+        pushText(`%VEKTORAI_JSON_CONT:${encodedProject.slice(off, off + CHUNK_LEN)}\n`);
+      }
+    }
   }
 
   const maxObjNum = allObjs.length > 0 ? allObjs[allObjs.length - 1].num : 0;

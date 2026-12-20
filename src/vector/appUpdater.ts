@@ -119,7 +119,7 @@ export function deriveBuildNumber(version: string): string {
 export const APP_VERSION: string =
   typeof import.meta !== 'undefined' && import.meta.env?.VITE_APP_VERSION
     ? String(import.meta.env.VITE_APP_VERSION)
-    : '1.6.0';
+    : '1.7.0';
 
 export const APP_BUILD: string =
   typeof import.meta !== 'undefined' && import.meta.env?.VITE_APP_BUILD

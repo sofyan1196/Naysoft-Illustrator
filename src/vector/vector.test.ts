@@ -112,6 +112,7 @@ import {
   exportToPdfX,
   exportToPlt,
   exportToSvg,
+  isBaselinePdfSafeJpeg,
 } from './fileExporters';
 import {
   computeEan13CheckDigit,
@@ -322,6 +323,29 @@ import {
   parseMacrosJson,
   serializeMacrosJson,
 } from './graphAndMacro';
+import {
+  DEFAULT_SMART_DESIGN_CONFIG,
+  buildSmartCircularBadgeObjects,
+  getSmartDesignDiameterPx,
+  parseSmartDesignPrompt,
+  renderSmartBadgePreviewSvg,
+} from './smartDesign';
+import {
+  QUICK_COLORS_3D,
+  computeDominantFabricHexFromRgba,
+  computeGarmentDyeRgb,
+  detectGarmentType3D,
+  getCameraPresetForSide,
+  getFabricMaterialParams,
+  getGarmentPrintBox3D,
+  getPanelForSide,
+  getStudioBackdropConfig,
+  hexToRgb,
+  isLightHexColor,
+  mapPlacementToPanelRect,
+  resolveGarmentColorHex,
+  stepTurntableAngle,
+} from './mockup3d';
 import { TOOL_CURSORS, resolveCanvasToolCursor } from '../components/toolCursors';
 import {
   DEFAULT_SHORTCUTS,
@@ -3792,12 +3816,12 @@ test('NAYSOFT VECTA brand identity, SVG variants, and Windows .ICO builder produ
   assert.equal(BRAND_INFO.brandName, 'NAYSOFT');
   assert.equal(BRAND_INFO.productName, 'NAYSOFT VECTA');
   assert.equal(BRAND_INFO.developer, 'Sofyan Hadi');
-  assert.equal(deriveBuildNumber('1.6.0'), '1600');
-  assert.equal(deriveBuildNumber('v1.6.2-beta.1'), '1602');
-  assert.equal(BRAND_INFO.version, '1.6.0');
-  assert.equal(BRAND_INFO.build, '1600');
-  assert.equal(APP_VERSION, '1.6.0');
-  assert.equal(APP_BUILD, '1600');
+  assert.equal(deriveBuildNumber('1.7.0'), '1700');
+  assert.equal(deriveBuildNumber('v1.7.2-beta.1'), '1702');
+  assert.equal(BRAND_INFO.version, '1.7.0');
+  assert.equal(BRAND_INFO.build, '1700');
+  assert.equal(APP_VERSION, '1.7.0');
+  assert.equal(APP_BUILD, '1700');
 
   const iconDark = buildBrandLogoSvg('icon-dark');
   const iconLight = buildBrandLogoSvg('icon-light');
@@ -6882,6 +6906,189 @@ test('exportToAi sniffs binary magic bytes for mislabeled PNG/JPEG/CMYK images a
   assert.ok(aiText.includes('/ColorSpace /DeviceGray'));
 });
 
+test('exportToAi chunks VEKTORAI_JSON safely, validates baseline JPEG headers past 3KB metadata, emits orphan layers & ProcSet, and keeps exact xref offsets', () => {
+  const makeJpegHeader = (sofMarker: number, comps: number, appPadBytes = 0) => {
+    const appLen = appPadBytes > 0 ? appPadBytes + 2 : 0;
+    const total = 2 + (appPadBytes > 0 ? 2 + appLen : 0) + 11 + 2;
+    const b = new Uint8Array(total);
+    let p = 0;
+    b[p++] = 0xff;
+    b[p++] = 0xd8;
+    if (appPadBytes > 0) {
+      b[p++] = 0xff;
+      b[p++] = 0xe2; // APP2 ICC-style marker
+      b[p++] = (appLen >> 8) & 0xff;
+      b[p++] = appLen & 0xff;
+      p += appPadBytes;
+    }
+    b[p++] = 0xff;
+    b[p++] = sofMarker;
+    b[p++] = 0x00;
+    b[p++] = 0x0b;
+    b[p++] = 0x08; // 8-bit
+    b[p++] = 0x00;
+    b[p++] = 0x10; // h=16
+    b[p++] = 0x00;
+    b[p++] = 0x20; // w=32
+    b[p++] = comps;
+    b[p++] = 0x01;
+    b[p++] = 0x11;
+    b[p++] = 0x00;
+    return b;
+  };
+
+  assert.equal(isBaselinePdfSafeJpeg(makeJpegHeader(0xc0, 3)), true);
+  assert.equal(isBaselinePdfSafeJpeg(makeJpegHeader(0xc0, 1)), true);
+  assert.equal(isBaselinePdfSafeJpeg(makeJpegHeader(0xc0, 3, 5000)), true, 'Must scan past 3KB APP metadata');
+  assert.equal(isBaselinePdfSafeJpeg(makeJpegHeader(0xc2, 3)), false, 'Must reject progressive JPEG SOF2');
+  assert.equal(isBaselinePdfSafeJpeg(makeJpegHeader(0xc0, 4)), false, 'Must reject 4-component CMYK JPEG');
+  assert.equal(isBaselinePdfSafeJpeg(makeJpegHeader(0xc0, 4, 5000)), false, 'Must reject CMYK JPEG past 3KB APP metadata');
+  assert.equal(isBaselinePdfSafeJpeg(makeJpegHeader(0xc9, 3)), false, 'Must reject arithmetic-coded JPEG SOF9');
+
+  // Build valid 2x2 RGBA PNG formatted with MIME line breaks
+  const makeCrc32 = (buf: Uint8Array) => {
+    let c = 0xffffffff;
+    for (const byte of buf) {
+      c ^= byte;
+      for (let k = 0; k < 8; k++) c = (c >>> 1) ^ (0xedb88320 & -(c & 1));
+    }
+    return (c ^ 0xffffffff) >>> 0;
+  };
+  const makePngChunk = (type: string, data: Uint8Array) => {
+    const out = new Uint8Array(12 + data.length);
+    const dv = new DataView(out.buffer);
+    dv.setUint32(0, data.length);
+    for (let i = 0; i < 4; i++) out[4 + i] = type.charCodeAt(i);
+    out.set(data, 8);
+    dv.setUint32(8 + data.length, makeCrc32(out.subarray(4, 8 + data.length)));
+    return out;
+  };
+  const ihdr = new Uint8Array(13);
+  const dv = new DataView(ihdr.buffer);
+  dv.setUint32(0, 2);
+  dv.setUint32(4, 2);
+  ihdr[8] = 8;
+  ihdr[9] = 6;
+  const rawPx = new Uint8Array([0, 255, 80, 20, 255, 0, 120, 200, 200, 0, 10, 20, 30, 255, 200, 200, 200, 255]);
+  const sig = new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10]);
+  const c1 = makePngChunk('IHDR', ihdr);
+  const c2 = makePngChunk('IDAT', zlibSync(rawPx));
+  const c3 = makePngChunk('IEND', new Uint8Array(0));
+  const pngBytes = new Uint8Array(sig.length + c1.length + c2.length + c3.length);
+  let cursor = 0;
+  for (const part of [sig, c1, c2, c3]) {
+    pngBytes.set(part, cursor);
+    cursor += part.length;
+  }
+  const b64Raw = Buffer.from(pngBytes).toString('base64');
+  const wrappedB64 = b64Raw.replace(/(.{24})/g, '$1\n');
+  const multiLinePngHref = `data:image/png;charset=utf-8;base64,${wrappedB64}`;
+
+  const doc = createStarterDocument();
+  doc.title = 'MultiMockupTest';
+  doc.artboards = [
+    { id: 'ab1', name: 'Artboard 1', x: 0, y: 0, width: 900, height: 640, background: '#FFFFFF' },
+    { id: 'ab2', name: 'Mockup Jejer', x: 980, y: 0, width: 1884, height: 886, background: '#F3F4F6' },
+  ];
+  doc.activeArtboardId = 'ab2';
+  doc.objects = [
+    {
+      id: 'img_above',
+      type: 'image',
+      name: 'Orange Top',
+      x: 1100,
+      y: -1000,
+      width: 300,
+      height: 360,
+      naturalWidth: 2,
+      naturalHeight: 2,
+      href: multiLinePngHref,
+      embedMode: 'embedded',
+      linkStatus: 'ok',
+      fill: null,
+      stroke: null,
+      strokeWidth: 0,
+      opacity: 1,
+      rotation: 0,
+      visible: true,
+      locked: false,
+      layerId: 'orphan_layer_missing',
+    },
+    {
+      id: 'img_zero',
+      type: 'image',
+      name: 'Zero Size Guard',
+      x: 100,
+      y: 100,
+      width: 0,
+      height: 0,
+      naturalWidth: 2,
+      naturalHeight: 2,
+      href: multiLinePngHref,
+      embedMode: 'embedded',
+      linkStatus: 'ok',
+      fill: null,
+      stroke: null,
+      strokeWidth: 0,
+      opacity: 1,
+      rotation: 0,
+      visible: true,
+      locked: false,
+      layerId: doc.layers[0].id,
+    },
+    ...Array.from({ length: 12 }, (_, idx) => ({
+      id: `rect_pad_${idx}`,
+      type: 'rect' as const,
+      name: `Metadata Padding Object With Long Name ${idx} ${'X'.repeat(240)}`,
+      x: 1000 + idx * 40,
+      y: 40,
+      width: 30,
+      height: 30,
+      rx: 0,
+      fill: '#2680EB',
+      stroke: null,
+      strokeWidth: 0,
+      opacity: 1,
+      rotation: 0,
+      visible: true,
+      locked: false,
+      layerId: doc.layers[0].id,
+    })),
+  ];
+
+  const aiBytes = exportToAi(doc);
+  const aiText = new TextDecoder('latin1').decode(aiBytes);
+
+  assert.ok(aiText.includes('/MediaBox [0 0 2864 1902]'), 'Unified AI MediaBox must enclose negative-Y artwork once with padding');
+  assert.ok(aiText.includes('/ProcSet [/PDF /Text /ImageB /ImageC /ImageI]'));
+  assert.ok(aiText.includes('/Im1 Do'), 'Multi-line base64 PNG on orphan layer must embed and draw cleanly');
+  assert.ok(aiText.includes('Unassigned Objects'), 'Orphan layer objects must be preserved in an OCG layer');
+  assert.ok(!aiText.includes('0 0 0 0'), 'Zero-size image must not emit degenerate CTM');
+
+  const jsonStart = aiText.indexOf('%VEKTORAI_JSON:');
+  const xrefIdx = aiText.indexOf('\nxref\n');
+  assert.ok(jsonStart > 0 && xrefIdx > jsonStart);
+  assert.ok(aiText.includes('%VEKTORAI_JSON_CONT:'), 'Large embedded project metadata must be chunked across comment lines');
+  const commentLines = aiText.slice(jsonStart, xrefIdx).split('\n').filter(Boolean);
+  for (const ln of commentLines) {
+    assert.ok(ln.length <= 4000, `PDF comment line exceeded safe length: ${ln.length}`);
+  }
+
+  // Round-trip via parseVectorFile must reconstruct chunked %VEKTORAI_JSON_CONT cleanly
+  const roundTripped = parseVectorFile(aiBytes, 'Chunked.ai');
+  assert.equal(roundTripped.objects.length, doc.objects.length);
+  assert.equal(roundTripped.objects[0].layerId, 'orphan_layer_missing');
+
+  // Verify xref table offsets point precisely to each "N 0 obj"
+  const xrefLines = aiText.slice(xrefIdx + 1).split('\n');
+  const totalObjs = parseInt(xrefLines[1].split(' ')[1], 10);
+  for (let n = 1; n < totalObjs; n++) {
+    const off = parseInt(xrefLines[2 + n].slice(0, 10), 10);
+    const slice = new TextDecoder('latin1').decode(aiBytes.subarray(off, off + 16));
+    assert.ok(slice.startsWith(`${n} 0 obj\n`), `Bad xref offset for obj ${n}: ${slice}`);
+  }
+});
+
 test('parseVectorFile handles real Adobe Illustrator PDF/AI files with AIPrivateData, empty/TrimBox pages, scn CMYK colors, OCG layers, and compound holes', () => {
   // 1. Synthetic Illustrator-style 2-page PDF: empty Page 1 + artwork Page 2 with TrimBox, /OCG, CMYK scn, compound O hole, and AIPrivateData blob with unmatched delimiters
   const emptyStream = '/OC /MC0 BDC\nEMC\n';
@@ -7228,4 +7435,217 @@ test('resolveDesktopTitlebarLayout and Electron frameless chrome configuration m
   assert.ok(preloadCjs.includes('closeWindow'));
   assert.ok(preloadCjs.includes('onWindowStateChange'));
 });
+
+test('smartDesign parseSmartDesignPrompt parses Indonesian circular text, stamp, color, size, and ornament commands accurately', () => {
+  const coffee = parseSmartDesignPrompt(
+    "Buat tulisan bulat atas 'KOPI NUSANTARA', bawah 'EST. 2026', warna cokelat tua dengan garis lingkaran ganda"
+  );
+  assert.equal(coffee.config.topText, 'KOPI NUSANTARA');
+  assert.equal(coffee.config.bottomText, 'EST. 2026');
+  assert.equal(coffee.config.style, 'doubleCircle');
+  assert.equal(coffee.config.primaryColor, '#5C3A21');
+  assert.ok(coffee.summary.length >= 4);
+
+  const stamp = parseSmartDesignPrompt(
+    "Stempel bulat ukuran 5 cm teks atas 'TOKO ROTI MAKMUR', bawah 'JAKARTA', tengah 'LUNAS', warna merah marun tanpa bintang"
+  );
+  assert.equal(stamp.config.style, 'stamp');
+  assert.equal(stamp.config.diameter, 5);
+  assert.equal(stamp.config.unit, 'cm');
+  assert.equal(stamp.config.topText, 'TOKO ROTI MAKMUR');
+  assert.equal(stamp.config.bottomText, 'JAKARTA');
+  assert.equal(stamp.config.centerText, 'LUNAS');
+  assert.equal(stamp.config.centerSubtext, '');
+  assert.equal(stamp.config.primaryColor, '#881337');
+  assert.equal(stamp.config.ornament, 'none');
+  assert.equal(stamp.config.bgFill, null);
+  assert.equal(stamp.config.strokeWidth, 2);
+  assert.ok(Math.abs(getSmartDesignDiameterPx(stamp.config) - 142) <= 2);
+
+  const seal = parseSmartDesignPrompt(
+    "Badge segel gerigi 'PREMIUM' 'ASLI 100%' warna #0F766E titik"
+  );
+  assert.equal(seal.config.style, 'scallop');
+  assert.equal(seal.config.topText, 'PREMIUM');
+  assert.equal(seal.config.bottomText, 'ASLI 100%');
+  assert.equal(seal.config.primaryColor, '#0F766E');
+  assert.equal(seal.config.ornament, 'dot');
+
+  const arcOnly = parseSmartDesignPrompt(
+    "Tulisan melengkung saja 'GRAND OPENING' warna biru navy tanpa lingkaran"
+  );
+  assert.equal(arcOnly.config.style, 'arcOnly');
+  assert.equal(arcOnly.config.topText, 'GRAND OPENING');
+  assert.equal(arcOnly.config.primaryColor, '#1E3A8A');
+});
+
+test('smartDesign buildSmartCircularBadgeObjects produces symmetric native Type-on-Path text, upright ornaments, and exportable SVG/AI', () => {
+  const cx = 450;
+  const cy = 320;
+  const built = buildSmartCircularBadgeObjects(
+    {
+      ...DEFAULT_SMART_DESIGN_CONFIG,
+      topText: 'KOPI NUSANTARA',
+      bottomText: 'EST. 2026',
+      centerText: 'KN',
+      centerSubtext: 'ROASTERY',
+      diameter: 300,
+      unit: 'px',
+      style: 'stamp',
+      ornament: 'star',
+      flipBottomReadable: true,
+    },
+    { x: cx, y: cy },
+    'layer-1'
+  );
+
+  assert.equal(built.diameterPx, 300);
+  assert.ok(built.objects.length >= 8);
+  assert.ok(built.objects.every((o) => o.groupId === built.group.id && o.layerId === 'layer-1'));
+
+  const textPaths = built.objects.filter(
+    (o): o is Extract<VectorObject, { type: 'text' }> =>
+      o.type === 'text' && o.typeMode === 'onPath'
+  );
+  assert.equal(textPaths.length, 2);
+
+  const topTextObj = textPaths.find((o) => o.pathStartOffset === 0)!;
+  const botTextObj = textPaths.find((o) => o.pathStartOffset === 50)!;
+  assert.ok(topTextObj && botTextObj);
+  assert.equal(topTextObj.showPathStroke, false);
+  assert.equal(botTextObj.showPathStroke, false);
+  assert.equal(topTextObj.pathFlip, false);
+  assert.equal(botTextObj.pathFlip, true);
+
+  // Verify top glyphs straddle 12:00 symmetrically and middle glyph is upright
+  const topRes = computePathTextGlyphPlacements(topTextObj);
+  const topFirst = topRes.glyphs[0];
+  const topLast = topRes.glyphs[topRes.glyphs.length - 1];
+  const topMid = topRes.glyphs[Math.floor(topRes.glyphs.length / 2)];
+  assert.ok(topFirst.x < cx && topLast.x > cx);
+  assert.ok(Math.abs((topFirst.x + topLast.x) / 2 - cx) < 16);
+  assert.ok(Math.abs(topMid.angleDeg) < 12);
+
+  // Verify bottom glyphs flow left-to-right upright at 6:00
+  const botRes = computePathTextGlyphPlacements(botTextObj);
+  const botFirst = botRes.glyphs[0];
+  const botLast = botRes.glyphs[botRes.glyphs.length - 1];
+  const botMid = botRes.glyphs[Math.floor(botRes.glyphs.length / 2)];
+  assert.ok(botFirst.x < cx && botLast.x > cx);
+  assert.ok(botFirst.x < botLast.x);
+  assert.ok(Math.abs((botFirst.x + botLast.x) / 2 - cx) < 16);
+  assert.ok(Math.abs(botMid.angleDeg) < 12);
+
+  // Verify ornaments sit symmetrically left/right on the text channel circle
+  const stars = built.objects.filter(
+    (o): o is Extract<VectorObject, { type: 'polygon' }> => o.type === 'polygon' && o.isStar
+  );
+  assert.equal(stars.length, 2);
+  assert.ok(Math.abs(stars[0].cx + stars[1].cx - 2 * cx) < 1);
+  assert.ok(Math.abs(stars[0].cy - cy) < 1);
+  assert.equal(stars[0].rotation, 0);
+
+  // Verify live preview SVG & full document SVG/AI export
+  const previewSvg = renderSmartBadgePreviewSvg({
+    ...DEFAULT_SMART_DESIGN_CONFIG,
+    style: 'scallop',
+    topText: 'KUALITAS PREMIUM',
+    bottomText: 'TERJAMIN',
+  });
+  assert.ok(previewSvg.startsWith('<svg ') && previewSvg.includes('</svg>'));
+  assert.ok(previewSvg.includes('<path d="'));
+
+  const doc = createStarterDocument();
+  const realLayerId = doc.layers[0].id;
+  doc.objects = [
+    ...doc.objects,
+    ...built.objects.map((o) => ({ ...o, layerId: realLayerId })),
+  ];
+  doc.groups = [...(doc.groups ?? []), { ...built.group, layerId: realLayerId }];
+  const svgOut = exportToSvg(doc);
+  assert.ok(svgOut.includes('ROASTERY') && svgOut.includes('KN'));
+  const aiBytes = exportToAi(doc);
+  const aiText = new TextDecoder('latin1').decode(aiBytes);
+  assert.ok(aiText.startsWith('%PDF-') && aiText.trimEnd().endsWith('%%EOF'));
+});
+
+test('mockup3d helpers classify Cititex garments, match colors, sample photo RGB, and map UV panels cleanly', () => {
+  assert.equal(detectGarmentType3D('New States Apparel Heavyweight 7280 Oversize'), 'oversize');
+  assert.equal(detectGarmentType3D('Gildan Ultra Cotton Long Sleeve'), 'longsleeve');
+  assert.equal(detectGarmentType3D('Sweater Hoodie Fleece Cititex'), 'hoodie');
+  assert.equal(detectGarmentType3D('Polo Wangki Lacoste'), 'polo');
+  assert.equal(detectGarmentType3D('NSA Softstyle 3600'), 'tshirt');
+
+  assert.equal(resolveGarmentColorHex('Maroon', 'NSA 3600'), '#5E202B');
+  assert.equal(resolveGarmentColorHex('Hitam', 'Gildan 76000'), '#1F2227');
+  assert.equal(resolveGarmentColorHex('Navy', ''), '#243B67');
+  assert.equal(resolveGarmentColorHex('', 'Kaos Putih Polos'), '#F3F4F6');
+  assert.equal(resolveGarmentColorHex('#12ab34'), '#12AB34');
+
+  assert.equal(getCameraPresetForSide('Depan'), 'front');
+  assert.equal(getCameraPresetForSide('Belakang'), 'back');
+  assert.equal(getCameraPresetForSide('Lengan Kiri'), 'sleeve_left');
+  assert.equal(getCameraPresetForSide('Lengan Kanan'), 'sleeve_right');
+  assert.equal(getPanelForSide('Dada Kiri'), 'front');
+  assert.equal(getPanelForSide('Belakang Bawah'), 'back');
+
+  assert.equal(isLightHexColor('#F3F4F6'), true);
+  assert.equal(isLightHexColor('#1E2A44'), false);
+
+  const placement = {
+    centerX: 0.5,
+    centerY: 0.42,
+    widthRatio: 0.28,
+    rotationDeg: 0,
+    opacity: 1,
+    blendMode: 'source-over' as const,
+  };
+  const frontRect = mapPlacementToPanelRect(placement, 1.5, 1024, 'front');
+  assert.ok(frontRect.cx > 480 && frontRect.cx < 540);
+  assert.ok(frontRect.cy > 200 && frontRect.cy < 600);
+  assert.ok(Math.abs(frontRect.width / frontRect.height - 1.5) < 0.01);
+
+  const sleeveRect = mapPlacementToPanelRect(placement, 1, 512, 'sleeve_left');
+  assert.ok(sleeveRect.width > 60 && sleeveRect.width < 340);
+
+  // Sample solid navy RGBA buffer
+  const w = 16;
+  const h = 16;
+  const buf = new Uint8ClampedArray(w * h * 4);
+  for (let i = 0; i < w * h; i++) {
+    buf[i * 4] = 30;
+    buf[i * 4 + 1] = 42;
+    buf[i * 4 + 2] = 68;
+    buf[i * 4 + 3] = 255;
+  }
+  assert.equal(computeDominantFabricHexFromRgba(buf, w, h), '#1E2A44');
+
+  // Verify Pacdora studio presets, fabric finishes, and quick swatch dots
+  assert.ok(QUICK_COLORS_3D.length >= 6);
+  assert.equal(QUICK_COLORS_3D[0].name, 'Hitam');
+  assert.equal(getFabricMaterialParams('heavy').bumpScale > getFabricMaterialParams('smooth').bumpScale, true);
+  assert.equal(getStudioBackdropConfig('light').isLight, true);
+  assert.equal(getStudioBackdropConfig('white').bgHex, 0xffffff);
+  assert.equal(getStudioBackdropConfig('dark').isLight, false);
+
+  // Verify photorealistic turntable wrap-around, dye math, and pocket-safe hoodie print box
+  assert.equal(stepTurntableAngle('front', -1), 'quarter_right');
+  assert.equal(stepTurntableAngle('quarter_right', 1), 'front');
+  assert.deepEqual(hexToRgb('#243B67'), [36, 59, 103]);
+
+  const blackFold = computeGarmentDyeRgb(120, [20, 22, 26], 'cotton');
+  const blackHi = computeGarmentDyeRgb(225, [20, 22, 26], 'cotton');
+  assert.ok(blackHi[0] > blackFold[0] && blackHi[0] < 95);
+  assert.ok(blackFold[0] > 0);
+
+  const whiteHi = computeGarmentDyeRgb(220, [243, 244, 246], 'cotton');
+  assert.ok(whiteHi[0] > 235);
+
+  const hoodieBox = getGarmentPrintBox3D('hoodie', 'front');
+  assert.ok(hoodieBox.cy + hoodieBox.height / 2 < 0.62); // cleanly above kangaroo pocket
+  const qLeftBox = getGarmentPrintBox3D('tshirt', 'quarter_left');
+  assert.ok(qLeftBox.scaleX < 1 && qLeftBox.perspSkew < 0);
+});
+
+
 

@@ -406,8 +406,8 @@ function httpsRequestCititex(url, options = {}, redirectCount = 0) {
           Accept:
             options.accept ||
             (method === 'HEAD'
-              ? 'image/webp,image/png,image/jpeg,image/*;q=0.8'
-              : 'application/xml,text/xml,image/webp,image/png,image/jpeg,image/*;q=0.8'),
+              ? 'image/png,image/jpeg,image/webp;q=0.8,image/*;q=0.7'
+              : 'application/xml,text/xml,image/png,image/jpeg,image/webp;q=0.8,image/*;q=0.7'),
         },
       },
       (res) => {
